@@ -1,6 +1,7 @@
 //! Every past copy, restore test and read check. The running pass is the only
 //! writer.
 
+use super::caches::Wishes;
 use super::failure::Failure;
 use super::files::{self, Stamp};
 use super::places::Places;
@@ -90,6 +91,9 @@ pub struct Copy {
     /// The folders where most files were changed at once. Each one stays here,
     /// copy after copy, until the user accepts it.
     pub upheavals: Vec<Upheaval>,
+    /// What the user had asked to leave out. Unknown for the copies made by
+    /// 0.1.0, and kept for the last copy only.
+    pub wishes: Option<Box<Wishes>>,
 }
 
 /// What a copy holds in one of the chosen folders.
@@ -203,6 +207,16 @@ impl Drop {
     }
 }
 
+/// What explains that files are no longer there.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Known<'a> {
+    /// The Steam libraries that are not there now. `None` when no saves are
+    /// wanted.
+    pub libraries: Option<&'a [PathBuf]>,
+    /// How many files the user has asked to leave out since the last copy.
+    pub left_out: u64,
+}
+
 impl History {
     /// Reads the history. One that cannot be read is set aside under another
     /// name and a new one starts: it must never prevent a copy.
@@ -252,6 +266,7 @@ impl History {
                     && old.destination == entry.destination
                 {
                     copy.unread = Vec::new();
+                    copy.wishes = None;
                 }
             }
         }
@@ -311,15 +326,14 @@ impl History {
     /// mounted shows even when the other folders are ten times larger, and with
     /// the last copy that counted it.
     ///
-    /// Nobody chose the saves of a game one by one, so nobody would miss them.
-    /// `libraries` holds the Steam libraries that are not there now, or `None`
-    /// when no saves are wanted.
+    /// Nobody chose the saves of a game one by one, so nobody would miss them:
+    /// see [`Known::libraries`].
     pub fn drops(
         &self,
         destination: &str,
         copy: &Copy,
         accepted: &BTreeMap<String, Timestamp>,
-        libraries: Option<&[PathBuf]>,
+        known: Known<'_>,
         now: Timestamp,
     ) -> Vec<Drop> {
         let find = |folder: &FolderCount| {
@@ -339,7 +353,9 @@ impl History {
                 .drops
                 .iter()
                 .find(|drop| drop.path == folder.path && !drop.is_accepted(accepted));
-            let (before, since) = open.map_or((files, now), |drop| (drop.before, drop.since));
+            // Files that went because the user said so are not lost.
+            let expected = files.saturating_sub(known.left_out);
+            let (before, since) = open.map_or((expected, now), |drop| (drop.before, drop.since));
             (folder.files < before.div_ceil(2)).then(|| Drop {
                 path: folder.path.clone(),
                 before,
@@ -349,7 +365,7 @@ impl History {
             })
         };
         let mut drops: Vec<Drop> = copy.folders.iter().filter_map(find).collect();
-        if let Some(libraries) = libraries {
+        if let Some(libraries) = known.libraries {
             drops.extend(self.lost_saves(destination, copy, accepted, libraries, now));
         }
         drops
@@ -518,6 +534,7 @@ pub mod tests {
     struct Days {
         history: History,
         accepted: BTreeMap<String, Timestamp>,
+        known: Known<'static>,
         day: u8,
     }
 
@@ -529,7 +546,7 @@ pub mod tests {
             let now = at.parse().unwrap();
             copy.drops = self
                 .history
-                .drops("d", &copy, &self.accepted, Some(&[]), now);
+                .drops("d", &copy, &self.accepted, self.known, now);
             let drops = copy.drops.clone();
             self.history
                 .add(entry(&at, Task::Copy, Outcome::Copied(copy)));
@@ -545,6 +562,7 @@ pub mod tests {
         let mut days = Days {
             history: History::default(),
             accepted: BTreeMap::new(),
+            known: Known::default(),
             day: 0,
         };
         assert_eq!(
@@ -565,6 +583,7 @@ pub mod tests {
         let mut days = Days {
             history: History::default(),
             accepted: BTreeMap::new(),
+            known: Known::default(),
             day: 0,
         };
         days.next(&[("/a", 100)]);
@@ -579,6 +598,21 @@ pub mod tests {
         assert_eq!(days.next(&[("/a", 2)]), [], "they were meant to go");
         days.next(&[("/a", 90)]);
         assert_eq!(days.next(&[("/a", 2)]).len(), 1, "and it happens again");
+    }
+
+    #[test]
+    fn files_the_user_left_out_are_not_lost() {
+        let mut days = Days {
+            history: History::default(),
+            accepted: BTreeMap::new(),
+            known: Known::default(),
+            day: 0,
+        };
+        days.next(&[("/a", 1000)]);
+        days.known.left_out = 900;
+        assert_eq!(days.next(&[("/a", 100)]), []);
+        days.known.left_out = 0;
+        assert_eq!(days.next(&[("/a", 40)]), [("/a".into(), 100, 40)]);
     }
 
     #[test]

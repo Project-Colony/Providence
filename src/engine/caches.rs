@@ -49,6 +49,25 @@ pub struct Scan {
     pub rebuildable: Vec<Rebuildable>,
 }
 
+/// What the user had asked to leave out when a copy was made.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Wishes {
+    pub exclusions: Vec<Exclusion>,
+    pub skip_caches: bool,
+    pub kept_caches: Vec<PathBuf>,
+}
+
+impl Wishes {
+    pub fn of(settings: &Settings) -> Self {
+        Self {
+            exclusions: settings.exclusions.clone(),
+            skip_caches: settings.skip_caches,
+            kept_caches: settings.kept_caches.clone(),
+        }
+    }
+}
+
 /// A number of files and their size.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Amount {
@@ -93,6 +112,20 @@ impl Scan {
 
     pub fn save(&self, places: &Places) -> io::Result<()> {
         files::save(&places.scan(), self)
+    }
+
+    /// How many files stay out of the copies because of what the user asked since
+    /// `before`. They are no loss.
+    pub fn newly_left_out(&self, before: &Wishes) -> u64 {
+        let rules = self.rules.iter();
+        let by_rule = rules.filter(|one| !before.exclusions.contains(&one.rule));
+        let was_kept = |cache: &&SkippedCache| {
+            let mut kept = before.kept_caches.iter();
+            !before.skip_caches || kept.any(|one| cache.path.starts_with(one))
+        };
+        let caches = self.caches.iter().filter(was_kept);
+        let files = by_rule.map(|one| one.files);
+        files.chain(caches.map(|one| one.files)).sum()
     }
 
     /// The skipped caches the user has not been told about yet.
@@ -523,6 +556,34 @@ mod tests {
         let result = scan_with(&settings, &sources, &known, &cancel, |_| {}).unwrap();
         assert_eq!(result.files, 1);
         assert_eq!(result.games, Amount { files: 1, bytes: 9 });
+    }
+
+    #[test]
+    fn what_the_user_has_just_left_out_is_counted() {
+        let rule = |text: &str| Exclusion::parse(text).unwrap();
+        let by_rule = |text: &str, files| ByRule {
+            rule: rule(text),
+            files,
+            bytes: 0,
+        };
+        let cache = |path: &str, files| SkippedCache {
+            path: path.into(),
+            files,
+            bytes: 0,
+        };
+        let scan = Scan {
+            rules: vec![by_rule("*.iso", 1), by_rule("node_modules", 10)],
+            caches: vec![cache("/a/target", 100), cache("/a/tools", 1000)],
+            ..Scan::default()
+        };
+        let mut before = Wishes {
+            exclusions: vec![rule("*.iso")],
+            skip_caches: true,
+            kept_caches: vec!["/a/tools".into()],
+        };
+        assert_eq!(scan.newly_left_out(&before), 1010);
+        before.skip_caches = false;
+        assert_eq!(scan.newly_left_out(&before), 1110);
     }
 
     #[test]

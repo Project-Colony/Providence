@@ -6,7 +6,7 @@ use super::pieces::{self, LINK, Weight, words};
 use crate::app::home::{HomeMessage, Panel};
 use crate::app::outside::{OutsideMessage, name_of};
 use crate::app::{App, Message};
-use crate::engine::outside::{Place, Subject, Why, total};
+use crate::engine::outside::{Place, Subject, Total, Why, total};
 use crate::engine::rebuildable::Tool;
 use crate::i18n::{t, t_with};
 use crate::ui::Look;
@@ -25,8 +25,10 @@ pub fn has_card(app: &App) -> bool {
 
 /// The last card of the row.
 pub fn card<'a>(app: &App, look: &Look) -> Element<'a, Message> {
-    let (places, bytes) = total(&app.around.outside);
+    let total = total(&app.around.outside);
     let new = new_caches(app);
+    let places = count("outside_places", total.places as u64);
+    let size = size_in_all(total);
     let card = CardFace {
         kind: Kind::Folder,
         card: Card::Apart,
@@ -35,17 +37,13 @@ pub fn card<'a>(app: &App, look: &Look) -> Element<'a, Message> {
             count("outside_new", new)
         } else {
             // Both numbers, one under the other.
-            let places = count("outside_places", places as u64);
-            format!("{places}\n{}", size_of(bytes))
+            size.as_ref()
+                .map_or_else(|| places.clone(), |size| format!("{places}\n{size}"))
         },
         below_color: (new > 0).then_some(look.warning),
     };
-    let what = format!(
-        "{}, {}. {}",
-        count("outside_places", places as u64),
-        size_of(bytes),
-        t("outside_card_what")
-    );
+    let numbers = size.map_or_else(|| places.clone(), |size| format!("{places}, {size}"));
+    let what = format!("{numbers}. {}", t("outside_card_what"));
     card.show(look, Some(what), |press| {
         press.on_press(HomeMessage::Panel(Panel::Outside).into())
     })
@@ -53,13 +51,16 @@ pub fn card<'a>(app: &App, look: &Look) -> Element<'a, Message> {
 
 /// The same as words, for a window with no room for the card.
 pub fn link<'a>(app: &App, look: &Look) -> Element<'a, Message> {
-    let (_, bytes) = total(&app.around.outside);
+    let size = size_in_all(total(&app.around.outside));
     let new = new_caches(app);
     let (label, color) = if new > 0 {
         (count("outside_new", new), look.warning)
     } else {
-        let size = size_of(bytes);
-        (t_with("outside_link", &[("size", &size)]), look.muted)
+        let label = size.map_or_else(
+            || t("outside").to_string(),
+            |size| t_with("outside_link", &[("size", &size)]),
+        );
+        (label, look.muted)
     };
     let message = HomeMessage::Panel(Panel::Outside).into();
     let link = pieces::link(
@@ -71,6 +72,16 @@ pub fn link<'a>(app: &App, look: &Look) -> Element<'a, Message> {
     );
     let link = link.padding(folders::FLUSH);
     pieces::with_tip(look, link, t("outside_card_what").to_string())
+}
+
+/// `118 Go`, or `plus de 118 Go` while some sizes are unknown.
+fn size_in_all(total: Total) -> Option<String> {
+    let size = size_of(total.bytes?);
+    Some(if total.is_whole {
+        size
+    } else {
+        t_with("size_at_least", &[("size", &size)])
+    })
 }
 
 /// The caches the user has not seen yet.

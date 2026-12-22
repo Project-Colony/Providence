@@ -3,7 +3,7 @@
 //! Nothing here deletes a copy, repairs a repository or creates one during a
 //! scheduled pass.
 
-use super::caches;
+use super::caches::{self, Wishes};
 use super::exclusion::{escape, literal};
 use super::failure::Failure;
 use super::files;
@@ -239,6 +239,7 @@ impl Repository {
             folders,
             drops: Vec::new(),
             upheavals: Vec::new(),
+            wishes: Some(Box::new(Wishes::of(settings))),
         })
     }
 

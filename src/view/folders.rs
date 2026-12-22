@@ -601,6 +601,12 @@ fn inside<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
                     look.ground,
                 )
             });
+            let mount = app.shown().filter(|_| *failure == Failure::NotMounted);
+            let mount = mount.map(|one| {
+                let message = HomeMessage::Mount(one.id.clone()).into();
+                let free = app.home.mounting.is_none();
+                pieces::button_on(look, t("mount"), free.then_some(message), look.ground)
+            });
             column![
                 words(
                     look,
@@ -611,7 +617,7 @@ fn inside<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
                 ),
                 words(look, explanation.todo, 13, Weight::Plain, muted),
             ]
-            .push(again)
+            .push(row![].push(mount).push(again).spacing(look.gap(8.0)))
             .spacing(look.gap(10.0))
             .into()
         }

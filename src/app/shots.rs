@@ -189,6 +189,11 @@ fn looks(shots: &Shots) {
     set_locale(Locale::En);
     shots.of("30-english", of_the_design());
     shots.of("30b-english-facts", open());
+    let mut app = of_the_design();
+    app.home.panel = Panel::Outside;
+    let mut driver = Driver::new(app, Size::new(1160.0, 700.0));
+    driver.click_on("Téléchargements");
+    shots.save("30c-english-outside", &mut driver);
     let mut app = setup(Step::Sheet, choose);
     app.sheet = Some(sample::sheet());
     let mut driver = Driver::new(app, Size::new(1160.0, 600.0));

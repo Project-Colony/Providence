@@ -9,13 +9,13 @@ use super::disk::{self, Space};
 use super::due::{self, State};
 use super::failure::Failure;
 use super::files;
-use super::history::{Copy, Entry, History, Outcome, Task};
+use super::history::{Copy, Entry, History, Known, Outcome, Task};
 use super::keyring;
 use super::notice::{self, Notice};
 use super::places::Places;
 use super::presence::{self, Presence};
 use super::progress::{self, Reporter};
-use super::reach::{Left, Reached};
+use super::reach::{self, Left, Reached};
 use super::repository::{self, Extras, Repository};
 use super::request::{self, Asked};
 use super::restic::{Cancel, Restic};
@@ -216,7 +216,7 @@ fn passes(
             cancel,
             session,
             heartbeat: &mut heartbeat,
-            caches: None,
+            scan: None,
         };
         for destination in settings.destinations.iter().filter(|d| d.is_ready()) {
             if !cancel.is_stopped() {
@@ -277,8 +277,8 @@ struct OnePass<'a> {
     cancel: &'a Cancel,
     session: Session<'a>,
     heartbeat: &'a mut Heartbeat,
-    /// The caches found during this pass.
-    caches: Option<Vec<PathBuf>>,
+    /// What the chosen folders held during this pass.
+    scan: Option<Scan>,
 }
 
 impl OnePass<'_> {
@@ -427,8 +427,8 @@ impl OnePass<'_> {
             // files, which would pass for a damaged repository.
             if was_there && failure != Failure::Stopped && !reached.is_there() {
                 Failure::Unplugged
-            } else if failure == Failure::DestinationAbsent {
-                reached.refusal.clone().unwrap_or(failure)
+            } else if !was_there && let Some(refusal) = &reached.refusal {
+                refusal.clone()
             } else if failure == Failure::DiskFull {
                 fuller(self.places, destination)
             } else {
@@ -470,10 +470,14 @@ impl OnePass<'_> {
         match task {
             Task::Copy => {
                 let settings_file = self.settings_file();
+                let caches: Option<Vec<PathBuf>> = self
+                    .scan
+                    .as_ref()
+                    .map(|scan| scan.caches.iter().map(|one| one.path.clone()).collect());
                 let extras = Extras {
                     settings_file: &settings_file,
                     read_all: self.must_read_all(&destination.id),
-                    caches: self.caches.as_deref(),
+                    caches: caches.as_deref(),
                 };
                 let sources = Sources::of(self.settings);
                 // Not to the last byte: the disk could no longer be cleaned.
@@ -528,9 +532,16 @@ impl OnePass<'_> {
         now: Timestamp,
     ) {
         let wants_games = self.settings.game_saves;
-        let libraries = wants_games.then_some(sources.missing_libraries.as_slice());
+        let before = self.history.last_copy(id).map(|(_, last)| last);
+        let wishes = before.and_then(|last| last.wishes.as_deref());
+        let known = Known {
+            libraries: wants_games.then_some(sources.missing_libraries.as_slice()),
+            left_out: wishes
+                .zip(self.scan.as_ref())
+                .map_or(0, |(wishes, scan)| scan.newly_left_out(wishes)),
+        };
         let accepted = &self.settings.accepted_drops;
-        copy.drops = self.history.drops(id, copy, accepted, libraries, now);
+        copy.drops = self.history.drops(id, copy, accepted, known, now);
         self.history.date_unread(id, &mut copy.unread, now);
 
         let known = self.still_there(id);
@@ -619,18 +630,19 @@ impl OnePass<'_> {
         }
     }
 
-    /// Lists the caches restic is about to skip, once per pass.
+    /// Lists the caches restic is about to skip, and the rest of [`Scan`], once
+    /// per pass.
     fn list_caches(&mut self) {
-        if self.caches.is_some() {
+        if self.scan.is_some() {
             return;
         }
-        let Some(scan): Option<Scan> = caches::scan(self.settings, self.cancel, |_| {}) else {
+        let Some(scan) = caches::scan(self.settings, self.cancel, |_| {}) else {
             return;
         };
         if let Err(error) = scan.save(self.places) {
             tracing::warn!("cannot save the list of skipped caches: {error}");
         }
-        self.caches = Some(scan.caches.into_iter().map(|one| one.path).collect());
+        self.scan = Some(scan);
     }
 }
 
@@ -672,7 +684,7 @@ pub fn open(
     cancel: &Cancel,
 ) -> Result<Repository, Failure> {
     if !repository::is_present(&destination.path) {
-        return Err(Failure::DestinationAbsent);
+        return Err(reach::why_absent(destination));
     }
     let repository = Repository {
         restic: Restic::find(settings.restic.as_deref())?,

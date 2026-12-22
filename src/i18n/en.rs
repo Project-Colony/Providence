@@ -292,7 +292,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("left_out_title", "Left out of the copies"),
     (
         "left_out_what",
-        "These folders say that they are caches: a program can make them again. Some programs say so by mistake, so look through the list. To copy one of them, copy them all: switch this off.",
+        "These folders say that they are caches: a program can make them again. Some programs say so by mistake, so look through the list. After the first copy, the card \"Not in the copy\" can protect one of them alone.",
     ),
     ("left_out_none", "Nothing is left out."),
     ("skip_caches", "Leave out the caches"),
@@ -1274,4 +1274,5 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("cache_kept", "A cache, copied because you asked"),
     ("next_if_plugged", "tomorrow, if it is still plugged in"),
+    ("size_at_least", "over {size}"),
 ];

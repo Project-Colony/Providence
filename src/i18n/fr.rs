@@ -309,7 +309,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("left_out_title", "Laissés de côté"),
     (
         "left_out_what",
-        "Ces dossiers se déclarent comme des caches\u{a0}: un programme peut les refaire. Certains le disent par erreur, alors parcourez la liste. Pour en copier un, il faut les copier tous\u{a0}: désactivez ce réglage.",
+        "Ces dossiers se déclarent comme des caches\u{a0}: un programme peut les refaire. Certains le disent par erreur, alors parcourez la liste. Après la première copie, la carte «\u{a0}Pas dans la copie\u{a0}» peut en protéger un seul.",
     ),
     ("left_out_none", "Rien n’est laissé de côté."),
     ("skip_caches", "Laisser les caches de côté"),
@@ -1381,4 +1381,5 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("cache_kept", "Un cache, copié à votre demande"),
     ("next_if_plugged", "demain, s’il est encore branché"),
+    ("size_at_least", "plus de {size}"),
 ];

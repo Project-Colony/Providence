@@ -9,7 +9,18 @@ use super::failure::Failure;
 use super::repository;
 use super::settings::Destination;
 use super::udisks::{self, Refusal};
+use super::volume::{Devices, Standing};
 use serde::{Deserialize, Serialize};
+
+/// Why the copies of a destination do not answer.
+pub fn why_absent(destination: &Destination) -> Failure {
+    let volume = destination.volume.as_ref();
+    match volume.map(|volume| Devices::default().standing(volume)) {
+        Some(Standing::Plugged) => Failure::NotMounted,
+        Some(Standing::Locked) => Failure::DiskLocked,
+        _ => Failure::DestinationAbsent,
+    }
+}
 
 /// A destination, where its copies are now.
 #[derive(Debug)]

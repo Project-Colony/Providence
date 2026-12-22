@@ -187,11 +187,12 @@ impl Objects {
     /// The drive a volume is on, if it can be switched off. An encrypted one is
     /// on the drive of its container.
     fn drive(&self, volume: &Volume) -> Option<OwnedObjectPath> {
-        let number = volume.container.as_ref().unwrap_or(&volume.uuid);
-        let block = self
-            .0
-            .values()
-            .find(|all| text(all, BLOCK, "IdUUID").is_some_and(|uuid| uuid == *number))?;
+        let with = |uuid: &String| {
+            let mut all = self.0.values();
+            all.find(|all| text(all, BLOCK, "IdUUID").is_some_and(|found| found == *uuid))
+        };
+        let numbers = volume.container.iter().chain([&volume.uuid]);
+        let block = numbers.into_iter().find_map(with)?;
         let drive: OwnedObjectPath = property(block, BLOCK, "Drive")?;
         let can = property(self.0.get(&drive)?, DRIVE, "CanPowerOff");
         can.unwrap_or(false).then_some(drive)

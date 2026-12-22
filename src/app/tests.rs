@@ -7,6 +7,7 @@ use super::sample::{self, date, of_the_design};
 use super::*;
 use crate::engine::history::{Copy, Outcome};
 use crate::engine::repository::NodeKind;
+use crate::engine::steam;
 use colony_ui::{FontSize, TextSize};
 use iced::keyboard::Modifiers;
 use iced::{Point, Size};
@@ -409,6 +410,187 @@ fn the_old_version_of_a_file_is_chosen_where_it_lies() {
         });
         assert!(driver.app.home.ticks.is_empty());
         assert!(driver.find("This copy is no longer on the disk").is_some());
+    });
+}
+
+/// The window of the design, whose settings are in a file.
+fn with_settings(folder: &tempfile::TempDir) -> App {
+    let places = Places::inside(folder.path().into());
+    let mut app = of_the_design();
+    app.settings().unwrap().save(&places).unwrap();
+    app.places = Some(places);
+    app
+}
+
+fn saved(driver: &Driver) -> Settings {
+    Settings::load(driver.app.places.as_ref().unwrap()).unwrap()
+}
+
+#[test]
+fn the_last_card_shows_what_is_not_copied_and_answers() {
+    with_globals(|| {
+        let folder = tempfile::tempdir().unwrap();
+        let mut driver = Driver::new(with_settings(&folder), Size::new(1160.0, 1600.0));
+        // What the page counts is this computer, and not the one of the test.
+        driver.app.home.panel = Panel::Outside;
+        driver.redraw();
+        assert!(driver.find("Your rules").is_some());
+        assert!(
+            driver.find("Protect this place").is_none(),
+            "nothing is chosen"
+        );
+
+        driver.click_on("Vidéos");
+        driver.click_on("Téléchargements");
+        assert!(driver.find("Protect 2 places").is_some());
+        // One button cannot do two things.
+        driver.click_on("node_modules");
+        assert!(driver.find("Leave this one out").is_some());
+        driver.click_on("Leave this one out");
+        let rule = "/home/ada/Projets/site/node_modules";
+        assert_eq!(saved(&driver).exclusions[0].as_str(), rule);
+        assert!(driver.app.notice.is_some());
+
+        for (card, check) in [
+            ("Bureau", "/home/ada/Bureau"),
+            ("target", "/home/ada/Projets/Colony/target"),
+        ] {
+            // The list was read again, from this computer.
+            driver.app.around.outside = sample::outside();
+            driver.app.notice = None;
+            driver.redraw();
+            driver.click_on(card);
+            driver.click_on("Protect this place");
+            let settings = saved(&driver);
+            let all = settings.folders.iter().chain(&settings.kept_caches);
+            assert_eq!(all.last().unwrap(), Path::new(check));
+        }
+        assert_eq!(driver.app.home.panel, Panel::Outside, "it stays open");
+    });
+}
+
+#[test]
+fn a_part_that_was_chosen_gives_way_to_the_whole() {
+    with_globals(|| {
+        let folder = tempfile::tempdir().unwrap();
+        let mut app = with_settings(&folder);
+        let places = app.places.clone().unwrap();
+        let mut settings = Settings::load(&places).unwrap();
+        settings.folders = vec!["/home/ada/Bureau/travail".into(), "/home/ada/Photos".into()];
+        settings.save(&places).unwrap();
+        app.home.panel = Panel::Outside;
+        let mut driver = Driver::new(app, Size::new(1160.0, 900.0));
+        driver.click_on("Bureau");
+        driver.click_on("Protect this place");
+        let folders = saved(&driver).folders;
+        assert_eq!(
+            folders,
+            [Path::new("/home/ada/Photos"), Path::new("/home/ada/Bureau")]
+        );
+    });
+}
+
+#[test]
+fn the_hidden_folders_open_and_close_with_the_keyboard() {
+    with_globals(|| {
+        let mut driver = Driver::new(of_the_design(), DESIGN);
+        tab_to(&mut driver, "Not in the copy");
+        driver.key(Named::Enter);
+        assert_eq!(driver.app.home.panel, Panel::Outside);
+        tab_to(&mut driver, "Hidden");
+        driver.key(Named::Enter);
+        assert!(driver.find(".ssh").is_some());
+        driver.key(Named::Backspace);
+        assert!(driver.find(".ssh").is_none() && driver.find("Vidéos").is_some());
+        driver.key(Named::Escape);
+        assert_eq!(driver.app.home.panel, Panel::None);
+    });
+}
+
+/// The saves of two games in every copy.
+fn with_games() -> App {
+    let mut history = sample::history();
+    for entry in &mut history.entries {
+        if let Outcome::Copied(copy) = &mut entry.outcome {
+            for (number, name) in [("400", "Portal"), ("620", "Portal 2")] {
+                let mut saves = copy.folders[3].clone();
+                saves.path = format!("/g/steamapps/compatdata/{number}/pfx/drive_c/users");
+                saves.game = Some(name.into());
+                copy.folders.push(saves);
+            }
+        }
+    }
+    sample::app(sample::status(sample::settings(), history))
+}
+
+#[test]
+fn the_games_are_one_card_that_opens() {
+    with_globals(|| {
+        let mut driver = Driver::new(with_games(), Size::new(2200.0, 700.0));
+        driver.click_on("Game saves");
+        assert_eq!(driver.app.home.ticks.len(), 2);
+        assert!(driver.find("Restore 2 folders").is_some());
+        driver.click_on("Game saves");
+        driver.click_on("Game saves");
+        assert!(driver.find("Portal 2").is_some(), "a double click opens it");
+        driver.click_on("Portal 2");
+        let users = "/g/steamapps/compatdata/620/pfx/drive_c/users";
+        assert!(driver.app.home.ticks.paths().contains(&users.to_string()));
+        driver.key(Named::ArrowLeft);
+        assert!(
+            driver.app.notice.is_none(),
+            "it is there the day before too"
+        );
+
+        let inside = format!("{users}/steamuser");
+        driver
+            .app
+            .home
+            .set_listing(&inside, Listing::Ready(Vec::new()));
+        driver.redraw();
+        for folder in [Some(users), Some(steam::ALL), None] {
+            driver.key(Named::Backspace);
+            assert_eq!(driver.app.home.folder.as_deref(), folder);
+        }
+    });
+}
+
+#[test]
+fn a_change_of_everything_leads_to_the_copy_before_it() {
+    with_globals(|| {
+        let mut driver = Driver::new(of_the_design(), DESIGN);
+        driver.app.home.panel = Panel::Proof;
+        driver.send(HomeMessage::See {
+            destination: "games".into(),
+            snapshot: "copy40".into(),
+            folder: "/home/ada/Photos".into(),
+        });
+        assert_eq!(chosen(&driver), "2026-11-29");
+        assert_eq!(driver.app.home.panel, Panel::None);
+        assert_eq!(driver.app.home.folder.as_deref(), Some("/home/ada/Photos"));
+        assert_eq!(driver.app.home.ticks.len(), 2, "nothing is taken back yet");
+    });
+}
+
+/// Nobody mounts a disk on some desktops, and the pass does.
+#[test]
+fn a_disk_that_is_plugged_in_and_not_mounted_can_be_copied_to() {
+    with_globals(|| {
+        let stops = |standing| {
+            let mut app = two_disks();
+            app.around.here = Some(["games".to_string()].into());
+            app.around.standing.insert("blue".into(), standing);
+            app.home.panel = Panel::Proof;
+            let mut driver = Driver::new(app, Size::new(1160.0, 1200.0));
+            assert_eq!(
+                driver.find("Mount").is_some(),
+                standing == Standing::Plugged
+            );
+            driver.stops().0.len()
+        };
+        let away = stops(Standing::Away);
+        assert_eq!(stops(Standing::Locked), away);
+        assert_eq!(stops(Standing::Plugged), away + 4);
     });
 }
 

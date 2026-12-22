@@ -117,24 +117,36 @@ impl Place {
     }
 }
 
-/// How many places are not in the copies, and how much they hold as far as that
-/// is known. Other disks are not counted in the size, nor is what a link or a
-/// game keeps there: a disk of films would hide everything else.
-pub fn total(places: &[Place]) -> (usize, u64) {
+/// What the list comes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Total {
+    /// How many places are not in the copies.
+    pub places: usize,
+    /// How much they hold, as far as that is known. `None` when nothing is.
+    pub bytes: Option<u64>,
+    /// Every size was counted.
+    pub is_whole: bool,
+}
+
+/// Other disks are not counted in the size, nor is what a link or a game keeps
+/// there: a disk of films would hide everything else.
+pub fn total(places: &[Place]) -> Total {
     let left_out = places.iter().filter(|one| !one.is_copied());
-    let is_apart = |why: &Why| {
-        matches!(
-            why,
-            Why::OtherDisk | Why::PartOfDisk | Why::Linked(_) | Why::LinkedFile(_)
-        )
+    let is_apart = |one: &Place| {
+        one.is_disk()
+            || one.subject == Subject::Games
+            || matches!(one.why, Why::Linked(_) | Why::LinkedFile(_))
     };
-    let bytes = left_out
-        .clone()
-        .filter(|one| !is_apart(&one.why))
-        .filter(|one| one.subject != Subject::Games)
-        .filter_map(|one| Some(one.size?.bytes))
-        .sum();
-    (left_out.count(), bytes)
+    let sized = left_out.clone().filter(|one| !is_apart(one));
+    let sizes: Vec<Option<Size>> = sized.map(|one| one.size).collect();
+    // The files that lie in the home folder are known without counting.
+    let known = |one: &&Place| one.size.is_some() && one.subject != Subject::Loose;
+    let is_known = sizes.is_empty() || places.iter().any(|one| known(&one));
+    Total {
+        places: left_out.count(),
+        bytes: is_known.then(|| sizes.iter().flatten().map(|size| size.bytes).sum()),
+        is_whole: sizes.iter().all(Option::is_some),
+    }
 }
 
 /// The sizes counted so far, by folder. The saves of games are under
@@ -583,6 +595,11 @@ mod tests {
         assert_eq!(places[5].size.unwrap().bytes, 80);
         assert!(!places[3].can_be_protected() && places[1].can_be_protected());
 
+        assert!(
+            total(&places[..5]).bytes.is_none(),
+            "not a word before the count"
+        );
+
         let zoned = now.to_zoned_datetime(jiff::tz::TimeZone::UTC);
         let all = to_count(&places, &sizes, &zoned);
         assert_eq!(all.len(), 5);
@@ -600,7 +617,12 @@ mod tests {
         assert_eq!(names(&places)[..3], ["Downloads", "music", "Documents"]);
         assert_eq!(places[2].size.unwrap().bytes, 5, "without what is copied");
         assert_eq!(places[3].size.unwrap().files, 2);
-        assert_eq!(total(&places), (6, 1000 + 50 + 5 + 7 + 7));
+        let whole = Total {
+            places: 6,
+            bytes: Some(1000 + 50 + 5 + 7 + 7),
+            is_whole: true,
+        };
+        assert_eq!(total(&places), whole);
         assert_eq!(to_count(&places, &sizes, &zoned), Vec::<PathBuf>::new());
         let later = at("2026-12-28T08:00:00Z").to_zoned_datetime(jiff::tz::TimeZone::UTC);
         assert_eq!(to_count(&places, &sizes, &later).len(), 5);
@@ -668,7 +690,9 @@ mod tests {
         assert_eq!(places[1].size.unwrap().bytes, 30);
         assert_eq!(places[2].size, None, "a rule made since");
         assert!(places[4].is_copied());
-        assert_eq!(total(&places), (4, 38));
+        let known = total(&places);
+        assert_eq!((known.places, known.bytes), (4, Some(38)));
+        assert!(!known.is_whole, "one rule was made since");
 
         // Each answer takes its card away.
         settings.kept_caches.push(photos.join("cache"));

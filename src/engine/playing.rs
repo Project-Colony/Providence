@@ -1,21 +1,24 @@
 //! Is a game running? An automatic copy reads whole folders, which a game feels.
 
-use std::fs;
-use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::{fs, path::Path};
 
 /// Looks at the processes of this user. A game without a copy for a day is worse
 /// than one that stutters, so no answer means no game.
+#[cfg(target_os = "linux")]
 pub fn is_playing() -> bool {
-    #[cfg(target_os = "linux")]
-    let playing = any_game(Path::new("/proc"), rustix::process::getuid().as_raw());
-    #[cfg(not(target_os = "linux"))]
-    let playing = false;
-    playing
+    any_game(Path::new("/proc"), rustix::process::getuid().as_raw())
+}
+
+/// Nothing is copied on a schedule elsewhere, so nothing has to wait.
+#[cfg(not(target_os = "linux"))]
+pub fn is_playing() -> bool {
+    false
 }
 
 /// Steam starts each game through a program that gets its number. Every Windows
 /// game has a `wineserver`, whoever started it.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn any_game(processes: &Path, user: u32) -> bool {
     use std::os::unix::fs::MetadataExt;
     let entries = fs::read_dir(processes).into_iter().flatten().flatten();
@@ -27,7 +30,7 @@ fn any_game(processes: &Path, user: u32) -> bool {
 }
 
 /// Reads a command line as the system keeps it, a zero after each argument.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn is_game(line: &[u8]) -> bool {
     let mut arguments = line.split(|byte| *byte == 0);
     let program = arguments.next().unwrap_or_default();
@@ -43,7 +46,7 @@ fn is_game(line: &[u8]) -> bool {
     })
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;

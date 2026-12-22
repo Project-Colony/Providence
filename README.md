@@ -24,9 +24,10 @@ them.
 > desktop so far. The engine is tested on Linux against restic 0.17.0, 0.18.1
 > and 0.20.0: copies, full and missing disks, killed copies, damaged
 > repositories, files taken back. The window is tested without a display, drawn
-> by the processor. Not tried yet: the window on a graphics card, the hourly
-> timer in a live systemd session, clearing the clipboard, a printer, a USB
-> disk pulled out by hand, very large folders. On Windows and macOS the program
+> by the processor and by a graphics card. Mounting is tested against a made-up
+> udisks on a private bus. Not tried yet: the hourly timer in a live systemd
+> session, clearing the clipboard, a printer, a real USB disk plugged in or
+> pulled out by hand, very large folders. On Windows and macOS the program
 > builds and its own tests pass, but nothing there starts the copies on its own.
 
 ## Why Providence
@@ -37,6 +38,9 @@ not plugged in, the password changed, a folder has been empty for months.
 
 - Providence says when a copy is late or failed. It also says when a copy is
   made but lacks files, or when a folder lost more than half of them.
+- The last card of the row holds everything that is not in the copies, with the
+  reason and the size: folders nobody chose, exclusions, caches, links that lead
+  elsewhere, other disks.
 - It restores a few files every month and compares them with the ones on the
   computer, so a backup that cannot be read is found before it is needed.
 - After each copy it asks the repository which copies it holds. One that
@@ -46,7 +50,8 @@ not plugged in, the password changed, a folder has been empty for months.
 
 What it does not protect from: a disk that is always plugged in can be reached
 by malware and by a thief, like the computer itself. A removable disk that stays
-in a drawer between two copies cannot.
+in a drawer between two copies cannot. One that stays plugged in is unmounted
+after each copy, if Providence mounted it.
 
 ## What it does
 
@@ -62,9 +67,30 @@ in a drawer between two copies cannot.
   symbol. The banner says "safe on" a disk only when its last copy is recent and
   nothing is missing from it, and names the problem of each other one.
 - **Copies.** One set of folders, one or several disks. A disk that is always
-  plugged in is copied once a day, and again when a folder is added. A
-  removable disk is copied within the hour once it is plugged in, or within a
-  minute when the window is open, with a reminder after a week without it.
+  plugged in is copied once a day, and again when a folder is added.
+- **Removable disks.** Plugging one in starts its copy, through a second systemd
+  user service that wants the device of its file system. Providence mounts the
+  disk through udisks if nobody did, copies, does the checks that are due and
+  unmounts it. One notification when it starts, one when the disk can be taken
+  away. A disk that was already mounted stays so, unless you choose "Copy and
+  eject", which also switches the drive off when it can be. The hourly pass is
+  the safety net, and a reminder comes after a week without the disk. An
+  internal disk that is not mounted has a "Mount" button: only that click can
+  ask for the administrator password.
+- **Not in the copy.** The first level of the home folder that nobody chose, the
+  exclusions, the caches, the other disks, and the links of the chosen folders
+  that lead outside them. "Protect" brings a place into the copies, one cache
+  alone too. Sizes are counted when the page opens and kept for a week. The same
+  page lists what is copied and could be made again, such as `node_modules` next
+  to a lock file or a Python environment, and leaves it out when you say so.
+- **Game saves.** One card for the saves of the Windows games that Steam runs:
+  `pfx/drive_c/users` of each prefix in each Steam library, and `userdata`. The
+  list is worked out again at each copy, so a new game needs no click. Temporary
+  files and shader caches stay out. A game that saves anywhere else is not
+  covered.
+- **While a game runs.** An automatic copy waits for the end of the game, six
+  hours at most. A game is a process that Steam started with a game number, or a
+  running `wineserver`. "Copy now" does not wait.
 - **Automatic copies.** A systemd user timer starts `providence run` every hour.
   It does what is due and stops. Providence installs the timer, repairs it at
   each launch and removes it when you switch automatic copies off.
@@ -72,7 +98,12 @@ in a drawer between two copies cannot.
   Providence does not know counts as a failure. Files that could not be read,
   folders that were not found and chosen folders that gave no file turn the
   banner orange, with the list. So does a folder that lost more than half of its
-  files, until they are back or you say that they were meant to go.
+  files, until they are back or you say that this is normal. Files that could not
+  be read are grouped by reason, and can be left out, accepted or tried again.
+- **Everything changed at once.** More than half of the files of a folder, and at
+  least 500, with another content or another name since the copy before: that is
+  what a program that encrypts files for a ransom does. The banner says so and
+  leads to the last copy before it.
 - **Notifications.** Late or failed: at most once a day. A sudden loss of files:
   when it happens, then every week. Providence also says when it cannot work at
   all, because its settings are damaged or the disk of the computer is full; in
@@ -98,7 +129,7 @@ in a drawer between two copies cannot.
   reads each file again after writing it, Providence counts them, and the folder
   gets its final name at the end.
 - **Skipped caches.** Folders that programs mark as a cache (`CACHEDIR.TAG`) are
-  not copied, and always listed with their size. One switch copies them too.
+  not copied, and always listed with their size. One switch copies them all.
 
 There is no copy to a server, and no removal of old copies: a disk that fills up
 has to be replaced or completed by another one.
@@ -142,6 +173,9 @@ dates. Fields may be added to its JSON, not renamed. `last_seen` is the last
 time the repository of a disk was opened, `missing_copies` counts the copies
 that disappeared from it, and `files_changed_behind_their_dates` lists the files
 whose content is no longer the one of the copy while their size and dates are.
+`folders_changed_at_once` lists the folders most of whose files changed in one
+copy, and `waits_for_game` is true while a copy waits for the end of a game. What
+you accepted in the window is in none of these lists.
 The command reads what the last pass wrote: it asks for no
 password and does not start restic.
 
@@ -180,9 +214,10 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
-The tests need restic in `PATH` on Linux. They draw the window without a
-display; `PROVIDENCE_SHOTS=<folder> cargo test --lib -- --ignored
-draw_every_screen` saves every screen as a picture.
+The tests need restic in `PATH` on Linux, and `dbus-daemon` for the ones about
+disks. They draw the window without a display;
+`PROVIDENCE_SHOTS=<folder> cargo test --lib -- --ignored draw_every_screen`
+saves every screen as a picture.
 
 The rest is in the
 [contributing guide](https://github.com/Project-Colony/.github/blob/main/CONTRIBUTING.md)
@@ -236,7 +271,8 @@ network code and connects to no server.
 | Preferences of the window | `preferences/preferences.json` in the config folder | theme, text size, language |
 | History | `history.json` in the data folder | dates, sizes, and the names of the files that could not be read |
 | Last look at each disk | `seen/` in the data folder | the copies that disappeared |
-| Skipped caches, last pass | `skipped-caches.json` and `heartbeat.json` in the data folder | the list of what is left out, and proof that the timer works |
+| What the last copy met, last pass | `skipped-caches.json` and `heartbeat.json` in the data folder | caches, links and exclusions with their size, and proof that the timer works |
+| Sizes of what is not copied | `sizes.json` in the data folder | they take minutes to count |
 | Logs | `providence.log` and `providence-run.log` in the data folder | warnings and errors; the window starts its file over at each launch, the passes at 1 MB |
 | Index of the copies | `restic` in the cache folder | speed; it can be deleted |
 
