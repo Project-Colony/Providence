@@ -24,8 +24,8 @@ env:
   CARGO_TERM_COLOR: always
 
 # rustup is on every GitHub-hosted runner image, so there is no third-party
-# toolchain action to pin. No system packages on Linux: iced loads Wayland,
-# X11 and the graphics drivers at run time.
+# toolchain action to pin. No system packages to build on Linux: iced loads
+# Wayland, X11 and the graphics drivers at run time. The tests need restic.
 
 jobs:
   linux:
@@ -48,6 +48,14 @@ jobs:
 
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
+
+      # tests/restic.rs drives the real restic. Two of its tests mount a small
+      # disk in a user namespace, which Ubuntu forbids by default.
+      - name: Prepare the restic tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends restic
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Test
         run: cargo test --locked
@@ -137,6 +145,12 @@ jobs:
           rustup toolchain install "$version" --profile minimal --no-self-update
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Prepare the restic tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends restic
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Test on the declared version
         shell: bash
