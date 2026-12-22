@@ -675,7 +675,7 @@ fn full_disk() {
     // Room is made: back to normal, without any repair.
     fs::remove_file(world.files().join("large.bin")).unwrap();
     copied(world.copy());
-    assert_eq!(world.state(), State::UpToDate);
+    assert_eq!(world.state(), State::UpToDate, "{:?}", world.history());
 }
 
 #[test]
