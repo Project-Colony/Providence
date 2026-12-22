@@ -33,6 +33,10 @@ pub enum Failure {
     /// The disk of this computer, where Providence and restic keep their notes.
     HomeFull,
     ReadOnly,
+    /// The user may not write to the folder of the copies.
+    NotAllowed {
+        folder: String,
+    },
     /// None of the chosen folders exists.
     NothingToCopy,
     /// Files came back different from what they are on this computer.

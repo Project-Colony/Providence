@@ -21,6 +21,8 @@ pub struct SheetView {
     pub print: Print,
     /// What the user typed from the sheet.
     pub typed: String,
+    /// The last try was a paste, which proves nothing about the sheet.
+    pub pasted: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -47,6 +49,8 @@ pub enum SheetMessage {
     Loaded(Result<Password, Failure>),
     Show,
     Typed(String),
+    /// Refused: only someone who reads the sheet can type it.
+    Pasted,
     Copy,
     /// The number of the copy: an older one that ends says nothing about the
     /// one under way.
@@ -67,6 +71,7 @@ impl SheetView {
             copied: Copied::No,
             print: Print::Idle,
             typed: String::new(),
+            pasted: false,
         }
     }
 
@@ -117,7 +122,11 @@ impl App {
                     Some(result.map(|password| Sheet::new(&view.destination, password, &now)));
             }
             SheetMessage::Show => view.shown = !view.shown,
-            SheetMessage::Typed(text) => view.typed = text,
+            SheetMessage::Typed(text) => {
+                view.typed = text;
+                view.pasted = false;
+            }
+            SheetMessage::Pasted => view.pasted = true,
             SheetMessage::Copy => {
                 let Some(password) = view.ready().map(|sheet| sheet.password.clone()) else {
                     return Task::none();

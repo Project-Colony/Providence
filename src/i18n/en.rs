@@ -10,7 +10,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
          \x20 run     Make the copies and the checks that are due, then exit.\n\
          \x20         The timer that {name} installs starts this every hour.\n\
          \x20 status  Print the state as JSON. Exit code: 0 up to date, 10 waiting,\n\
-         \x20         11 late, 12 failed, 13 not set up, 1 cannot tell\n\n\
+         \x20         11 late, 12 failed, 13 not set up, 14 up to date without all\n\
+         \x20         the files, 1 cannot tell\n\n\
          Options:\n\
          \x20 -h, --help     Print this help and exit\n\
          \x20 -V, --version  Print the version and exit",
@@ -138,6 +139,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("copy", "Copy"),
     ("open_folder", "Open"),
     ("copy_details", "Copy the details"),
+    ("copy_command", "Copy the command"),
     ("copy_names", "Copy the names"),
     ("cannot_show", "{folder} could not be opened."),
     ("list_unread", "The list of copies could not be read."),
@@ -151,6 +153,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("folders_reading", "Your folders"),
     ("folders_more_one", "{n} more folder"),
     ("folders_more_many", "{n} more folders"),
+    ("ticked_one", "{n} ticked"),
+    ("ticked_many", "{n} ticked"),
     ("items_more_one", "{n} more"),
     ("items_more_many", "{n} more"),
     ("card_not_yet", "not copied yet"),
@@ -245,7 +249,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("fact_check", "Last read check"),
     ("fact_free", "Free space"),
     ("free_unknown", "unknown, the disk is not there"),
-    ("next_plugged", "as soon as it is plugged in"),
+    ("next_plugged", "within the hour once it is plugged in"),
     ("next_by_hand", "when you ask for it"),
     ("next_hour", "within the hour"),
     (
@@ -387,7 +391,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "disk_removable_what",
-        "A copy as soon as you plug it in, and a reminder after a week. Out of reach the rest of the time, it survives malware too.",
+        "A copy within the hour once you plug it in, and a reminder after a week. Out of reach the rest of the time, it survives malware too.",
     ),
     ("preparing", "Preparing the disk and its password"),
     ("ask_sheet", "Your recovery sheet"),
@@ -401,6 +405,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "sheet_wrong",
         "Group {n} is not the same. Compare it with the sheet.",
+    ),
+    (
+        "sheet_pasted",
+        "Type it instead of pasting it: this checks the sheet.",
     ),
     ("continue", "Continue"),
     ("start_first_copy", "Start the first copy"),
@@ -675,6 +683,19 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "failure_read_only_todo",
         "Unplug it and plug it back in. If that changes nothing, the disk may be failing.",
     ),
+    (
+        "failure_not_allowed",
+        "You are not allowed to write to this disk.",
+    ),
+    (
+        "failure_not_allowed_todo",
+        "The folder of the copies belongs to another user of the computer. The details have the command that gives it back to you.",
+    ),
+    (
+        "here_not_allowed",
+        "Type this command in a terminal to make the folder yours, then try again.",
+    ),
+    ("here_not_allowed_windows", "Choose another place."),
     (
         "failure_no_folder",
         "None of your folders was found, so there is nothing to copy.",

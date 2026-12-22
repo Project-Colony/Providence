@@ -8,12 +8,11 @@ use super::driver::{Driver, with_globals};
 use super::home::{Listing, Panel, Rescue};
 use super::sample::{self, destination, entry, of_the_design, settings, status};
 use super::setup::{Counting, Setup, Step};
-use super::sheet::{SheetMessage, SheetView};
+use super::sheet::SheetMessage;
 use super::{App, Message, Notice, Page};
 use crate::engine::Failure;
 use crate::engine::caches::{Scan, SkippedCache};
 use crate::engine::history::{Copy, Drop, History, Outcome, Task};
-use crate::engine::password::Password;
 use crate::engine::progress::{Activity, Amount, Running};
 use crate::engine::restore::Restored;
 use crate::engine::schedule::TimerState;
@@ -425,18 +424,6 @@ fn scan() -> Scan {
     }
 }
 
-fn sheet() -> SheetView {
-    let destination = settings().destinations.remove(0);
-    let password = Password::typed("7k2m-xqzr-9bna-hw4t-pc6e-3vuj-d8gf").unwrap();
-    let mut view = SheetView::new(destination.clone());
-    view.sheet = Some(Ok(crate::engine::sheet::Sheet::new(
-        &destination,
-        password,
-        &sample::now(),
-    )));
-    view
-}
-
 fn panels(shots: &Shots) {
     let mut app = of_the_design();
     app.home.panel = Panel::Proof;
@@ -452,11 +439,11 @@ fn panels(shots: &Shots) {
     shots.of("72-left-out", app);
     let mut app = of_the_design();
     app.home.panel = Panel::Sheet;
-    app.sheet = Some(sheet());
+    app.sheet = Some(sample::sheet());
     shots.sized("73-sheet", app, 1160.0, 760.0);
     let mut app = of_the_design();
     app.home.panel = Panel::Sheet;
-    let mut lost = sheet();
+    let mut lost = sample::sheet();
     lost.sheet = Some(Err(Failure::PasswordMissing));
     app.sheet = Some(lost);
     shots.of("74-password-lost", app);
@@ -565,6 +552,29 @@ fn first_run(shots: &Shots) {
         }),
     );
     shots.of(
+        "85g-setup-disk-not-allowed",
+        setup(Step::Disk, |setup| {
+            choose(setup);
+            setup.place = Some(place(false));
+            setup.problem = Some(Failure::NotAllowed {
+                folder: "/run/media/lin/Bleu/Providence".into(),
+            });
+        }),
+    );
+    shots.of(
+        "85h-setup-disk-unknown-error",
+        setup(Step::Disk, |setup| {
+            choose(setup);
+            setup.place = Some(place(false));
+            setup.problem = Some(Failure::Restic {
+                code: Some(1),
+                detail: "Fatal: create key in repository at /mnt/Jeux/Providence failed: \
+                         write /mnt/Jeux/Providence/keys: input/output error"
+                    .into(),
+            });
+        }),
+    );
+    shots.of(
         "85d-setup-disk-refused",
         setup(Step::Disk, |setup| {
             choose(setup);
@@ -587,7 +597,7 @@ fn first_run(shots: &Shots) {
         }),
     );
     let mut app = setup(Step::Sheet, choose);
-    app.sheet = Some(sheet());
+    app.sheet = Some(sample::sheet());
     let mut driver = Driver::new(app, DESIGN);
     shots.save("86-setup-sheet", &mut driver);
     driver.send(SheetMessage::Show);
@@ -597,6 +607,8 @@ fn first_run(shots: &Shots) {
     shots.save("86b-setup-sheet-right", &mut driver);
     driver.send(SheetMessage::Typed("7k2m-xqzr-9bmc-hw".into()));
     shots.save("86c-setup-sheet-wrong", &mut driver);
+    driver.send(SheetMessage::Pasted);
+    shots.save("86d-setup-sheet-pasted", &mut driver);
     driver.resize(Size::new(1160.0, 1000.0));
     shots.save("87-setup-sheet-typed", &mut driver);
     for (name, failure) in [

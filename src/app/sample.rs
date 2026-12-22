@@ -4,12 +4,15 @@
 use super::App;
 use super::home::Listing;
 use super::past::Past;
+use super::sheet::SheetView;
 use crate::engine::due;
 use crate::engine::history::{Copy, Entry, FolderCount, History, Outcome, RestoreTest, Task};
+use crate::engine::password::Password;
 use crate::engine::progress::Activity;
 use crate::engine::repository::{Node, NodeKind};
 use crate::engine::schedule::TimerState;
 use crate::engine::settings::{Destination, DiskKind, Settings};
+use crate::engine::sheet::Sheet;
 use crate::engine::status::{DestinationStatus, Status};
 use jiff::civil::Date;
 use jiff::{Timestamp, ToSpan, ZonedDateTime};
@@ -55,6 +58,15 @@ pub fn destination(id: &str, name: &str, path: &str, disk: DiskKind) -> Destinat
         repository: Some("number".into()),
         sheet_confirmed: true,
     }
+}
+
+/// The recovery sheet of the first disk, ready to be typed back.
+pub fn sheet() -> SheetView {
+    let destination = settings().destinations.remove(0);
+    let password = Password::typed("7k2m-xqzr-9bna-hw4t-pc6e-3vuj-d8gf").unwrap();
+    let mut view = SheetView::new(destination.clone());
+    view.sheet = Some(Ok(Sheet::new(&destination, password, &now())));
+    view
 }
 
 pub fn entry(id: &str, task: Task, at: Timestamp, outcome: Outcome) -> Entry {

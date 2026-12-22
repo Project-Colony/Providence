@@ -1211,3 +1211,37 @@ fn a_creation_that_was_cut_short_starts_again() {
     assert_ne!(Some(number), destination.repository);
     assert_eq!(names(&copies.join("keys")).len(), 1);
 }
+
+/// A disk formatted a moment ago belongs to root.
+#[test]
+fn a_disk_the_user_may_not_write_to_is_named() {
+    let mut world = World::new();
+    let rights = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let disk = world.path("disk");
+    let copies = disk.join("copies");
+    let refused = Failure::NotAllowed {
+        folder: copies.display().to_string(),
+    };
+    let destination =
+        setup::destination("Test disk".into(), copies.clone(), DiskKind::AlwaysPlugged);
+    rights(&disk, 0o555);
+    let created = setup::create_repository(
+        &world.places,
+        &world.settings,
+        &destination.unwrap(),
+        &Cancel::default(),
+    );
+    assert_eq!(created, Err(refused.clone()));
+
+    // The same, once the copies are there.
+    rights(&disk, 0o755);
+    world.write("letter.txt", "dear reader");
+    world.add_destination();
+    let locks = copies.join("locks");
+    rights(&locks, 0o555);
+    let outcome = world.copy();
+    rights(&locks, 0o755);
+    assert_eq!(outcome, Outcome::Failed(refused));
+}

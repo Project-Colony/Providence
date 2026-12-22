@@ -406,13 +406,19 @@ fn questions<'a>(look: &Look, setup: &Setup, place: &'a Place) -> Element<'a, Me
 
 fn problem<'a>(look: &Look, failure: &Failure) -> Element<'a, Message> {
     let explanation = explain_here(failure);
+    // The last line is the reason. The button gives the others too.
+    let reason = explanation
+        .detail
+        .as_ref()
+        .and_then(|detail| detail.lines().last())
+        .map(|line| sheet::code(look, line, look.ground));
     let copy = explanation.detail.map(|detail| {
-        pieces::button_on(
-            look,
-            t("copy_details"),
-            Some(Message::CopyText(detail)),
-            look.ground,
-        )
+        let label = if matches!(failure, Failure::NotAllowed { .. }) {
+            "copy_command"
+        } else {
+            "copy_details"
+        };
+        pieces::button_on(look, t(label), Some(Message::CopyText(detail)), look.ground)
     });
     column![
         words(
@@ -430,6 +436,7 @@ fn problem<'a>(look: &Look, failure: &Failure) -> Element<'a, Message> {
             look.text_in(look.muted, look.ground)
         ),
     ]
+    .push(reason)
     .push(copy)
     .spacing(look.gap(5.0))
     .into()
@@ -460,7 +467,11 @@ fn sheet_step<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
 /// The password the step waits for, next to the button it holds back: the one
 /// of copies that are there already, or the one of the new sheet.
 fn password<'a>(look: &Look, setup: &'a Setup, app: &'a App) -> Option<Element<'a, Message>> {
-    let ask = |label: &str, value: &'a str, on_input: fn(String) -> Message, submit| {
+    let ask = |label: &str,
+               value: &'a str,
+               on_input: fn(String) -> Message,
+               on_paste: Option<fn(String) -> Message>,
+               submit| {
         column![
             words(
                 look,
@@ -473,6 +484,7 @@ fn password<'a>(look: &Look, setup: &'a Setup, app: &'a App) -> Option<Element<'
             pieces::field(look, t("sheet_typed"), value, on_input)
                 .size(look.typo.sz(11))
                 .padding(Padding::from([look.px(9.0), look.px(8.0)]))
+                .on_paste_maybe(on_paste)
                 .on_submit(submit),
         ]
         .spacing(look.gap(6.0))
@@ -483,6 +495,7 @@ fn password<'a>(look: &Look, setup: &'a Setup, app: &'a App) -> Option<Element<'
             "copies_there",
             &place.password,
             |text| SetupMessage::Password(text).into(),
+            None,
             SetupMessage::Continue.into(),
         );
         // Its error stands right under it.
@@ -495,6 +508,8 @@ fn password<'a>(look: &Look, setup: &'a Setup, app: &'a App) -> Option<Element<'
         .filter(|view| setup.step == Step::Sheet && view.ready().is_some())?;
     let said = if view.is_typed_back() {
         Some((t("sheet_right").to_string(), look.safe))
+    } else if view.pasted {
+        Some((t("sheet_pasted").to_string(), look.error))
     } else {
         view.wrong_group().map(|number| {
             let words = t_with("sheet_wrong", &[("n", &number.to_string())]);
@@ -514,6 +529,7 @@ fn password<'a>(look: &Look, setup: &'a Setup, app: &'a App) -> Option<Element<'
         "sheet_type_back",
         &view.typed,
         |text| SheetMessage::Typed(text).into(),
+        Some(|_| SheetMessage::Pasted.into()),
         SetupMessage::Finish.into(),
     );
     Some(asked.push(said).into())

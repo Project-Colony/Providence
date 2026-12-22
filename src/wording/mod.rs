@@ -9,6 +9,7 @@ use crate::engine::places::SETTINGS_FILE;
 use crate::engine::restic::OLDEST;
 use crate::engine::schedule::TimerState;
 use crate::engine::setup::Refusal;
+use crate::engine::sheet::quote;
 use crate::i18n::{t, t_with};
 
 /// A problem and the way out of it.
@@ -45,6 +46,10 @@ pub fn explain(failure: &Failure) -> Explanation {
         Failure::DiskFull => ("failure_full", "failure_full_todo"),
         Failure::HomeFull => ("failure_home_full", "failure_home_full_todo"),
         Failure::ReadOnly => ("failure_read_only", "failure_read_only_todo"),
+        Failure::NotAllowed { folder } => {
+            detail = cfg!(unix).then(|| ownership_command(folder));
+            ("failure_not_allowed", "failure_not_allowed_todo")
+        }
         Failure::NothingToCopy => ("failure_no_folder", "failure_no_folder_todo"),
         Failure::Different { files } => {
             detail = Some(files.join("\n"));
@@ -95,6 +100,13 @@ pub fn explain(failure: &Failure) -> Explanation {
     }
 }
 
+/// Gives the folder of the copies to the user, whether it exists or not: a disk
+/// formatted a moment ago belongs to root.
+fn ownership_command(folder: &str) -> String {
+    let folder = quote(folder);
+    format!("sudo mkdir -p {folder} && sudo chown -R \"$USER\" {folder}")
+}
+
 /// [`explain`], for something the user has just asked for: nothing tries again
 /// on its own.
 pub fn explain_here(failure: &Failure) -> Explanation {
@@ -106,6 +118,8 @@ pub fn explain_here(failure: &Failure) -> Explanation {
         Failure::DiskFull => "here_full",
         Failure::WrongPassword => "here_password",
         Failure::Restic { .. } => "here_details",
+        Failure::NotAllowed { .. } if cfg!(unix) => "here_not_allowed",
+        Failure::NotAllowed { .. } => "here_not_allowed_windows",
         _ => return explanation,
     };
     Explanation {

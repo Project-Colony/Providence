@@ -12,7 +12,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
          \x20 run     Faire les copies et les contrôles qui sont dus, puis quitter.\n\
          \x20         Le minuteur installé par {name} la lance toutes les heures.\n\
          \x20 status  Afficher l’état en JSON. Code de sortie\u{a0}: 0 à jour, 10 en attente,\n\
-         \x20         11 en retard, 12 en échec, 13 pas configuré, 1 impossible à dire\n\n\
+         \x20         11 en retard, 12 en échec, 13 pas configuré, 14 à jour sans tous\n\
+         \x20         les fichiers, 1 impossible à dire\n\n\
          Options\u{a0}:\n\
          \x20 -h, --help     Afficher cette aide et quitter\n\
          \x20 -V, --version  Afficher la version et quitter",
@@ -152,6 +153,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("copy", "Copier"),
     ("open_folder", "Ouvrir"),
     ("copy_details", "Copier les détails"),
+    ("copy_command", "Copier la commande"),
     ("copy_names", "Copier les noms"),
     ("cannot_show", "Impossible d’ouvrir {folder}."),
     ("list_unread", "La liste des copies n’a pas pu être lue."),
@@ -168,6 +170,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("folders_reading", "Tes dossiers"),
     ("folders_more_one", "{n} autre dossier"),
     ("folders_more_many", "{n} autres dossiers"),
+    ("ticked_one", "dont {n} coché"),
+    ("ticked_many", "dont {n} cochés"),
     ("items_more_one", "{n} de plus"),
     ("items_more_many", "{n} de plus"),
     ("card_not_yet", "à copier"),
@@ -268,7 +272,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("fact_check", "Dernier contrôle de lecture"),
     ("fact_free", "Place libre"),
     ("free_unknown", "inconnue, le disque n’est pas là"),
-    ("next_plugged", "dès qu’il est branché"),
+    ("next_plugged", "dans l’heure où tu le branches"),
     ("next_by_hand", "quand tu la demandes"),
     ("next_hour", "dans l’heure"),
     (
@@ -413,7 +417,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "disk_removable_what",
-        "Une copie dès que tu le branches, et un rappel après une semaine. Hors d’atteinte le reste du temps, il survit aussi à un logiciel malveillant.",
+        "Une copie dans l’heure où tu le branches, et un rappel après une semaine. Hors d’atteinte le reste du temps, il survit aussi à un logiciel malveillant.",
     ),
     ("preparing", "Préparation du disque et de son mot de passe"),
     ("ask_sheet", "Ta fiche de secours"),
@@ -430,6 +434,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "sheet_wrong",
         "Le groupe {n} est différent. Compare avec la fiche.",
+    ),
+    (
+        "sheet_pasted",
+        "Tape-le au lieu de le coller\u{a0}: c’est la fiche qu’on vérifie.",
     ),
     ("continue", "Continuer"),
     ("start_first_copy", "Lancer la première copie"),
@@ -722,6 +730,19 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "failure_read_only_todo",
         "Débranche-le et rebranche-le. Si rien ne change, il est peut-être en train de lâcher.",
     ),
+    (
+        "failure_not_allowed",
+        "Tu n’as pas le droit d’écrire sur ce disque.",
+    ),
+    (
+        "failure_not_allowed_todo",
+        "Le dossier des copies appartient à un autre utilisateur de l’ordinateur. Les détails donnent la commande qui te le rend.",
+    ),
+    (
+        "here_not_allowed",
+        "Tape cette commande dans un terminal pour que le dossier soit à toi, puis réessaie.",
+    ),
+    ("here_not_allowed_windows", "Choisis un autre endroit."),
     (
         "failure_no_folder",
         "Aucun de tes dossiers n’a été trouvé, il n’y a rien à copier.",

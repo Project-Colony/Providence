@@ -140,7 +140,7 @@ fn wrap(text: &str) -> String {
 }
 
 /// Quotes an address for a shell, when it needs it.
-fn quote(address: &str) -> String {
+pub fn quote(address: &str) -> String {
     let plain = |c: char| c.is_alphanumeric() || "/._-+:@".contains(c);
     if address.chars().all(plain) {
         address.to_string()

@@ -102,6 +102,7 @@ impl Restic {
         read?;
 
         Ok(Ending {
+            address: address.to_path_buf(),
             code,
             errors,
             stopped: cancel.is_stopped(),
@@ -195,11 +196,22 @@ impl Errors {
             .iter()
             .any(|line| line.to_lowercase().contains(needle))
     }
+
+    /// The last line is the reason why restic gave up. The ones before it may be
+    /// about files of the user that nobody can read.
+    fn end_with_a_denial(&self) -> bool {
+        self.lines.last().is_some_and(|line| {
+            let line = line.to_lowercase();
+            line.contains("permission denied") || line.contains("access is denied")
+        })
+    }
 }
 
 /// How a restic command ended.
 #[derive(Debug)]
 pub struct Ending {
+    /// The repository it ran on.
+    address: PathBuf,
     /// `None` when a signal ended it.
     pub code: Option<i32>,
     pub errors: Errors,
@@ -234,6 +246,9 @@ impl Ending {
                 Failure::DiskFull
             }
             _ if self.errors.mention("read-only file system") => Failure::ReadOnly,
+            _ if self.errors.end_with_a_denial() => Failure::NotAllowed {
+                folder: self.address.display().to_string(),
+            },
             _ if self.errors.mention("ciphertext verification failed")
                 || self.errors.mention("repository contains errors") =>
             {
@@ -462,6 +477,7 @@ mod tests {
             errors.add(line);
         }
         Ending {
+            address: "/mnt/disk/Providence".into(),
             code,
             errors,
             stopped: false,
@@ -488,6 +504,23 @@ mod tests {
     fn a_full_disk_is_recognised_in_the_text() {
         let line = r#"{"message_type":"exit_error","code":1,"message":"Fatal: unable to save snapshot: write /mnt/x: no space left on device"}"#;
         assert_eq!(ending(Some(1), &[line]).failure(), Failure::DiskFull);
+    }
+
+    #[test]
+    fn a_disk_of_someone_else_is_not_mistaken_for_a_file_of_someone_else() {
+        let file = r#"{"message_type":"error","error":{"message":"open /a: permission denied"},"during":"archival","item":"/a"}"#;
+        let init = r#"{"message_type":"exit_error","code":1,"message":"Fatal: create repository at /mnt/disk/Providence failed: mkdir /mnt/disk/Providence: permission denied"}"#;
+
+        assert_eq!(
+            ending(Some(1), &[file, init]).failure(),
+            Failure::NotAllowed {
+                folder: "/mnt/disk/Providence".into()
+            }
+        );
+        assert!(matches!(
+            ending(Some(1), &[file, "something else"]).failure(),
+            Failure::Restic { .. }
+        ));
     }
 
     #[test]

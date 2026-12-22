@@ -227,6 +227,10 @@ impl Driver {
 
     pub fn key_with(&mut self, key: Key, modifiers: Modifiers, text: Option<&str>) {
         let physical_key = key::Physical::Unidentified(key::NativeCode::Unidentified);
+        // Text fields learn of Ctrl from this event only.
+        self.event(Event::Keyboard(keyboard::Event::ModifiersChanged(
+            modifiers,
+        )));
         self.event(Event::Keyboard(keyboard::Event::KeyPressed {
             key: key.clone(),
             modified_key: key.clone(),
@@ -243,6 +247,9 @@ impl Driver {
             location: Location::Standard,
             modifiers,
         }));
+        self.event(Event::Keyboard(keyboard::Event::ModifiersChanged(
+            Modifiers::empty(),
+        )));
         self.redraw();
     }
 
