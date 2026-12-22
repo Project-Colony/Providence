@@ -464,6 +464,7 @@ impl App {
         if self.home.past.copy().map(|copy| &copy.snapshot) == before.as_ref() {
             return Task::none();
         }
+        self.forget_rescue();
         self.arrive()
     }
 
@@ -476,7 +477,6 @@ impl App {
         if self.home.ticks.retain(kept) {
             self.notice = Some(Notice::information(t("ticks_lost")));
         }
-        self.forget_rescue();
 
         let list = self.list();
         let snapshot = self.home.past.copy().map(|copy| copy.snapshot.clone());
