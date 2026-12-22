@@ -53,13 +53,14 @@ in a drawer between two copies cannot.
 - **First run.** Three steps: which folders, which disk, and the recovery
   sheet, printed or copied by hand. On a new computer, "I already have a copy"
   asks for the disk and the password, then brings back the list of folders and
-  exclusions, which are kept in each copy.
+  exclusions, which are kept in each copy, next to the folders you chose here.
 - **The proof.** A click on the sentence opens the banner over the folders: for
   each disk, the dates of the last copy, restore test and read check, the free
   space, the last error, and buttons to copy, test or check now.
 - **Several disks.** Each one has a symbol under "Copy now" with its state. The
   timeline shows the copies of all of them, or of one after a click on its
-  symbol.
+  symbol. The banner says "safe on" a disk only when its last copy is recent and
+  nothing is missing from it, and names the problem of each other one.
 - **Copies.** One set of folders, one or several disks. A disk that is always
   plugged in is copied once a day, and again when a folder is added. A
   removable disk is copied within the hour once it is plugged in, or within a
@@ -81,7 +82,11 @@ in a drawer between two copies cannot.
   copy, the others at random, all read from the disk without the cache of
   restic. A test that found no file to restore does not count. A file whose
   content changed while its size and dates did not is named, and its old version
-  can be taken back. Every week 1/26 of the repository is read again.
+  can be taken back. The test is then made again every day, and within the hour
+  once the file was replaced, until the two are the same or you say that the
+  change is normal. A file written less than two minutes before its copy is not
+  compared: a program may still have been writing to it. Every week 1/26 of the
+  repository is read again, also when the disk has no room for another copy.
 - **Free space.** No copy starts with less than 2 GB or 2 percent of the disk
   free, the larger of the two (a tenth of the disk under 20 GB). After 14 days
   with a copy, Providence says how long the space will last at the pace of the
@@ -129,11 +134,15 @@ providence status     prints the state as JSON
 ```
 
 `providence status` exits with 0 when the copies are up to date, 10 when one is
-waiting, 11 when one is late, 12 when one failed, 13 before the setup, 14 when
-the copies are up to date but lack files, and 1 when the state cannot be read.
-Fields may be added to its JSON, not renamed. `last_seen` is the last time the
-repository of a disk was opened, `missing_copies` counts the copies that
-disappeared from it. The command reads what the last pass wrote: it asks for no
+waiting, 11 when one is late, 12 when one failed, 13 before the setup, and 1
+when the state cannot be read. It exits with 14 when the copies are up to date
+and something calls for a look: files or folders missing from the last one,
+older copies that disappeared from the disk, or a file that changed behind its
+dates. Fields may be added to its JSON, not renamed. `last_seen` is the last
+time the repository of a disk was opened, `missing_copies` counts the copies
+that disappeared from it, and `files_changed_behind_their_dates` lists the files
+whose content is no longer the one of the copy while their size and dates are.
+The command reads what the last pass wrote: it asks for no
 password and does not start restic.
 
 ## Installation
