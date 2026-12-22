@@ -102,11 +102,15 @@ impl Schedule {
             fs::read_to_string(self.folder.join(unit)).map(|found| found == text)
         };
         let service = self.service_text().unwrap_or_default();
+        // One that runs without being enabled is gone at the next login.
+        let runs = || {
+            ["is-active", "is-enabled"]
+                .iter()
+                .all(|question| self.systemctl(&[question, TIMER]).is_ok())
+        };
         match (holds(SERVICE, &service), holds(TIMER, TIMER_TEXT)) {
-            (Ok(true), Ok(true)) if self.systemctl(&["is-active", TIMER]).is_err() => {
-                TimerState::Stopped
-            }
-            (Ok(true), Ok(true)) => TimerState::Active,
+            (Ok(true), Ok(true)) if runs() => TimerState::Active,
+            (Ok(true), Ok(true)) => TimerState::Stopped,
             (Ok(_), Ok(_)) => TimerState::Outdated,
             _ => TimerState::Missing,
         }
@@ -196,13 +200,14 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    /// A systemctl that writes down its arguments. The timer is active while
-    /// the file `active` exists.
+    /// A systemctl that writes down its arguments. The timer is active, or
+    /// enabled, while the file of that name exists.
     fn schedule(root: &Path) -> Schedule {
         let systemctl = root.join("systemctl");
         let text = format!(
             "#!/bin/sh\ncd '{}'\necho \"$*\" >> calls\ncase \"$2\" in\n\
-             is-active) [ -e active ];;\nreenable) touch active;;\ndisable) rm -f active;;\nesac\n",
+             is-active) [ -e active ];;\nis-enabled) [ -e enabled ];;\n\
+             reenable) touch active enabled;;\ndisable) rm -f active enabled;;\nesac\n",
             root.display()
         );
         fs::write(&systemctl, text).unwrap();
@@ -234,10 +239,12 @@ mod tests {
         schedule.install().unwrap();
         assert!(!calls().contains("reenable"));
 
-        fs::remove_file(root.join("active")).unwrap();
-        assert_eq!(schedule.state(), TimerState::Stopped);
-        schedule.install().unwrap();
-        assert_eq!(schedule.state(), TimerState::Active);
+        for file in ["active", "enabled"] {
+            fs::remove_file(root.join(file)).unwrap();
+            assert_eq!(schedule.state(), TimerState::Stopped, "not {file}");
+            schedule.install().unwrap();
+            assert_eq!(schedule.state(), TimerState::Active);
+        }
 
         // The program moved.
         schedule.program = "/home/lin/providence".into();
