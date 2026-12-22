@@ -1,0 +1,567 @@
+//! The window used as a person would: with the mouse, and with the keyboard
+//! alone.
+
+use super::driver::{Driver, with_globals};
+use super::home::{Listing, Panel};
+use super::sample::{self, date, of_the_design};
+use super::*;
+use crate::engine::repository::NodeKind;
+use colony_ui::{FontSize, TextSize};
+use iced::keyboard::Modifiers;
+use iced::{Point, Size};
+
+const DESIGN: Size = Size::new(1160.0, 560.0);
+
+fn chosen(driver: &Driver) -> String {
+    driver.app.home.past.date().unwrap().to_string()
+}
+
+fn ctrl(driver: &mut Driver, letter: &str) {
+    let modifiers = Modifiers::COMMAND;
+    driver.key_with(Key::Character(letter.into()), modifiers, None);
+}
+
+/// Presses Tab until the control under `point` has the focus.
+fn tab_to(driver: &mut Driver, words: &str) {
+    let target = driver
+        .find(words)
+        .unwrap_or_else(|| panic!("{words:?} is not on the screen"))
+        .center();
+    for _ in 0..80 {
+        driver.key(Named::Tab);
+        let (stops, on) = driver.stops();
+        if on.is_some_and(|on| stops[on].contains(target)) {
+            return;
+        }
+    }
+    panic!("Tab never reaches {words:?}");
+}
+
+#[test]
+fn a_click_ticks_and_a_double_click_opens_without_ticking() {
+    with_globals(|| {
+        let mut app = of_the_design();
+        app.home.ticks.clear();
+        let mut driver = Driver::new(app, DESIGN);
+
+        driver.click_on("Photos");
+        assert_eq!(driver.app.home.ticks.paths(), ["/home/lin/Photos"]);
+        assert!(driver.find("Restore 1 folder").is_some());
+
+        driver.click_on("Musique");
+        driver.click_on("Musique");
+        assert_eq!(driver.app.home.folder.as_deref(), Some("/home/lin/Musique"));
+        assert_eq!(driver.app.home.ticks.paths(), ["/home/lin/Photos"]);
+
+        driver.click_on("Folders");
+        assert_eq!(driver.app.home.folder, None, "the path leads back");
+    });
+}
+
+#[test]
+fn the_keyboard_alone_does_everything_on_the_main_screen() {
+    with_globals(|| {
+        let mut app = of_the_design();
+        app.home.ticks.clear();
+        sample::open_folder(&mut app);
+        app.home.folder = None;
+        let mut driver = Driver::new(app, DESIGN);
+
+        tab_to(&mut driver, "Projets");
+        driver.key(Named::Space);
+        assert_eq!(driver.app.home.ticks.paths(), ["/home/lin/Projets"]);
+        driver.key(Named::Space);
+        assert!(driver.app.home.ticks.is_empty());
+
+        driver.key(Named::Enter);
+        assert_eq!(driver.app.home.folder.as_deref(), Some("/home/lin/Projets"));
+        let (stops, on) = driver.stops();
+        let first = driver.find("Colony").unwrap().center();
+        assert!(
+            on.is_some_and(|on| stops[on].contains(first)),
+            "the keyboard goes on from the first card"
+        );
+        driver.key(Named::Space);
+        assert_eq!(driver.app.home.ticks.paths(), ["/home/lin/Projets/Colony"]);
+        driver.key(Named::Backspace);
+        assert_eq!(driver.app.home.folder, None);
+
+        tab_to(&mut driver, "Your files are safe");
+        driver.key(Named::Enter);
+        assert_eq!(driver.app.home.panel, Panel::Proof);
+        driver.key(Named::ArrowLeft);
+        assert_eq!(chosen(&driver), "2026-12-12", "the timeline is covered");
+        driver.key(Named::Escape);
+        assert_eq!(driver.app.home.panel, Panel::None);
+    });
+}
+
+#[test]
+fn keys_walk_through_time() {
+    with_globals(|| {
+        let mut driver = Driver::new(of_the_design(), DESIGN);
+        for (key, day) in [
+            (Named::ArrowLeft, "2026-12-11"),
+            (Named::ArrowRight, "2026-12-12"),
+            (Named::PageUp, "2026-11-12"),
+            (Named::Home, "2026-10-20"),
+            (Named::End, "2026-12-22"),
+        ] {
+            driver.key(key);
+            assert_eq!(chosen(&driver), day);
+        }
+        assert_eq!(
+            driver.app.home.ticks.len(),
+            2,
+            "folders of the first level stay ticked at another date"
+        );
+        ctrl(&mut driver, ",");
+        assert!(driver.app.preferences_open);
+        driver.key(Named::ArrowLeft);
+        assert_eq!(chosen(&driver), "2026-12-22");
+    });
+}
+
+#[test]
+fn the_handle_follows_the_pointer_and_stops_on_days_with_a_copy() {
+    with_globals(|| {
+        let mut driver = Driver::new(of_the_design(), DESIGN);
+        // The knob of 12 December.
+        driver.point_at(Point::new(938.0, 492.0));
+        driver.press(true);
+        driver.point_at(Point::new(327.0, 480.0));
+        assert_eq!(chosen(&driver), "2026-11-05");
+        // Out of the window, the drag goes on.
+        driver.point_at(Point::new(-50.0, 300.0));
+        driver.press(false);
+        assert_eq!(chosen(&driver), "2026-10-20");
+        driver.point_at(Point::new(600.0, 480.0));
+        assert_eq!(chosen(&driver), "2026-10-20", "the button is up");
+    });
+}
+
+#[test]
+fn a_tick_inside_a_folder_is_dropped_with_a_word_when_the_date_changes() {
+    with_globals(|| {
+        let mut app = of_the_design();
+        app.home.ticks.clear();
+        sample::open_folder(&mut app);
+        app.home
+            .ticks
+            .toggle("/home/lin/Projets/LICENSE", NodeKind::File, |_| None);
+        let mut driver = Driver::new(app, DESIGN);
+
+        driver.key(Named::ArrowLeft);
+        assert!(driver.app.home.ticks.is_empty());
+        assert!(driver.app.notice.is_some());
+        assert_eq!(
+            driver.app.home.folder.as_deref(),
+            Some("/home/lin/Projets"),
+            "the folder stays open, at the other date"
+        );
+        // Escape closes one thing at a time.
+        driver.key(Named::Escape);
+        assert!(driver.app.notice.is_none() && driver.app.home.folder.is_some());
+        driver.key(Named::Escape);
+        assert!(driver.app.home.folder.is_none());
+    });
+}
+
+#[test]
+fn the_name_opens_and_closes_preferences() {
+    with_globals(|| {
+        let mut driver = Driver::new(of_the_design(), DESIGN);
+        driver.click_on("Providence");
+        assert!(driver.app.preferences_open);
+        driver.send(Message::Category(2));
+        driver.click_on("Providence");
+        assert!(!driver.app.preferences_open);
+        driver.click_on("Providence");
+        assert_eq!(
+            driver.app.category,
+            view::COPIES,
+            "it reopens on the copies"
+        );
+        driver.key(Named::Escape);
+        assert!(!driver.app.preferences_open);
+    });
+}
+
+#[test]
+fn the_keyboard_works_in_the_parts_colony_ui_draws() {
+    with_globals(|| {
+        let mut driver = Driver::new(of_the_design(), Size::new(1160.0, 760.0));
+        driver.send(Message::TogglePreferences);
+
+        // Three controls in the banner, five categories, five sections.
+        assert_eq!(driver.stops().0.len(), 13);
+        tab_to(&mut driver, "Accessibility");
+        driver.key(Named::Enter);
+        assert_eq!(driver.app.category, 2);
+        tab_to(&mut driver, "Vision");
+        driver.key(Named::Enter);
+        tab_to(&mut driver, "High contrast");
+        driver.key(Named::Space);
+        assert!(driver.app.prefs.standard.high_contrast);
+
+        // A drop-down list has no keyboard of its own.
+        tab_to(&mut driver, "Reading");
+        driver.key(Named::Enter);
+        let before = driver.app.prefs.standard.text_size_a11y;
+        tab_to(&mut driver, "Reading");
+        driver.key(Named::Tab);
+        driver.key(Named::ArrowDown);
+        assert_ne!(driver.app.prefs.standard.text_size_a11y, before);
+    });
+}
+
+/// Nothing may sit outside the window, whatever the size, the language and the
+/// text size: a control out of reach is a control that does not exist.
+#[test]
+fn every_control_stays_inside_the_window() {
+    with_globals(|| {
+        for language in [i18n::Locale::En, i18n::Locale::Fr] {
+            i18n::set_locale(language);
+            for largest in [false, true] {
+                let mut prefs = Prefs::default().standard;
+                prefs.reduce_motion = true;
+                if largest {
+                    prefs.font_size = FontSize::Large;
+                    prefs.text_size_a11y = TextSize::XLarge;
+                    prefs.dyslexia_font = true;
+                }
+                prefs.apply();
+                for (width, height) in [
+                    (380.0, 320.0),
+                    (520.0, 760.0),
+                    (1160.0, 560.0),
+                    (3440.0, 1440.0),
+                ] {
+                    let mut app = of_the_design();
+                    sample::open_folder(&mut app);
+                    let mut driver = Driver::new(app, Size::new(width, height));
+                    for stop in driver.stops().0 {
+                        assert!(
+                            stop.x >= -0.5 && stop.x + stop.width <= width + 0.5,
+                            "{stop:?} in {width}x{height}, large text: {largest}"
+                        );
+                        assert!(
+                            stop.width > 8.0 && stop.height > 8.0,
+                            "{stop:?} is too small"
+                        );
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn a_preference_change_is_saved_at_once() {
+    with_globals(|| {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("preferences").join("preferences.json");
+        let mut app = App {
+            prefs_path: Some(path.clone()),
+            ..App::default()
+        };
+
+        let _ = app.update(Message::Preference(Change::FontSize(FontSize::Large)));
+        assert_eq!(app.notice, None);
+        let _ = app.update(Message::Preference(Change::Theme {
+            family: "gruvbox",
+            variant: "dark",
+        }));
+        assert!(app.notice.is_some(), "a theme change is confirmed");
+
+        let saved = preferences::load(&path).unwrap();
+        assert_eq!(saved, app.prefs);
+        assert_eq!(saved.standard.font_size, FontSize::Large);
+    });
+}
+
+/// Another window, or a hand, may have written the file since it was read.
+#[test]
+fn a_change_keeps_what_the_file_has_learned_since() {
+    with_globals(|| {
+        let folder = tempfile::tempdir().unwrap();
+        let places = Places::inside(folder.path().into());
+        sample::settings().save(&places).unwrap();
+        let mut app = of_the_design();
+        app.places = Some(places.clone());
+
+        let mut newer = sample::settings();
+        newer.destinations.push(sample::destination(
+            "blue",
+            "Blue",
+            "/mnt/blue",
+            crate::engine::settings::DiskKind::Removable,
+        ));
+        newer.save(&places).unwrap();
+        let _ = app.update(CopiesMessage::SkipCaches(false).into());
+
+        let saved = Settings::load(&places).unwrap();
+        assert_eq!(saved.destinations.len(), 2);
+        assert!(!saved.skip_caches);
+    });
+}
+
+/// The answer to a click must be in sight: next to the button, whatever the
+/// size of the question on its left.
+#[test]
+fn the_setup_answers_next_to_its_button() {
+    use setup::{Setup, SetupMessage, Step};
+    with_globals(|| {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let file = root.join("file");
+        std::fs::write(&file, "x").unwrap();
+        let mut app = of_the_design();
+        let mut setup = Setup::new(Settings::default());
+        setup.restic = Some(Ok(()));
+        setup.step = Step::Disk;
+        app.page = Page::Setup(Box::new(setup));
+        let mut driver = Driver::new(app, DESIGN);
+        let seen = |driver: &mut Driver, words: &str| {
+            let bounds = driver.find(words).unwrap_or_else(|| panic!("no {words:?}"));
+            assert!(
+                bounds.y + bounds.height < DESIGN.height,
+                "{words}: {bounds:?}"
+            );
+        };
+
+        driver.send(SetupMessage::DiskPicked(Some(root.clone())));
+        driver.send(SetupMessage::DiskPicked(Some(file)));
+        seen(&mut driver, "This is not a folder.");
+        driver.send(SetupMessage::DiskPicked(Some(root)));
+        assert!(driver.find("This is not a folder.").is_none());
+        driver.send(SetupMessage::Repository(Err(Failure::ReadOnly)));
+        seen(&mut driver, "The disk cannot be written to.");
+        // The command is on the screen, and not only in the clipboard.
+        driver.send(SetupMessage::Repository(Err(Failure::NotAllowed {
+            folder: "/mnt/disk".into(),
+        })));
+        seen(&mut driver, "You are not allowed to write to this disk.");
+        #[cfg(unix)]
+        seen(&mut driver, "sudo mkdir -p /mnt/disk && sudo chown -R");
+        let Page::Setup(setup) = &mut driver.app.page else {
+            unreachable!()
+        };
+        setup.working = Some(Default::default());
+        seen(&mut driver, "Preparing the disk");
+    });
+}
+
+/// Pasting the password would confirm a sheet nobody wrote down.
+#[test]
+fn the_password_of_the_sheet_is_typed_and_not_pasted() {
+    use setup::{Setup, Step};
+    with_globals(|| {
+        let mut app = of_the_design();
+        let mut setup = Setup::new(Settings::default());
+        setup.restic = Some(Ok(()));
+        setup.step = Step::Sheet;
+        app.page = Page::Setup(Box::new(setup));
+        app.sheet = Some(sample::sheet());
+        let mut driver = Driver::new(app, DESIGN);
+        let typed = |driver: &Driver| driver.app.sheet.as_ref().unwrap().typed.clone();
+        let field = driver.find("Now type the password").unwrap();
+
+        driver.click(Point::new(field.x + 20.0, field.y + field.height + 20.0));
+        driver.key_with(Key::Character("7".into()), Modifiers::empty(), Some("7"));
+        assert_eq!(typed(&driver), "7");
+        ctrl(&mut driver, "v");
+        assert_eq!(typed(&driver), "7");
+        assert!(driver.find("Type it instead of pasting it").is_some());
+        driver.key_with(Key::Character("k".into()), Modifiers::empty(), Some("k"));
+        assert_eq!(typed(&driver), "7k");
+        assert!(driver.find("Type it instead of pasting it").is_none());
+    });
+}
+
+/// A disk plugged in for ten minutes must not wait for the next hour.
+#[test]
+fn a_disk_that_appears_is_copied_to_once_a_day() {
+    with_globals(|| {
+        let here = |ids: &[&str]| Around {
+            here: Some(ids.iter().map(ToString::to_string).collect()),
+            ..Around::default()
+        };
+        let mut app = of_the_design();
+        let id = app.status().unwrap().destinations[0].destination.id.clone();
+        app.around = here(&[&id]);
+        let tomorrow = app.now.saturating_add(jiff::Span::new().days(1));
+
+        assert!(app.arrived(&here(&[])).is_empty(), "copied today already");
+        app.now = tomorrow;
+        assert_eq!(app.arrived(&here(&[])), [id.as_str()]);
+        assert!(app.arrived(&here(&[&id])).is_empty(), "it was there before");
+        assert!(app.arrived(&Around::default()).is_empty(), "first reading");
+        app.around = here(&[]);
+        assert!(app.arrived(&here(&[&id])).is_empty(), "it went away");
+    });
+}
+
+#[test]
+fn a_ticked_folder_out_of_sight_is_counted() {
+    with_globals(|| {
+        let mut driver = Driver::new(of_the_design(), Size::new(520.0, 660.0));
+        assert!(driver.find("2 more folders, 1 ticked").is_some());
+    });
+}
+
+#[test]
+fn only_whole_rows_of_folders_are_shown() {
+    with_globals(|| {
+        let mut app = of_the_design();
+        sample::open_folder(&mut app);
+        let mut driver = Driver::new(app, DESIGN);
+        // Eight things, five to a row.
+        assert!(driver.find("3 more").is_some());
+        driver.click_on("3 more");
+        assert!(driver.app.home.at_end);
+        assert!(driver.find("3 more").is_none());
+
+        driver.resize(Size::new(1160.0, 700.0));
+        assert!(driver.find("3 more").is_none(), "both rows fit");
+    });
+}
+
+#[test]
+fn a_confirmation_leaves_and_an_error_stays() {
+    with_globals(|| {
+        let mut app = of_the_design();
+        let mut notice = Notice::information("done");
+        notice.until = Some(Instant::now());
+        app.notice = Some(notice);
+        let _ = app.update(Message::Look);
+        assert_eq!(app.notice, None);
+        app.notice = Some(Notice::failure(&Failure::DiskFull));
+        let _ = app.update(Message::Look);
+        assert!(app.notice.is_some());
+    });
+}
+
+#[test]
+fn a_date_without_the_open_folder_says_so() {
+    with_globals(|| {
+        let mut app = of_the_design();
+        app.home
+            .set_listing("/home/lin/Projets/new", Listing::Ready(Vec::new()));
+        let mut driver = Driver::new(app, DESIGN);
+        assert!(driver.find("Nothing here on this date.").is_some());
+        assert_eq!(driver.app.home.past.date(), Some(date("2026-12-12")));
+    });
+}
+
+#[test]
+fn closing_the_window_stops_a_restore_first() {
+    with_globals(|| {
+        let mut app = of_the_design();
+        let cancel = crate::engine::restic::Cancel::default();
+        app.home.rescue = home::Rescue::Counting(cancel.clone());
+        let mut driver = Driver::new(app, DESIGN);
+
+        driver.send(Message::Close(window::Id::unique()));
+        assert!(cancel.is_stopped());
+        assert!(driver.app.home.is_rescuing(), "it waits for the cleaning");
+    });
+}
+
+/// From an empty computer to files taken back, with the real restic.
+#[cfg(target_os = "linux")]
+mod with_restic {
+    use super::*;
+    use crate::engine::run::{self, Pass};
+    use crate::engine::settings::DiskKind;
+    use setup::Step;
+    use std::fs;
+
+    fn step(driver: &Driver) -> Step {
+        match &driver.app.page {
+            Page::Setup(setup) => setup.step,
+            Page::Home => panic!("the setup is over"),
+        }
+    }
+
+    #[test]
+    fn three_questions_lead_to_files_that_come_back() {
+        keyring_core::set_default_store(keyring_core::mock::Store::new().unwrap());
+        with_globals(|| {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path().canonicalize().unwrap();
+            let files = root.join("Letters");
+            fs::create_dir_all(files.join("2026")).unwrap();
+            fs::write(files.join("2026/dear.txt"), "dear reader").unwrap();
+            fs::write(files.join("list.txt"), "bread").unwrap();
+            fs::create_dir(root.join("disk")).unwrap();
+            let places = Places::inside(root.join("providence"));
+            let app = App {
+                places: Some(places.clone()),
+                ..App::default()
+            };
+            let mut driver = Driver::new(app, DESIGN);
+
+            // The first reading finds nothing, and asks the first question.
+            driver.send(Message::Minute);
+            assert_eq!(step(&driver), Step::Folders);
+            driver.send(SetupMessage::FolderPicked(Some(files.clone())));
+            driver.send(SetupMessage::FolderPicked(Some(files.join("2026"))));
+            assert!(
+                driver.find("This folder is already in the list").is_some(),
+                "a folder inside another one is refused"
+            );
+            assert!(driver.find("2 files").is_some());
+            driver.click_on("Continue");
+
+            assert_eq!(step(&driver), Step::Disk);
+            driver.send(SetupMessage::DiskPicked(Some(root.join("disk"))));
+            driver.send(SetupMessage::Name("Blue".into()));
+            driver.send(SetupMessage::Disk(DiskKind::Removable));
+            driver.click_on("Continue");
+
+            assert_eq!(step(&driver), Step::Sheet);
+            let sheet = driver.app.sheet.as_ref().and_then(SheetView::ready);
+            let password = sheet.unwrap().password.reveal().to_string();
+            assert!(driver.find(&password).is_none(), "hidden until asked for");
+            driver.click_on("Show the password");
+            assert!(driver.find(&password).is_some());
+            driver.send(SetupMessage::Finish);
+            assert_eq!(step(&driver), Step::Sheet, "the sheet comes first");
+            let settings = Settings::load(&places).unwrap();
+            assert!(!settings.is_ready());
+
+            // "Start the first copy" would start this very program. The pass
+            // runs here instead, on what the button saves.
+            let mut settings = settings;
+            settings.destinations[0].sheet_confirmed = true;
+            settings.save(&places).unwrap();
+            assert_eq!(run::run(&places, &|_| Ok(())).unwrap(), Pass::Fine);
+            driver.app.page = Page::Home;
+            driver.app.sheet = None;
+            driver.send(Message::Again);
+
+            assert!(driver.find("Your files are safe").is_some());
+            assert!(driver.find("2 files").is_some());
+            driver.click_on("Letters");
+            driver.click_on("Letters");
+            assert!(driver.find("list.txt").is_some());
+            driver.click_on("list.txt");
+            driver.send(HomeMessage::Into(Some(root.clone())));
+            driver.click_on("Restore 1 file");
+            assert!(driver.find("1 file back and read again").is_some());
+            let home::Rescue::Done(done) = &driver.app.home.rescue else {
+                panic!("the restore did not finish");
+            };
+            let back = fs::read_to_string(done.folder.join("list.txt")).unwrap();
+            assert_eq!(back, "bread");
+
+            // The disk goes away: what is known stays, and nothing is claimed.
+            fs::rename(root.join("disk"), root.join("gone")).unwrap();
+            driver.send(HomeMessage::Open(
+                files.join("2026").to_string_lossy().into_owned(),
+            ));
+            assert!(driver.find("The disk is not there").is_some());
+        });
+    }
+}

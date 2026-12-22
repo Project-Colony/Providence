@@ -9,30 +9,118 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20windows%20%7C%20macOS-lightgrey)](#installation)
 
-Providence will copy the folders you choose to another disk, a NAS or a
-remote server, encrypted and on a schedule. It will also restore them,
-whole or file by file, and warn you when a backup did not run.
+<img src="assets/screenshots/main.png" alt="The window: a green banner that says the files are safe, five folders as they were on 12 December, two of them ticked, and a timeline with one bar for each day.">
 
-> **Status:** an empty base. Nothing described above works yet, and there is no
-> release. The program opens a window that says so; the only working part is
-> Preferences.
+Providence copies the folders you choose to another disk, every day, encrypted.
+Its window tells whether your files are safe and when that was last checked.
+Below that is the past: move a handle to a date, tick folders, and take them
+back.
+
+The copies are made by [restic](https://restic.net) and stay plain restic
+repositories. Without Providence, restic and the password are enough to open
+them.
+
+> **Status:** 0.1.0 is not released yet, and nobody has used it on a real
+> desktop so far. The engine is tested on Linux against restic 0.17.0, 0.18.1
+> and 0.20.0: copies, full and missing disks, killed copies, damaged
+> repositories, files taken back. The window is tested without a display, drawn
+> by the processor. Not tried yet: the window on a graphics card, the hourly
+> timer in a live systemd session, clearing the clipboard, a printer, a USB
+> disk pulled out by hand, very large folders. On Windows and macOS the program
+> builds and its own tests pass, but nothing there starts the copies on its own.
+
+## Why Providence
+
+restic already encrypts, stores only what changed and restores well. It is a
+command line, though, and a script around it fails without a word: the disk was
+not plugged in, the password changed, a folder has been empty for months.
+
+- Providence says when a copy is late or failed. It also says when a copy is
+  made but lacks files, or when a folder lost more than half of them.
+- It restores a few files every month and compares them with the ones on the
+  computer, so a backup that cannot be read is found before it is needed.
+- No copy is made before you have a sheet of paper with the address, the
+  password and the commands, and have typed the password back from it.
+
+What it does not protect from: a disk that is always plugged in can be reached
+by malware and by a thief, like the computer itself. A removable disk that stays
+in a drawer between two copies cannot.
 
 ## What it does
 
-For now, only this:
+- **First run.** Three steps: which folders, which disk, and the recovery
+  sheet, printed or copied by hand.
+- **Copies.** One set of folders, one or several disks. A disk that is always
+  plugged in is copied once a day, and again when a folder is added. A
+  removable disk is copied within the hour once it is plugged in, or within a
+  minute when the window is open, with a reminder after a week without it.
+- **Automatic copies.** A systemd user timer starts `providence run` every hour.
+  It does what is due and stops. Providence installs the timer, repairs it at
+  each launch and removes it when you switch automatic copies off.
+- **States.** Up to date, waiting, late or failed. An exit code of restic that
+  Providence does not know counts as a failure. Files that could not be read,
+  folders that were not found and chosen folders that gave no file turn the
+  banner orange, with the list. So does a folder that lost more than half of its
+  files, until they are back or you say that they were meant to go.
+- **Notifications.** Late or failed: at most once a day. A sudden loss of files:
+  when it happens, then every week. Providence also says when it cannot work at
+  all, because its settings are damaged or the disk of the computer is full; in
+  the second case the copies to a disk with room go on.
+- **Checks.** Every month up to 20 files are restored and compared with the ones
+  on the computer. A test that found no file to restore does not count. Every
+  week 1/26 of the repository is read again.
+- **Taking files back.** Into a new folder, never over existing files. restic
+  reads each file again after writing it, Providence counts them, and the folder
+  gets its final name at the end.
+- **Skipped caches.** Folders that programs mark as a cache (`CACHEDIR.TAG`) are
+  not copied, and always listed with their size. One switch copies them too.
 
-- A window with the program's name in the top-left corner. Click the name to
-  open or close Preferences; `Esc` closes it too.
-- Preferences: the Colony themes and accent colours, text size, high contrast,
-  a dyslexia-friendly font, reduced motion, and the interface language
-  (English, French or the system's). A change applies and is saved at once.
-- `providence --version` and `providence --help`, which print and exit without
-  opening a window. Any other argument is an error and exits with code 2.
+There is no copy to a server, and no removal of old copies: a disk that fills up
+has to be replaced or completed by another one.
+
+<img src="assets/screenshots/recovery-sheet.png" alt="The last step of the setup: a sheet with the password, the address of the copies and four numbered instructions with restic commands. On the right, the password is being typed back and the third group is reported as different.">
+
+### Keys
+
+| Key | What it does |
+|---|---|
+| `Tab`, `Shift+Tab` | next and previous control |
+| `Space` | tick a folder or a file |
+| `Enter` | open a folder, or press a control |
+| `Backspace` | go up one folder |
+| `Left`, `Right` | previous and next copy |
+| `Page Up`, `Page Down` | one month back or forward |
+| `Home`, `End` | first and last copy |
+| `Ctrl+B` | copy now |
+| `Ctrl+R` | restore what is ticked |
+| `Ctrl+I` | the facts behind the banner: dates, checks, free space, errors |
+| `Ctrl+,` | Preferences, also behind the program's name |
+| `F5` | read everything again |
+| `Escape` | close what is on top; it never stops a copy |
+
+### Command line
+
+```
+providence            opens the window, or calls the one that is open
+providence run        makes the copies and the checks that are due, then exits
+providence status     prints the state as JSON
+```
+
+`providence status` exits with 0 when the copies are up to date, 10 when one is
+waiting, 11 when one is late, 12 when one failed, 13 before the setup, 14 when
+the copies are up to date but lack files, and 1 when the state cannot be read.
+Fields may be added to its JSON, not renamed.
 
 ## Installation
 
-There is nothing to install yet, neither in
+There is no release yet, neither in
 [Colony](https://github.com/Project-Colony/Colony) nor on the releases page.
+
+Providence needs restic 0.17.0 or newer. On Arch Linux: `sudo pacman -S restic`.
+The first screen gives the command for the other distributions it knows.
+
+The window uses Vulkan, Metal or DirectX 12. Without them the processor draws
+it, which looks the same and is slower.
 
 ### Build from source
 
@@ -47,6 +135,8 @@ Requires Rust 1.100 or newer. The binary is `target/release/providence`
 
 On Linux you also need a C compiler (gcc or clang), and no development package:
 Wayland, X11 and the graphics drivers are loaded when the program starts.
+Picking a folder with the mouse goes through the desktop portal; without one,
+its address can be typed.
 
 Before you open a pull request, run what CI runs:
 
@@ -55,6 +145,10 @@ cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
+
+The tests need restic in `PATH` on Linux. They draw the window without a
+display; `PROVIDENCE_SHOTS=<folder> cargo test --lib -- --ignored
+draw_every_screen` saves every screen as a picture.
 
 The rest is in the
 [contributing guide](https://github.com/Project-Colony/.github/blob/main/CONTRIBUTING.md)
@@ -100,19 +194,29 @@ How releases are built, signed and published:
 Providence sends no telemetry, no analytics and no crash reports. It has no
 network code and connects to no server.
 
-| Data | Stored or sent | Where, and why |
+| Data | Where | Why |
 |---|---|---|
-| Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, written when you change one and read at launch |
-| Log | stored on this computer | `providence.log` in the data folder: the version, then warnings and errors from the program and its graphics libraries. Each launch starts the file over |
+| Your files | encrypted, in the folder you chose on each disk | the copies |
+| Password of each disk | the system keyring | restic gets it through a pipe, never on a command line or in a file |
+| Folders, exclusions, disks | `backup.json` in the config folder | what to copy and where |
+| Preferences of the window | `preferences/preferences.json` in the config folder | theme, text size, language |
+| History | `history.json` in the data folder | dates, sizes, and the names of the files that could not be read |
+| Skipped caches, last pass | `skipped-caches.json` and `heartbeat.json` in the data folder | the list of what is left out, and proof that the timer works |
+| Logs | `providence.log` and `providence-run.log` in the data folder | warnings and errors; the window starts its file over at each launch, the passes at 1 MB |
+| Index of the copies | `restic` in the cache folder | speed; it can be deleted |
 
-| Platform | Config folder | Data folder |
-|---|---|---|
-| Linux | `~/.config/Colony/Providence/` | `~/.local/share/Colony/Providence/` |
-| Windows | `%LOCALAPPDATA%\Colony\Providence\` | the same |
-| macOS | `~/Library/Application Support/Colony/Providence/` | the same |
+These files can be read by your user only. The password reaches the clipboard
+only when you ask for it. It is marked as secret, which tells clipboard managers
+to leave it out of their history, and it is cleared after 30 seconds.
 
-The About category of Preferences shows both paths. Delete the preferences file
-to go back to the defaults.
+| Platform | Config folder | Data folder | Cache folder |
+|---|---|---|---|
+| Linux | `~/.config/Colony/Providence/` | `~/.local/share/Colony/Providence/` | `~/.cache/Colony/Providence/` |
+| Windows | `%LOCALAPPDATA%\Colony\Providence\` | the same | `%LOCALAPPDATA%\Colony\Providence\cache\` |
+| macOS | `~/Library/Application Support/Colony/Providence/` | the same | `~/Library/Caches/Colony/Providence/` |
+
+The About category of Preferences gives the full paths. Delete the preferences
+file to go back to the defaults.
 
 This program will not transfer any information to other networked systems
 unless specifically requested by the user or the person installing or operating

@@ -1,31 +1,38 @@
-//! What the user chose in Preferences, where it is kept, and the page itself.
+//! What the user chose in Preferences about the window, and where it is kept.
+//! What to copy is in [`crate::engine::settings`].
 
-use crate::app::Message;
-use crate::i18n::{self, Locale, t, t_with};
-use crate::{NAME, logging};
+use crate::NAME;
+use crate::engine::files;
+use crate::i18n::{self, Locale};
+use colony_ui::paths;
 use colony_ui::preferences::StandardPreferences;
-use colony_ui::theme::Palette;
-use colony_ui::widgets::{self, ABOUT_CATEGORY, PreferencesView, STANDARD_CATEGORIES};
-use colony_ui::{Typography, paths};
-use iced::Element;
-use iced::widget::{Column, column, text};
 use serde::{Deserialize, Deserializer, Serialize};
-use std::collections::HashSet;
-use std::fs;
-use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-/// The key of the Language section, the program's own section in General.
-const LANGUAGE_SECTION: &str = "language";
+/// The theme of a new installation: EVE, green ink on white ceramic.
+const THEME: (&str, &str) = ("stellar_blade", "eve");
 
 /// Everything Preferences can change. The Colony keys sit at the top level of
 /// the file, under the names every Colony program writes.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Prefs {
     #[serde(flatten)]
     pub standard: StandardPreferences,
     #[serde(default, deserialize_with = "lenient_language")]
     pub language: Language,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            standard: StandardPreferences {
+                selected_theme: THEME.0.to_string(),
+                selected_variant: THEME.1.to_string(),
+                ..StandardPreferences::default()
+            },
+            language: Language::default(),
+        }
+    }
 }
 
 impl Prefs {
@@ -48,7 +55,7 @@ pub enum Language {
 }
 
 impl Language {
-    const ALL: [Self; 3] = [Self::Auto, Self::En, Self::Fr];
+    pub const ALL: [Self; 3] = [Self::Auto, Self::En, Self::Fr];
 
     pub fn locale(self) -> Locale {
         match self {
@@ -58,7 +65,7 @@ impl Language {
         }
     }
 
-    fn label_key(self) -> &'static str {
+    pub fn label_key(self) -> &'static str {
         match self {
             Self::Auto => "preferences_language_auto",
             Self::En => "preferences_language_en",
@@ -83,166 +90,18 @@ pub fn file_path() -> Option<PathBuf> {
         .map(|dir| dir.join("preferences").join("preferences.json"))
 }
 
-/// The preferences saved at `path`. A missing file is the defaults. A file
-/// that cannot be read or parsed is an error for the caller to report; the
-/// file itself is left alone until the user changes something.
+/// The preferences saved at `path`. A file that cannot be read is an error for
+/// the caller to report; the file itself is left alone until the user changes
+/// something.
 pub fn load(path: &Path) -> Result<Prefs, String> {
-    match fs::read_to_string(path) {
-        Ok(json) => serde_json::from_str(&json).map_err(|error| error.to_string()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Prefs::default()),
-        Err(error) => Err(error.to_string()),
-    }
-}
-
-/// Saves `prefs` to `path` without ever leaving a truncated file: the JSON
-/// goes to a temporary file in the same folder, reaches the disk, then
-/// replaces the old file in one rename.
-pub fn save(path: &Path, prefs: &Prefs) -> io::Result<()> {
-    let folder = path
-        .parent()
-        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    fs::create_dir_all(folder)?;
-
-    let temporary = path.with_extension("json.tmp");
-    let written = (|| {
-        let mut file = fs::File::create(&temporary)?;
-        file.write_all(&serde_json::to_vec_pretty(prefs)?)?;
-        file.sync_all()
-    })()
-    .and_then(|()| fs::rename(&temporary, path));
-
-    if written.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    written
-}
-
-/// The Preferences page: General (with Language), Appearance and
-/// Accessibility from the Colony kit, then About.
-pub fn page<'a>(
-    typo: &Typography,
-    prefs: &Prefs,
-    expanded: &HashSet<String>,
-    category: usize,
-    file: Option<&Path>,
-) -> Element<'a, Message> {
-    let kit = PreferencesView::new(
-        *typo,
-        &prefs.standard,
-        expanded,
-        Message::Preference,
-        Message::ToggleSection,
-    );
-
-    let content: Element<'a, Message> = match category {
-        0 => kit
-            .general()
-            .push(language_section(
-                typo,
-                prefs.language,
-                expanded.contains(LANGUAGE_SECTION),
-            ))
-            .into(),
-        1 => kit.appearance().into(),
-        2 => kit.accessibility().into(),
-        _ => about(typo, file).into(),
-    };
-
-    let labels = STANDARD_CATEGORIES
-        .iter()
-        .map(|key| t(key))
-        .chain([t(ABOUT_CATEGORY)]);
-
-    widgets::preferences_page(
-        typo,
-        widgets::category_list(typo, labels, category, Message::Category),
-        content,
-        Message::TogglePreferences,
-    )
-}
-
-fn language_section<'a>(
-    typo: &Typography,
-    language: Language,
-    expanded: bool,
-) -> Element<'a, Message> {
-    let options = Language::ALL.map(|choice| (choice, t(choice.label_key()).to_string()));
-
-    widgets::collapsible_section(
-        typo,
-        t("preferences_section_language"),
-        expanded,
-        Message::ToggleSection(LANGUAGE_SECTION),
-        column![
-            widgets::section_description(typo, t("preferences_language_desc")),
-            widgets::setting_row(
-                typo,
-                t("preferences_language"),
-                t("preferences_language_auto_desc"),
-                widgets::dropdown(typo, options, &language, Message::Language),
-            ),
-        ]
-        .into(),
-    )
-}
-
-fn about<'a>(typo: &Typography, file: Option<&Path>) -> Column<'a, Message> {
-    let line = |value: String| {
-        text(value)
-            .size(typo.sz(13))
-            .font(typo.regular)
-            .color(Palette::TEXT_SECONDARY())
-    };
-    let path_line = |key, path: Option<String>| {
-        let path = path.unwrap_or_else(|| t("preferences_about_no_folder").to_string());
-        line(t_with(key, &[("path", &path)]))
-    };
-
-    widgets::category_heading(typo, t(ABOUT_CATEGORY), t("preferences_about_desc"))
-        .push(line(t_with(
-            "preferences_about_version",
-            &[("version", env!("CARGO_PKG_VERSION"))],
-        )))
-        .push(line(t("preferences_about_license").to_string()))
-        .push(line(t_with(
-            "preferences_about_source",
-            &[("url", env!("CARGO_PKG_REPOSITORY"))],
-        )))
-        .push(path_line(
-            "preferences_about_file",
-            file.map(|path| path.display().to_string()),
-        ))
-        .push(path_line(
-            "preferences_about_log",
-            logging::file_path().map(|path| path.display().to_string()),
-        ))
+    files::load(path).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
-pub mod tests {
+mod tests {
     use super::*;
     use colony_ui::{FontSize, TextSize};
-
-    /// A temporary folder, removed when the test ends.
-    pub struct Folder(pub PathBuf);
-
-    impl Folder {
-        pub fn new(test: &str) -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "{}-{test}-{}",
-                env!("CARGO_PKG_NAME"),
-                std::process::id()
-            ));
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for Folder {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use std::fs;
 
     fn custom() -> Prefs {
         let mut prefs = Prefs {
@@ -260,12 +119,12 @@ pub mod tests {
 
     #[test]
     fn preferences_round_trip_and_leave_no_temporary_file() {
-        let folder = Folder::new("prefs-round-trip");
-        let path = folder.0.join("preferences").join("preferences.json");
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("preferences").join("preferences.json");
 
         assert_eq!(load(&path), Ok(Prefs::default()), "no file is the defaults");
-        save(&path, &Prefs::default()).unwrap();
-        save(&path, &custom()).unwrap();
+        files::save(&path, &Prefs::default()).unwrap();
+        files::save(&path, &custom()).unwrap();
 
         assert_eq!(load(&path), Ok(custom()));
         let files: Vec<_> = fs::read_dir(path.parent().unwrap())
@@ -277,8 +136,8 @@ pub mod tests {
 
     #[test]
     fn a_corrupt_file_is_an_error_and_is_kept() {
-        let folder = Folder::new("prefs-corrupt");
-        let path = folder.0.join("preferences.json");
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("preferences.json");
         fs::write(&path, "{ not json").unwrap();
 
         assert!(load(&path).is_err());
@@ -287,8 +146,8 @@ pub mod tests {
 
     #[test]
     fn a_bad_value_falls_back_and_keeps_the_rest() {
-        let folder = Folder::new("prefs-lenient");
-        let path = folder.0.join("preferences.json");
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("preferences.json");
         fs::write(
             &path,
             r#"{"language": 42, "selected_theme": "nord", "font_size": "huge", "unknown": true}"#,
@@ -312,6 +171,10 @@ pub mod tests {
                 .unwrap()
                 .ends_with(program.join("preferences").join("preferences.json"))
         );
-        assert!(logging::file_path().unwrap().ends_with(program.join(log)));
+        assert!(
+            crate::logging::file_path()
+                .unwrap()
+                .ends_with(program.join(log))
+        );
     }
 }

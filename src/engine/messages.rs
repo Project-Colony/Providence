@@ -1,0 +1,129 @@
+//! The JSON lines restic prints, as described in its manual under "Scripting".
+//! No behaviour lives here. Fields Providence does not use are left out, and
+//! those that some restic version may lack have a default.
+
+use jiff::Timestamp;
+use serde::Deserialize;
+use std::borrow::Cow;
+
+/// A line of `restic backup`, on standard output.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "message_type", rename_all = "snake_case")]
+pub enum BackupLine {
+    Status {
+        #[serde(default)]
+        percent_done: f32,
+        #[serde(default)]
+        total_files: u64,
+        #[serde(default)]
+        files_done: u64,
+        #[serde(default)]
+        total_bytes: u64,
+        #[serde(default)]
+        bytes_done: u64,
+        #[serde(default)]
+        seconds_remaining: Option<u64>,
+    },
+    Summary {
+        files_new: u64,
+        files_changed: u64,
+        data_added: u64,
+        total_files_processed: u64,
+        total_bytes_processed: u64,
+        snapshot_id: String,
+    },
+    #[serde(other)]
+    Other,
+}
+
+/// A line of `restic restore`, on standard output.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "message_type", rename_all = "snake_case")]
+pub enum RestoreLine {
+    Status {
+        #[serde(default)]
+        percent_done: f32,
+        #[serde(default)]
+        total_files: u64,
+        #[serde(default)]
+        files_restored: u64,
+        #[serde(default)]
+        total_bytes: u64,
+        #[serde(default)]
+        bytes_restored: u64,
+        #[serde(default)]
+        seconds_remaining: Option<u64>,
+    },
+    #[serde(other)]
+    Other,
+}
+
+/// A line of any command, on standard error. Some are plain text instead.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "message_type", rename_all = "snake_case")]
+pub enum ErrorLine {
+    /// One file could not be read or written; `item` is its path. A copy meets
+    /// it twice, `during` its count and the copy itself.
+    Error {
+        error: ErrorDetail,
+        #[serde(default)]
+        during: String,
+        #[serde(default)]
+        item: String,
+    },
+    /// Why restic gave up.
+    ExitError { message: String },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ErrorDetail {
+    #[serde(default)]
+    pub message: String,
+}
+
+/// `restic cat config`.
+#[derive(Debug, Deserialize)]
+pub struct Config {
+    pub id: String,
+}
+
+/// An element of `restic snapshots`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Snapshot {
+    pub id: String,
+    pub time: Timestamp,
+    #[serde(default)]
+    pub hostname: String,
+    pub paths: Vec<String>,
+    /// Absent from the copies made by restic 0.16 and older.
+    #[serde(default)]
+    pub summary: Option<SnapshotSummary>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct SnapshotSummary {
+    pub files_new: u64,
+    pub files_changed: u64,
+    pub data_added: u64,
+    pub total_files_processed: u64,
+    pub total_bytes_processed: u64,
+}
+
+/// A line of `restic ls`. The first one describes the snapshot and has no
+/// `path`; every other is a file, a folder or something else on the disk.
+#[derive(Debug, Deserialize)]
+pub struct ListLine<'a> {
+    #[serde(default, borrow)]
+    pub path: Option<Cow<'a, str>>,
+    #[serde(default, borrow, rename = "type")]
+    pub kind: Cow<'a, str>,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub mtime: Option<Timestamp>,
+    #[serde(default)]
+    pub ctime: Option<Timestamp>,
+}

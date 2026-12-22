@@ -1,8 +1,13 @@
 # Security Policy
 
-Providence is an empty base for now. It has no network code. It reads one file,
-its own preferences, and writes that file and a log. A preferences file that
-crashes it, hangs it or makes it write anywhere else is in scope.
+Providence has no network code. It starts `restic` for the copies, `systemctl`
+for its timer, `lp` to print the recovery sheet and `xdg-open` to show a folder.
+It keeps one password for each destination in the system keyring.
+
+In scope, among others: a password that ends in a file, a log, a command line or
+a clipboard history; a restore that writes over an existing file or outside its
+new folder; a repository or a settings file made by someone else that does more
+than fail; a copy reported as good that is not.
 
 ## Supported versions
 

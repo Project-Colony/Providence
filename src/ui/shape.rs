@@ -1,0 +1,381 @@
+//! The drawings: shield, folder, file, disk and the small signs on them. Each
+//! is a function of the box it fills, with the proportions of the design. The
+//! frame is scaled to them, but not its strokes, whose width is in points.
+
+use super::look::Look;
+use super::press::Status;
+use iced::widget::canvas::path::{Arc, Builder};
+use iced::widget::canvas::{Fill, Frame, LineCap, LineDash, LineJoin, Path, Stroke};
+use iced::{Color, Padding, Point, Radians, Rectangle, Size, Vector, border};
+
+/// What the shield says, for eyes that do not tell the colours apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sign {
+    Tick,
+    /// Something to look at.
+    Mark,
+    /// Two bars: waiting.
+    Pause,
+    /// A plus: nothing is protected yet.
+    Plus,
+    Cross,
+    /// A copy is under way.
+    Arrow,
+    /// A magnifier: the copies are being checked.
+    Glass,
+}
+
+/// The size the shield is drawn for.
+pub const SHIELD: Size = Size::new(68.0, 76.0);
+
+pub fn shield(frame: &mut Frame, sign: Sign, fill: Color, ink: Color) {
+    let scale = frame.width() / SHIELD.width;
+    frame.scale(scale);
+    let outline = Path::new(|path| {
+        path.move_to(Point::new(34.0, 0.0));
+        path.line_to(Point::new(68.0, 12.0));
+        path.line_to(Point::new(68.0, 38.0));
+        path.quadratic_curve_to(Point::new(68.0, 62.0), Point::new(34.0, 76.0));
+        path.quadratic_curve_to(Point::new(0.0, 62.0), Point::new(0.0, 38.0));
+        path.line_to(Point::new(0.0, 12.0));
+        path.close();
+    });
+    frame.fill(&outline, fill);
+
+    let line = |points: &[(f32, f32)]| polyline(points);
+    let signs: Vec<Path> = match sign {
+        Sign::Tick => vec![line(&[(20.0, 36.0), (31.0, 48.0), (51.0, 23.0)])],
+        Sign::Mark => vec![
+            line(&[(34.0, 18.0), (34.0, 40.0)]),
+            line(&[(34.0, 53.0), (34.0, 53.1)]),
+        ],
+        Sign::Pause => vec![
+            line(&[(27.0, 24.0), (27.0, 48.0)]),
+            line(&[(41.0, 24.0), (41.0, 48.0)]),
+        ],
+        Sign::Plus => vec![
+            line(&[(34.0, 23.0), (34.0, 49.0)]),
+            line(&[(21.0, 36.0), (47.0, 36.0)]),
+        ],
+        Sign::Cross => vec![
+            line(&[(24.0, 25.0), (44.0, 47.0)]),
+            line(&[(44.0, 25.0), (24.0, 47.0)]),
+        ],
+        Sign::Arrow => vec![
+            line(&[(34.0, 19.0), (34.0, 45.0)]),
+            line(&[(24.0, 36.0), (34.0, 46.0), (44.0, 36.0)]),
+            line(&[(24.0, 56.0), (44.0, 56.0)]),
+        ],
+        Sign::Glass => vec![
+            Path::circle(Point::new(31.0, 32.0), 11.0),
+            line(&[(39.5, 40.5), (48.0, 50.0)]),
+        ],
+    };
+    for sign in &signs {
+        frame.stroke(sign, round_stroke(ink, 6.0 * scale));
+    }
+}
+
+/// How a card looks: chosen, plain, or something apart from the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Card {
+    Plain,
+    Chosen,
+    /// Dashed: not in the copy, or a place to add something.
+    Apart,
+    /// Dashed in the colour of a warning.
+    Missing,
+}
+
+/// What the card is the picture of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Folder,
+    File,
+    Disk,
+}
+
+/// The background of a card, with the tick of a chosen one in its right corner.
+/// `crowded` when the name takes two lines: the tick is then smaller, above
+/// them.
+pub fn card(frame: &mut Frame, look: &Look, kind: Kind, card: Card, crowded: bool, status: Status) {
+    let scale = look.typo.scale;
+    let size = Size::new(frame.width() / scale, frame.height() / scale);
+    frame.scale(scale);
+
+    let resting = match card {
+        Card::Chosen => look.safe,
+        Card::Plain => look.surface,
+        Card::Apart | Card::Missing => look.ground,
+    };
+    let strength = if status.pressed {
+        0.16
+    } else {
+        0.07 * status.hover
+    };
+    let fill = super::look::mix(resting, look.ink, strength);
+    let edge = match card {
+        Card::Chosen => fill,
+        Card::Missing => look.warning,
+        // Dashes need more colour than a line to be seen as much.
+        Card::Apart => super::look::mix(look.line, look.muted, 0.6 + 0.4 * status.hover),
+        Card::Plain => super::look::mix(look.line, look.safe, status.hover * 0.8),
+    };
+    let width = look.zoom() * if look.strong { 2.0 } else { 1.0 };
+
+    let outline = outline(kind, size, 0.5);
+    frame.fill(&outline, fill);
+    frame.stroke(
+        &outline,
+        Stroke {
+            line_dash: match card {
+                Card::Apart | Card::Missing => LineDash {
+                    segments: &[6.0, 5.0],
+                    offset: 0,
+                },
+                _ => LineDash::default(),
+            },
+            ..Stroke::default()
+                .with_color(edge)
+                .with_width(width)
+                .with_line_join(LineJoin::Round)
+        },
+    );
+    match kind {
+        Kind::File => {
+            let fold = polyline(&[
+                (size.width - 18.0, 0.5),
+                (size.width - 18.0, 18.0),
+                (size.width - 0.5, 18.0),
+            ]);
+            let color = if card == Card::Chosen {
+                look.on(fill)
+            } else {
+                edge
+            };
+            frame.stroke(&fold, round_stroke(color, width));
+        }
+        Kind::Disk if !crowded => {
+            let slot = Path::rounded_rectangle(
+                Point::new(14.0, 14.0),
+                Size::new(26.0, 5.0),
+                border::radius(2.5),
+            );
+            let lamp = Path::circle(Point::new(size.width - 18.0, 16.5), 3.0);
+            let color = if card == Card::Chosen {
+                look.on(fill)
+            } else {
+                look.safe
+            };
+            frame.fill(&slot, Color { a: 0.55, ..color });
+            if card != Card::Chosen {
+                frame.fill(&lamp, color);
+            }
+        }
+        Kind::Disk | Kind::Folder => {}
+    }
+
+    if card == Card::Chosen {
+        let (y, part) = if crowded { (21.0, 0.6) } else { (22.0, 1.0) };
+        let x = size.width - 8.0 - 20.0 * part;
+        let tick = polyline(&[
+            (x, y + 8.0 * part),
+            (x + 7.0 * part, y + 16.0 * part),
+            (x + 20.0 * part, y),
+        ]);
+        frame.stroke(
+            &tick,
+            Stroke::default()
+                .with_color(look.on(fill))
+                .with_width(3.5 * part.sqrt() * scale),
+        );
+    }
+    if status.focused {
+        // Inside the card, so its neighbour or the edge of the list cannot
+        // hide a part of it.
+        let ring = self::outline(kind, size, 4.0);
+        frame.stroke(&ring, round_stroke(look.ring(fill), 2.0));
+    }
+}
+
+/// The outline of a card, `inset` inside its box.
+fn outline(kind: Kind, size: Size, inset: f32) -> Path {
+    let (left, top) = (inset, inset);
+    let (right, bottom) = (size.width - inset, size.height - inset);
+    let radius = (8.0 - inset * 0.5).max(3.0);
+    let corner = |path: &mut Builder, corner: (f32, f32), next: (f32, f32)| {
+        path.arc_to(
+            Point::new(corner.0, corner.1),
+            Point::new(next.0, next.1),
+            radius,
+        );
+    };
+    match kind {
+        // A tab at the left, and a slope down to the body.
+        Kind::Folder => Path::new(|path| {
+            path.move_to(Point::new(left + radius, top));
+            path.line_to(Point::new(40.0, top));
+            path.line_to(Point::new(52.0, 12.0 + top));
+            path.line_to(Point::new(right - radius, 12.0 + top));
+            corner(path, (right, 12.0 + top), (right, bottom));
+            path.line_to(Point::new(right, bottom - radius));
+            corner(path, (right, bottom), (left, bottom));
+            path.line_to(Point::new(left + radius, bottom));
+            corner(path, (left, bottom), (left, top));
+            path.line_to(Point::new(left, top + radius));
+            corner(path, (left, top), (right, top));
+            path.close();
+        }),
+        // A sheet of paper with a folded corner.
+        Kind::File => Path::new(|path| {
+            path.move_to(Point::new(left + radius, top));
+            path.line_to(Point::new(right - 17.5, top));
+            path.line_to(Point::new(right, top + 17.5));
+            path.line_to(Point::new(right, bottom - radius));
+            corner(path, (right, bottom), (left, bottom));
+            path.line_to(Point::new(left + radius, bottom));
+            corner(path, (left, bottom), (left, top));
+            path.line_to(Point::new(left, top + radius));
+            corner(path, (left, top), (right, top));
+            path.close();
+        }),
+        Kind::Disk => Path::rounded_rectangle(
+            Point::new(left, top),
+            Size::new(right - left, bottom - top),
+            border::radius(radius + 2.0),
+        ),
+    }
+}
+
+/// A line under the words of a control, from 0 to 1, to say that they can be
+/// pressed.
+pub fn underline(frame: &mut Frame, around: Padding, color: Color, strength: f32) {
+    if strength <= 0.0 {
+        return;
+    }
+    let size = Size::new(frame.width() - around.left - around.right, 1.0);
+    let at = Point::new(around.left, frame.height() - around.bottom);
+    let color = Color {
+        a: strength,
+        ..color
+    };
+    frame.fill_rectangle(at, size, color);
+}
+
+pub fn disc(frame: &mut Frame, center: Point, radius: f32, color: Color) {
+    frame.fill(&Path::circle(center, radius), color);
+}
+
+/// A plain rounded box, for the buttons.
+pub fn rounded(frame: &mut Frame, radius: f32, fill: impl Into<Fill>) {
+    let size = frame.size();
+    frame.fill(
+        &Path::rounded_rectangle(Point::ORIGIN, size, border::radius(radius)),
+        fill,
+    );
+}
+
+/// The edge of a rounded box, `width` thick and inside it.
+pub fn rim(frame: &mut Frame, radius: f32, color: Color, width: f32) {
+    let half = width / 2.0;
+    let bounds = Rectangle::with_size(frame.size()).shrink(half);
+    frame.stroke(
+        &Path::rounded_rectangle(
+            bounds.position(),
+            bounds.size(),
+            border::radius((radius - half).max(0.0)),
+        ),
+        Stroke::default().with_color(color).with_width(width),
+    );
+}
+
+/// A ring `inset` inside a rounded box: on a dark button, one on the edge
+/// would not be seen.
+pub fn inner_ring(frame: &mut Frame, radius: f32, inset: f32, color: Color) {
+    let bounds = Rectangle::with_size(frame.size()).shrink(inset);
+    frame.stroke(
+        &Path::rounded_rectangle(
+            bounds.position(),
+            bounds.size(),
+            border::radius((radius - inset).max(0.0)),
+        ),
+        Stroke::default().with_color(color).with_width(2.0),
+    );
+}
+
+/// The left part of a pill, from 0 to 1: how far a restore has come. Drawn as a
+/// path of its own, since what a clip holds goes under the rest on some
+/// graphics cards.
+pub fn pill_part(frame: &mut Frame, part: f32, color: Color) {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let (width, radius) = (frame.width(), frame.height() / 2.0);
+    let end = width * part.clamp(0.0, 1.0);
+    if end < 0.5 {
+        return;
+    }
+    let arc = |x: f32, from: f32, to: f32| Arc {
+        center: Point::new(x, radius),
+        radius,
+        start_angle: Radians(from),
+        end_angle: Radians(to),
+    };
+    let path = Path::new(|path| {
+        if end < radius {
+            // Not further than the first round end.
+            let half = ((radius - end) / radius).acos();
+            path.arc(arc(radius, PI - half, PI + half));
+        } else {
+            path.arc(arc(radius, FRAC_PI_2, 3.0 * FRAC_PI_2));
+            let past = end - (width - radius);
+            if past <= 0.0 {
+                path.line_to(Point::new(end, 0.0));
+                path.line_to(Point::new(end, 2.0 * radius));
+            } else {
+                let cut = (past / radius).min(1.0).acos();
+                path.line_to(Point::new(width - radius, 0.0));
+                path.arc(arc(width - radius, -FRAC_PI_2, -cut));
+                path.arc(arc(width - radius, cut, FRAC_PI_2));
+            }
+        }
+        path.close();
+    });
+    frame.fill(&path, color);
+}
+
+/// Four dots in a row that take turns: work whose end nobody knows.
+pub fn dots(frame: &mut Frame, color: Color, step: usize) {
+    let radius = frame.height() / 2.0;
+    let pace = (frame.width() - 2.0 * radius) / 3.0;
+    for dot in 0u8..4 {
+        let alpha = if usize::from(dot) == step % 4 {
+            1.0
+        } else {
+            0.35
+        };
+        frame.fill(
+            &Path::circle(Point::new(radius + pace * f32::from(dot), radius), radius),
+            Color { a: alpha, ..color },
+        );
+    }
+}
+
+fn polyline(points: &[(f32, f32)]) -> Path {
+    Path::new(|path| {
+        for (index, (x, y)) in points.iter().enumerate() {
+            let point = Point::ORIGIN + Vector::new(*x, *y);
+            if index == 0 {
+                path.move_to(point);
+            } else {
+                path.line_to(point);
+            }
+        }
+    })
+}
+
+fn round_stroke(color: Color, width: f32) -> Stroke<'static> {
+    Stroke::default()
+        .with_color(color)
+        .with_width(width)
+        .with_line_cap(LineCap::Round)
+        .with_line_join(LineJoin::Round)
+}

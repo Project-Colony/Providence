@@ -1,49 +1,259 @@
-//! The window: its state, what each message does, and how it is drawn.
+//! The window: its state, and what each message does. The drawing is in
+//! [`crate::view`].
 
-use crate::NAME;
+pub mod copies;
+#[cfg(test)]
+pub(crate) mod driver;
+pub mod home;
+pub mod past;
+mod pick;
+#[cfg(test)]
+mod sample;
+pub mod setup;
+pub mod sheet;
+#[cfg(test)]
+mod shots;
+#[cfg(test)]
+mod tests;
+pub mod ticks;
+
+use crate::background;
+use crate::engine::caches::Scan;
+use crate::engine::due;
+use crate::engine::history::Task as Job;
+use crate::engine::progress::{self, Activity};
+use crate::engine::repository;
+use crate::engine::restore::Unfinished;
+use crate::engine::schedule::Schedule;
+use crate::engine::settings::Settings;
+use crate::engine::status::Status;
+use crate::engine::{Failure, Places, disk, files, keyring};
 use crate::i18n::{self, t, t_with};
 use crate::preferences::{self, Language, Prefs};
-use colony_ui::Typography;
+use crate::ui::focus;
+use crate::wording::state::Mood;
+use crate::{single_instance, view, wording};
 use colony_ui::preferences::Change;
-use colony_ui::theme::{Palette, active_palette, effective_accent};
-use colony_ui::widgets;
+use colony_ui::theme::{active_palette, effective_accent};
+use copies::{Copies, CopiesMessage};
+use home::{Home, HomeMessage, Panel};
 use iced::keyboard::{self, Key, key::Named};
-use iced::widget::{column, container, row, space, stack, text};
-use iced::{Element, Length, Subscription, Theme};
-use std::collections::HashSet;
-use std::path::PathBuf;
+use iced::time::{self, Duration, Instant};
+use iced::{Element, Subscription, Task, Theme, window};
+use jiff::ZonedDateTime;
+use setup::{Setup, SetupMessage};
+use sheet::{SheetMessage, SheetView};
+use std::collections::{HashMap, HashSet};
+use std::io;
+use std::path::{Path, PathBuf};
 
-#[derive(Default)]
 pub struct App {
-    prefs: Prefs,
+    pub prefs: Prefs,
     /// Where preferences are saved. `None` keeps them in memory: in the tests,
     /// and on a system without a configuration folder.
-    prefs_path: Option<PathBuf>,
-    preferences_open: bool,
+    pub prefs_path: Option<PathBuf>,
+    pub preferences_open: bool,
     /// The selected Preferences category, an index into the category list.
-    category: usize,
+    pub category: usize,
     /// The open sections of the Preferences page, by key.
-    expanded: HashSet<String>,
-    /// The toast over the bottom of the page.
-    notice: Option<String>,
+    pub expanded: HashSet<String>,
+    pub copies: Copies,
+
+    /// `None` keeps the engine out of reach: in the tests, and on a system
+    /// without a home folder.
+    pub places: Option<Places>,
+    /// The timer this window repairs. `None` where there is none to touch, as
+    /// in the tests.
+    pub schedule: Option<Schedule>,
+    pub now: ZonedDateTime,
+    pub page: Page,
+    /// `None` until the first reading.
+    pub status: Option<Result<Box<Status>, Failure>>,
+    /// The work under way, looked at more often than the rest.
+    pub activity: Activity,
+    pub around: Around,
+    pub home: Home,
+    /// The recovery sheet on the screen.
+    pub sheet: Option<SheetView>,
+    pub notice: Option<Notice>,
+}
+
+#[derive(Debug, Default)]
+pub enum Page {
+    #[default]
+    Home,
+    Setup(Box<Setup>),
+}
+
+/// What the disks say, read with the state: a disk that sleeps would freeze the
+/// window if it were asked while drawing.
+#[derive(Debug, Clone, Default)]
+pub struct Around {
+    /// The caches the last copy left out.
+    pub scan: Scan,
+    /// The chosen folders that are not there.
+    pub gone: HashSet<PathBuf>,
+    /// The free space of each destination, by id.
+    pub free: HashMap<String, u64>,
+    /// The destinations whose copies are there, by id. `None` before the first
+    /// reading.
+    pub here: Option<HashSet<String>>,
+}
+
+impl Around {
+    fn read(places: &Places, settings: Option<&Settings>) -> Self {
+        let scan = Scan::load(places).unwrap_or_else(|error| {
+            tracing::warn!("cannot read the skipped caches: {error}");
+            Scan::default()
+        });
+        let folders = settings.map_or(&[][..], |settings| &settings.folders);
+        let destinations = settings.map_or(&[][..], |settings| &settings.destinations);
+        Self {
+            scan,
+            gone: folders
+                .iter()
+                .filter(|one| !one.is_dir())
+                .cloned()
+                .collect(),
+            free: destinations
+                .iter()
+                .filter_map(|one| Some((one.id.clone(), disk::free_space(&one.path)?)))
+                .collect(),
+            here: Some(
+                destinations
+                    .iter()
+                    .filter(|one| repository::is_present(&one.path))
+                    .map(|one| one.id.clone())
+                    .collect(),
+            ),
+        }
+    }
+}
+
+/// A word to the user, over the bottom of the window until it is closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub mood: Mood,
+    pub what: String,
+    pub todo: Option<String>,
+    /// The words of the system, to copy into a report.
+    pub detail: Option<String>,
+    /// When it leaves on its own. `None` for what must be read.
+    pub until: Option<Instant>,
+}
+
+impl Notice {
+    /// A confirmation, which leaves after a few seconds.
+    pub fn information(what: &str) -> Self {
+        const LASTS: Duration = Duration::from_secs(7);
+        Self {
+            mood: Mood::Safe,
+            what: what.to_string(),
+            todo: None,
+            detail: None,
+            until: Some(Instant::now() + LASTS),
+        }
+    }
+
+    pub fn failure(failure: &Failure) -> Self {
+        let explanation = wording::explain_here(failure);
+        Self {
+            mood: Mood::Danger,
+            what: explanation.what,
+            todo: Some(explanation.todo),
+            detail: explanation.detail,
+            until: None,
+        }
+    }
+
+    fn not_saved(error: &io::Error) -> Self {
+        Self {
+            mood: Mood::Danger,
+            what: t("change_not_saved").to_string(),
+            todo: Some(t("change_not_saved_todo").to_string()),
+            detail: Some(error.to_string()),
+            until: None,
+        }
+    }
+
+    /// What is left of a restore that did not finish.
+    fn rescue(unfinished: &Unfinished) -> Self {
+        let mut notice = Self::failure(&unfinished.failure);
+        match unfinished.failure {
+            Failure::DiskFull => notice.todo = Some(t("rescue_elsewhere").to_string()),
+            Failure::ReadOnly => notice.todo = Some(t("rescue_other_place").to_string()),
+            _ => {}
+        }
+        if let Some(kept) = &unfinished.kept {
+            let folder = kept.display().to_string();
+            notice.todo = Some(t_with("rescue_kept", &[("folder", &folder)]));
+        }
+        if !unfinished.files.is_empty() {
+            notice.detail = Some(unfinished.files.join("\n"));
+        }
+        notice
+    }
 }
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    Home,
-    /// Sent by the program's name, by the page's Close button and by Escape.
+    /// Sent by the program's name, by the page's Close button and by a key.
     TogglePreferences,
     Category(usize),
     ToggleSection(&'static str),
     Preference(Change),
     Language(Language),
+    Copies(CopiesMessage),
+
+    Read(Result<Box<Status>, Failure>, Box<Around>),
+    /// Every minute: the time passes, and the timer works on its own.
+    Minute,
+    /// Reads everything again, the repository too.
+    Again,
+    /// The window is asked to close.
+    Close(window::Id),
+    /// Looks at the work under way.
+    Look,
+    Home(HomeMessage),
+    /// A key that acts on the main screen, wherever the user is.
+    Shortcut(HomeMessage),
+    Setup(Box<SetupMessage>),
+    Sheet(SheetMessage),
+
+    Focus(bool),
+    Escape,
+    CopyText(String),
+    ShowFile(PathBuf),
     DismissNotice,
+}
+
+impl Default for App {
+    fn default() -> Self {
+        Self {
+            prefs: Prefs::default(),
+            prefs_path: None,
+            preferences_open: false,
+            category: 0,
+            expanded: HashSet::new(),
+            copies: Copies::default(),
+            places: None,
+            schedule: None,
+            now: ZonedDateTime::now(),
+            page: Page::Home,
+            status: None,
+            activity: Activity::Idle,
+            around: Around::default(),
+            home: Home::default(),
+            sheet: None,
+            notice: None,
+        }
+    }
 }
 
 impl App {
     /// The state at launch, with the saved preferences in effect before the
     /// first frame is drawn.
-    pub fn boot() -> Self {
+    pub fn boot() -> (Self, Task<Message>) {
         let prefs_path = preferences::file_path();
         let loaded = prefs_path
             .as_deref()
@@ -55,26 +265,50 @@ impl App {
         // Before the notice below, so it is written in the chosen language.
         prefs.apply();
 
-        Self {
+        let (places, status) = match Places::of_user() {
+            Ok(places) => (Some(places), None),
+            Err(error) => (None, Some(Err(error.into()))),
+        };
+        let app = Self {
             notice: error.map(|error| {
                 tracing::warn!("cannot read the preferences: {error}");
-                t_with("preferences_load_failed", &[("error", &error)])
+                Notice {
+                    mood: Mood::Warning,
+                    what: t("preferences_load_failed").to_string(),
+                    todo: None,
+                    detail: Some(error),
+                    until: None,
+                }
             }),
             prefs,
             prefs_path,
+            places,
+            schedule: Schedule::of_user()
+                .inspect_err(|error| tracing::warn!("no timer: {error}"))
+                .ok(),
+            status,
             ..Self::default()
+        };
+        // The keyring first: everything that opens a repository needs it.
+        let start = background::once(keyring::connect).discard();
+        let read = app.read_status();
+        (app, start.chain(read))
+    }
+
+    pub fn status(&self) -> Option<&Status> {
+        match &self.status {
+            Some(Ok(status)) => Some(status),
+            _ => None,
         }
     }
 
-    pub fn update(&mut self, message: Message) {
+    pub fn settings(&self) -> Option<&Settings> {
+        self.status().map(|status| &status.settings)
+    }
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Home => self.preferences_open = false,
-            Message::TogglePreferences => {
-                self.preferences_open = !self.preferences_open;
-                self.category = 0;
-                self.expanded.clear();
-                self.notice = None;
-            }
+            Message::TogglePreferences => return self.toggle_preferences(),
             Message::Category(index) => self.category = index,
             Message::ToggleSection(key) => {
                 if !self.expanded.remove(key) {
@@ -84,7 +318,7 @@ impl App {
             Message::Preference(change) => {
                 self.prefs.standard.update(change);
                 if matches!(change, Change::Theme { .. }) {
-                    self.notice = Some(t("theme_applied").to_string());
+                    self.notice = Some(Notice::information(t("theme_applied")));
                 }
                 self.save_preferences();
             }
@@ -93,8 +327,206 @@ impl App {
                 i18n::set_locale(language.locale());
                 self.save_preferences();
             }
+            Message::Copies(message) => return self.update_copies(message),
+            Message::Read(result, around) => {
+                let before = std::mem::replace(&mut self.around, *around);
+                let followed = self.follow(result);
+                return Task::batch([followed, self.welcome(&before)]);
+            }
+            Message::Minute => return self.read_status(),
+            Message::Again => {
+                self.home.stale = true;
+                return self.read_status();
+            }
+            Message::Close(id) => return self.close(id),
+            Message::Look => return self.look(),
+            Message::Home(message) => return self.update_home(message),
+            Message::Shortcut(message) => {
+                let is_on_screen = matches!(self.page, Page::Home)
+                    && !self.preferences_open
+                    && (self.home.panel == Panel::None || matches!(message, HomeMessage::Panel(_)));
+                if is_on_screen {
+                    return self.update_home(message);
+                }
+            }
+            Message::Setup(message) => return self.update_setup(*message),
+            Message::Sheet(message) => return self.update_sheet(message),
+            Message::Focus(forward) => return focus::step(forward),
+            Message::Escape => return self.escape(),
+            Message::CopyText(text) => return iced::clipboard::write(text),
+            Message::ShowFile(path) => self.show_folder(&path),
             Message::DismissNotice => self.notice = None,
         }
+        Task::none()
+    }
+
+    fn toggle_preferences(&mut self) -> Task<Message> {
+        self.preferences_open = !self.preferences_open;
+        // The copies are what this program is about.
+        self.category = view::COPIES;
+        self.expanded.clear();
+        self.copies = Copies::default();
+        self.notice = None;
+        if self.preferences_open {
+            self.look_at_restic()
+        } else {
+            // A list left empty leads to the first question again.
+            self.read_status()
+        }
+    }
+
+    /// Closes what is on top, one thing at a time. It never stops a copy.
+    fn escape(&mut self) -> Task<Message> {
+        if self.notice.take().is_some() {
+            Task::none()
+        } else if self.preferences_open {
+            self.toggle_preferences()
+        } else if let Page::Setup(setup) = &mut self.page {
+            if setup.caches_open {
+                setup.caches_open = false;
+            }
+            Task::none()
+        } else if self.home.panel != Panel::None {
+            self.home.panel = Panel::None;
+            self.sheet = None;
+            Task::none()
+        } else if self.home.folder.is_some() {
+            self.update(HomeMessage::Up.into())
+        } else {
+            Task::none()
+        }
+    }
+
+    /// Reads the settings, the history and the timer on another thread.
+    pub(crate) fn read_status(&self) -> Task<Message> {
+        let Some(places) = self.places.clone() else {
+            return Task::none();
+        };
+        background::once(move || {
+            let status = Status::read(&places, &ZonedDateTime::now()).map(Box::new);
+            let settings = status.as_ref().ok().map(|status| &status.settings);
+            let around = Box::new(Around::read(&places, settings));
+            (status, around)
+        })
+        .map(|(status, around)| Message::Read(status, around))
+    }
+
+    /// Takes a new reading of the state.
+    fn follow(&mut self, result: Result<Box<Status>, Failure>) -> Task<Message> {
+        self.now = ZonedDateTime::now();
+        let first = !matches!(self.status, Some(Ok(_)));
+        if let Ok(status) = &result {
+            self.activity = status.activity.clone();
+        }
+        self.status = Some(result);
+        let Some(settings) = self.settings() else {
+            return Task::none();
+        };
+        if !settings.is_ready() {
+            return match self.page {
+                Page::Setup(_) => Task::none(),
+                Page::Home if self.preferences_open => Task::none(),
+                Page::Home => {
+                    let settings = settings.clone();
+                    self.begin_setup(settings)
+                }
+            };
+        }
+        if matches!(self.page, Page::Setup(_)) {
+            return Task::none();
+        }
+        let mut tasks = vec![self.refresh_past()];
+        // Not every minute: reading the repository may ask to unlock the
+        // keyring.
+        if self.needs_repository() {
+            tasks.push(self.read_repository());
+        }
+        if first {
+            // Once at each launch: Colony may have moved the program since.
+            tasks.push(self.follow_schedule());
+        }
+        Task::batch(tasks)
+    }
+
+    /// Copies to a disk that was plugged in while the window is open. The timer
+    /// may be an hour away, and the disk gone before that.
+    fn welcome(&mut self, before: &Around) -> Task<Message> {
+        // A copy the user has just asked for may not run yet.
+        if matches!(self.page, Page::Setup(_)) || self.home.asked.is_some() {
+            return Task::none();
+        }
+        let ids = self.arrived(before);
+        if ids.is_empty() {
+            return Task::none();
+        }
+        self.ask(ids, Job::Copy)
+    }
+
+    /// The destinations that were not there at the last reading and are due.
+    fn arrived(&self, before: &Around) -> Vec<String> {
+        let (Some(status), Some(before), Some(here)) =
+            (self.status(), &before.here, &self.around.here)
+        else {
+            return Vec::new();
+        };
+        if !status.settings.automatic {
+            return Vec::new();
+        }
+        let folders = repository::expected(&status.settings);
+        status
+            .destinations
+            .iter()
+            .map(|one| &one.destination)
+            .filter(|one| here.contains(&one.id) && !before.contains(&one.id))
+            .filter(|one| due::copy_is_due(one, &status.history, &folders, &self.now))
+            .map(|one| one.id.clone())
+            .collect()
+    }
+
+    /// Closes the window, once a restore under way has stopped and removed what
+    /// it had started: a folder half full would look like files that are back.
+    /// A copy goes on, it is not the work of the window.
+    fn close(&mut self, id: window::Id) -> Task<Message> {
+        if self.home.is_rescuing() {
+            self.home.closing = Some(id);
+            return self.update_home(HomeMessage::StopRescue);
+        }
+        window::close(id)
+    }
+
+    fn look(&mut self) -> Task<Message> {
+        const PATIENCE: Duration = Duration::from_secs(20);
+        self.now = ZonedDateTime::now();
+        let over = |notice: &Notice| notice.until.is_some_and(|until| until <= Instant::now());
+        self.notice.take_if(|notice| over(notice));
+        let Some(places) = &self.places else {
+            return Task::none();
+        };
+        let come = if single_instance::is_called(places) {
+            come_forward()
+        } else {
+            Task::none()
+        };
+        if matches!(self.page, Page::Setup(_)) {
+            return Task::batch([come, self.look_for_disks()]);
+        }
+        let before = std::mem::replace(&mut self.activity, progress::activity(places));
+        let running = matches!(self.activity, Activity::Running(_));
+        if running {
+            self.home.asked = None;
+        }
+        let ended = matches!(before, Activity::Running(_)) && !running;
+        // The pass may have come and gone between two looks.
+        let silent = self
+            .home
+            .asked
+            .is_some_and(|asked| asked.elapsed() > PATIENCE);
+        if ended || silent {
+            self.home.asked = None;
+            self.home.stale = true;
+            return Task::batch([come, self.read_status()]);
+        }
+        come
     }
 
     /// Writes the preferences after a change; there is no Save button. A
@@ -103,30 +535,45 @@ impl App {
         let Some(path) = &self.prefs_path else {
             return;
         };
-        if let Err(error) = preferences::save(path, &self.prefs) {
+        if let Err(error) = files::save(path, &self.prefs) {
             tracing::warn!("cannot save the preferences: {error}");
-            self.notice = Some(t_with(
-                "preferences_save_failed",
-                &[("error", &error.to_string())],
-            ));
+            self.notice = Some(Notice::not_saved(&error));
+        }
+    }
+
+    pub(crate) fn show_folder(&mut self, folder: &Path) {
+        if let Err(error) = pick::show(folder) {
+            let folder = folder.display().to_string();
+            self.notice = Some(Notice {
+                mood: Mood::Warning,
+                what: t_with("cannot_show", &[("folder", &folder)]),
+                todo: None,
+                detail: Some(error.to_string()),
+                until: None,
+            });
         }
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        if !self.preferences_open {
-            return Subscription::none();
-        }
-        keyboard::listen().filter_map(|event| match event {
+        let keys = keyboard::listen().filter_map(|event| match event {
             keyboard::Event::KeyPressed {
-                key: Key::Named(Named::Escape),
+                key,
+                physical_key,
+                modifiers,
                 ..
-            } => Some(Message::TogglePreferences),
+            } => key_message(&key, physical_key, modifiers),
             _ => None,
-        })
+        });
+        Subscription::batch([
+            keys,
+            time::every(Duration::from_millis(500)).map(|_| Message::Look),
+            time::every(Duration::from_secs(60)).map(|_| Message::Minute),
+            window::close_requests().map(Message::Close),
+        ])
     }
 
-    /// The iced theme built from the active palette, so the widgets colony-ui
-    /// does not draw (scrollbars, the drop-down list) match the rest.
+    /// The iced theme built from the active palette, so the widgets the
+    /// program does not draw itself (scrollbars, text fields) match the rest.
     pub fn theme(&self) -> Theme {
         let palette = active_palette();
         Theme::custom(
@@ -143,126 +590,53 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        // Read once per frame: both text-size preferences, and OpenDyslexic
-        // while the dyslexia font is on.
-        let typo = Typography::current();
-
-        let content = if self.preferences_open {
-            preferences::page(
-                &typo,
-                &self.prefs,
-                &self.expanded,
-                self.category,
-                self.prefs_path.as_deref(),
-            )
-        } else {
-            home(&typo)
-        };
-        let toast = self.notice.as_ref().map(|notice| {
-            container(widgets::toast(&typo, notice, Message::DismissNotice))
-                .padding(16)
-                .align_bottom(Length::Fill)
-        });
-
-        row![
-            sidebar(&typo, self.preferences_open),
-            stack![content].push(toast),
-        ]
-        .into()
+        view::window(self)
     }
 }
 
-/// The program's name, which opens and closes Preferences, then its sections.
-fn sidebar<'a>(typo: &Typography, preferences_open: bool) -> Element<'a, Message> {
-    let content = column![
-        widgets::identity_button(typo, NAME, 24, preferences_open, Message::TogglePreferences),
-        space().height(14),
-        widgets::nav_label(typo, t("nav_sections")),
-        widgets::nav_item(typo, t("nav_home"), !preferences_open, Message::Home),
-        space().height(Length::Fill),
-        widgets::nav_hint(typo, &t_with("nav_hint", &[("name", NAME)])),
-    ]
-    .spacing(10)
-    .padding(16)
-    // Grows with the text, so a ten-letter name still fits at 1.68x.
-    .width(240.0 * typo.scale);
-
-    container(content)
-        .height(Length::Fill)
-        .style(|_theme| container::background(Palette::BG_SIDEBAR()))
-        .into()
+/// Shows the window to someone who started the program a second time. A desktop
+/// that lets no program put itself in front marks it instead.
+fn come_forward() -> Task<Message> {
+    window::latest().and_then(|id| {
+        Task::batch([
+            window::minimize(id, false),
+            window::gain_focus(id),
+            window::request_user_attention(id, Some(window::UserAttention::Informational)),
+        ])
+    })
 }
 
-fn home<'a>(typo: &Typography) -> Element<'a, Message> {
-    let line = |value: String| {
-        text(value)
-            .size(typo.sz(14))
-            .font(typo.regular)
-            .color(Palette::TEXT_MUTED())
+/// The keys no control took for itself.
+fn key_message(
+    key: &Key,
+    physical: keyboard::key::Physical,
+    modifiers: keyboard::Modifiers,
+) -> Option<Message> {
+    if modifiers.command() {
+        // The character, not the position: these are named after a letter.
+        return match key.to_latin(physical) {
+            Some('b') => Some(Message::Shortcut(HomeMessage::CopyNow)),
+            Some('r') => Some(Message::Shortcut(HomeMessage::Rescue)),
+            Some('i') => Some(Message::Shortcut(HomeMessage::Panel(Panel::Proof))),
+            Some(',') => Some(Message::TogglePreferences),
+            _ => None,
+        };
+    }
+    let Key::Named(named) = key else {
+        return None;
     };
-
-    container(
-        column![
-            text(NAME)
-                .size(typo.sz(30))
-                .font(typo.bold)
-                .color(Palette::TEXT_PRIMARY()),
-            line(t("home_empty").to_string()),
-            line(t_with("home_empty_desc", &[("name", NAME)])),
-        ]
-        .spacing(10),
-    )
-    .padding(24)
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::preferences::tests::Folder;
-    use colony_ui::FontSize;
-
-    #[test]
-    fn the_same_message_opens_and_closes_preferences() {
-        let mut app = App::default();
-
-        app.update(Message::TogglePreferences);
-        assert!(app.preferences_open);
-        app.update(Message::Category(2));
-        app.update(Message::ToggleSection("vision"));
-
-        app.update(Message::TogglePreferences);
-        assert!(!app.preferences_open);
-
-        app.update(Message::TogglePreferences);
-        assert_eq!(app.category, 0, "the page reopens on General");
-        assert!(app.expanded.is_empty(), "its sections reopen collapsed");
-
-        app.update(Message::Home);
-        assert!(!app.preferences_open, "a section replaces the page");
-    }
-
-    #[test]
-    fn a_preference_change_is_saved_at_once() {
-        let folder = Folder::new("app-save");
-        let path = folder.0.join("preferences").join("preferences.json");
-        let mut app = App {
-            prefs_path: Some(path.clone()),
-            ..App::default()
-        };
-
-        app.update(Message::Preference(Change::FontSize(FontSize::Large)));
-        assert_eq!(app.notice, None);
-        app.update(Message::Preference(Change::Theme {
-            family: "gruvbox",
-            variant: "dark",
-        }));
-        assert!(app.notice.is_some(), "a theme change raises the toast");
-
-        let saved = preferences::load(&path).unwrap();
-        assert_eq!(saved, app.prefs);
-        assert_eq!(saved.standard.font_size, FontSize::Large);
-    }
+    let message = match named {
+        Named::Tab => return Some(Message::Focus(!modifiers.shift())),
+        Named::Escape => return Some(Message::Escape),
+        Named::F5 => return Some(Message::Again),
+        Named::Backspace => HomeMessage::Up,
+        Named::ArrowLeft => HomeMessage::Step(-1),
+        Named::ArrowRight => HomeMessage::Step(1),
+        Named::PageUp => HomeMessage::Month(false),
+        Named::PageDown => HomeMessage::Month(true),
+        Named::Home => HomeMessage::First,
+        Named::End => HomeMessage::Last,
+        _ => return None,
+    };
+    Some(Message::Shortcut(message))
 }

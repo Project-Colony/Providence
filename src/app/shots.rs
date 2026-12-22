@@ -1,0 +1,698 @@
+//! Pictures of every screen, to look at after a change:
+//!
+//! ```sh
+//! PROVIDENCE_SHOTS=folder cargo test --lib -- --ignored draw_every_screen
+//! ```
+//!
+//! With `PROVIDENCE_RENDERER=wgpu`, the graphics card draws them.
+
+use super::driver::{Driver, with_globals};
+use super::home::{Listing, Panel, Rescue};
+use super::sample::{self, destination, entry, of_the_design, settings, status};
+use super::setup::{Counting, Setup, Step};
+use super::sheet::SheetMessage;
+use super::{App, Message, Notice, Page};
+use crate::engine::Failure;
+use crate::engine::caches::{Scan, SkippedCache};
+use crate::engine::history::{Copy, Drop, History, Outcome, Task};
+use crate::engine::progress::{Activity, Amount, Running};
+use crate::engine::restore::Restored;
+use crate::engine::schedule::TimerState;
+use crate::engine::settings::{DiskKind, Settings};
+use crate::engine::setup::Spot;
+use crate::i18n::{Locale, set_locale};
+use crate::view::COPIES;
+use colony_ui::preferences::{Change, StandardPreferences};
+use colony_ui::{FontSize, TextSize};
+use iced::keyboard::key::Named;
+use iced::{Point, Size};
+use std::path::PathBuf;
+
+const DESIGN: Size = Size::new(1160.0, 560.0);
+
+struct Shots {
+    folder: PathBuf,
+}
+
+impl Shots {
+    fn save(&self, name: &str, driver: &mut Driver) {
+        driver.save(&self.folder.join(format!("{name}.png")), 1.5);
+    }
+
+    fn of(&self, name: &str, app: App) {
+        self.save(name, &mut Driver::new(app, DESIGN));
+    }
+
+    fn sized(&self, name: &str, app: App, width: f32, height: f32) {
+        self.save(name, &mut Driver::new(app, Size::new(width, height)));
+    }
+}
+
+#[test]
+#[ignore = "writes pictures into the folder PROVIDENCE_SHOTS"]
+fn draw_every_screen() {
+    let folder = std::env::var_os("PROVIDENCE_SHOTS").expect("PROVIDENCE_SHOTS names a folder");
+    let shots = Shots {
+        folder: folder.into(),
+    };
+    with_globals(|| {
+        set_locale(Locale::Fr);
+        main_screen(&shots);
+        looks(&shots);
+        states(&shots);
+        panels(&shots);
+        first_run(&shots);
+        preferences(&shots);
+    });
+}
+
+fn main_screen(shots: &Shots) {
+    shots.of("01-main-1160x560", of_the_design());
+    shots.sized("02-main-1920x1080", of_the_design(), 1920.0, 1080.0);
+    shots.sized("03-main-3440x1440", of_the_design(), 3440.0, 1440.0);
+    shots.sized("04-main-520x760", of_the_design(), 520.0, 760.0);
+    shots.sized("05-main-700x420", of_the_design(), 700.0, 420.0);
+
+    let mut driver = Driver::new(of_the_design(), DESIGN);
+    driver.point_at(Point::new(260.0, 250.0));
+    shots.save("06-hover-card", &mut driver);
+    driver.press(true);
+    shots.save("07-pressed-card", &mut driver);
+    let mut driver = Driver::new(of_the_design(), DESIGN);
+    driver.point_at(Point::new(327.0, 460.0));
+    shots.save("08-hover-day", &mut driver);
+    let mut driver = Driver::new(of_the_design(), DESIGN);
+    for (stop, name) in [
+        (1, "09-focus-facts"),
+        (3, "10-focus-copy-now"),
+        (5, "11-focus-card"),
+        (9, "12-focus-button"),
+        (11, "13-focus-timeline"),
+    ] {
+        while driver.stops().1.is_none_or(|on| on + 1 < stop) {
+            driver.key(Named::Tab);
+        }
+        shots.save(name, &mut driver);
+    }
+}
+
+/// One change of the preferences, drawn, then undone.
+fn with(change: &[Change], draw: impl FnOnce()) {
+    let mut prefs = crate::preferences::Prefs::default().standard;
+    prefs.reduce_motion = true;
+    for one in change {
+        prefs.update(*one);
+    }
+    draw();
+    StandardPreferences {
+        reduce_motion: true,
+        ..crate::preferences::Prefs::default().standard
+    }
+    .apply();
+}
+
+fn looks(shots: &Shots) {
+    let theme = |family, variant| Change::Theme { family, variant };
+    for (name, change) in [
+        ("20-theme-enya", vec![theme("stellar_blade", "enya")]),
+        ("21-theme-parchment", vec![theme("parchment", "light")]),
+        ("22-theme-tachy", vec![theme("stellar_blade", "tachy")]),
+        ("23-theme-tokyonight", vec![theme("tokyonight", "night")]),
+        ("24-high-contrast", vec![Change::HighContrast(true)]),
+        (
+            "25-high-contrast-dark",
+            vec![theme("gruvbox", "dark"), Change::HighContrast(true)],
+        ),
+        ("26-dyslexia", vec![Change::DyslexiaFont(true)]),
+        (
+            "27-text-168",
+            vec![
+                Change::FontSize(FontSize::Large),
+                Change::TextSize(TextSize::XLarge),
+            ],
+        ),
+    ] {
+        with(&change, || shots.of(name, of_the_design()));
+    }
+    let largest = [
+        Change::FontSize(FontSize::Large),
+        Change::TextSize(TextSize::XLarge),
+        Change::DyslexiaFont(true),
+    ];
+    with(&largest, || {
+        shots.sized("28-text-168-dyslexia-1920", of_the_design(), 1920.0, 1080.0);
+        shots.sized("29-text-168-dyslexia-520", of_the_design(), 520.0, 760.0);
+    });
+    set_locale(Locale::En);
+    shots.of("30-english", of_the_design());
+    let mut app = setup(Step::Sheet, choose);
+    app.sheet = Some(sample::sheet());
+    let mut driver = Driver::new(app, Size::new(1160.0, 600.0));
+    driver.send(SheetMessage::Show);
+    driver.send(SheetMessage::Typed("7k2m-xqzr-9bmc-hw".into()));
+    shots.save("31-english-sheet", &mut driver);
+    set_locale(Locale::Fr);
+}
+
+/// The window with other settings and one more entry in the history.
+fn after(settings: Settings, entries: impl IntoIterator<Item = Outcome>) -> App {
+    let mut history = sample::history();
+    let at = sample::now().timestamp();
+    for outcome in entries {
+        history.add(entry("games", Task::Copy, at, outcome));
+    }
+    sample::app(status(settings, history))
+}
+
+fn running(task: Task, part: f32) -> Activity {
+    Activity::Running(Some(Running {
+        destination: "games".into(),
+        task,
+        started: sample::now().timestamp(),
+        amount: Amount {
+            part,
+            files: 5213,
+            files_total: 12_660,
+            bytes: 20_100_000_000,
+            bytes_total: 49_142_000_000,
+            seconds_left: Some(430),
+        },
+    }))
+}
+
+fn states(shots: &Shots) {
+    shots.of(
+        "40-loading",
+        App {
+            now: sample::now(),
+            ..App::default()
+        },
+    );
+    shots.of(
+        "41-unreadable",
+        App {
+            now: sample::now(),
+            status: Some(Err(Failure::Unreadable {
+                path: "/home/lin/.config/Colony/Providence/backup.json".into(),
+                detail: "expected value at line 1 column 1".into(),
+            })),
+            ..App::default()
+        },
+    );
+    let mut app = after(settings(), []);
+    app.activity = running(Task::Copy, 0.41);
+    shots.of("42-copying", app);
+    let mut app = after(settings(), []);
+    app.activity = running(Task::ReadCheck, 0.0);
+    shots.of("43-checking", app);
+
+    let mut new = settings();
+    new.destinations[0].added = sample::now().timestamp();
+    let first = sample::app(status(new.clone(), History::default()));
+    shots.of("44-before-first-copy", first);
+    let mut first = sample::app(status(new, History::default()));
+    first.activity = running(Task::Copy, 0.2);
+    shots.of("45-first-copy", first);
+
+    let partial = Copy {
+        snapshot: "partial".into(),
+        files: 12_000,
+        bytes: 40_000_000_000,
+        folders: vec![],
+        unread: (0..40)
+            .map(|n| format!("/home/lin/.config/base-{n}.sqlite-wal"))
+            .collect(),
+        unread_count: 40,
+        missing: vec!["/mnt/Disque externe/Vidéos de famille".into()],
+        drops: vec![Drop {
+            path: "/home/lin/Photos".into(),
+            before: 8911,
+            after: 12,
+            since: sample::now().timestamp(),
+        }],
+        ..Copy::default()
+    };
+    shots.of(
+        "46-partial",
+        after(settings(), [Outcome::Copied(partial.clone())]),
+    );
+    let mut app = after(settings(), [Outcome::Copied(partial)]);
+    app.home.panel = Panel::Proof;
+    shots.sized("47-partial-facts", app, 1160.0, 900.0);
+
+    let damaged = Failure::Damaged {
+        detail: "pack 3f2a: ciphertext verification failed".into(),
+    };
+    shots.of(
+        "48-failed",
+        after(settings(), [Outcome::Failed(damaged.clone())]),
+    );
+    let mut app = after(settings(), [Outcome::Failed(damaged)]);
+    app.home.panel = Panel::Proof;
+    shots.of("49-failed-facts", app);
+
+    // Two disks, one of them forgotten in a drawer.
+    let mut two = settings();
+    let mut blue = destination(
+        "blue",
+        "Disque bleu",
+        "/run/media/lin/Bleu/Providence",
+        DiskKind::Removable,
+    );
+    blue.added = "2026-12-01T00:00:00Z".parse().unwrap();
+    two.destinations.push(blue);
+    shots.of("50-two-disks", after(two.clone(), []));
+    shots.sized("50b-two-disks-520", after(two.clone(), []), 520.0, 760.0);
+    let mut app = after(two.clone(), []);
+    app.home.past.choose_first();
+    shots.of("50c-two-disks-first-day", app);
+    let mut app = after(two, []);
+    app.home.panel = Panel::Proof;
+    shots.sized("50d-two-disks-facts-520", app, 520.0, 760.0);
+    shots.of("61-long-history", long_history());
+    let mut driver = Driver::new(long_history(), DESIGN);
+    driver.point_at(Point::new(1079.0, 466.0));
+    shots.save("62-hover-failed-day", &mut driver);
+    shots.sized("63-half-screen", long_history(), 960.0, 1080.0);
+
+    let mut alone = settings();
+    alone.destinations[0].disk = DiskKind::AlwaysPlugged;
+    let mut history = History::default();
+    history.add(entry(
+        "games",
+        Task::Copy,
+        "2026-12-14T08:00:00Z".parse().unwrap(),
+        Outcome::Copied(Copy {
+            snapshot: "old".into(),
+            files: 12,
+            ..Copy::default()
+        }),
+    ));
+    history.add(entry(
+        "games",
+        Task::Copy,
+        sample::now().timestamp(),
+        Outcome::Failed(Failure::DestinationAbsent),
+    ));
+    shots.of("51-late", sample::app(status(alone, history)));
+
+    let mut app = of_the_design();
+    sample::open_folder(&mut app);
+    app.around.scan = scan();
+    shots.of("52-inside-a-folder", app);
+    let mut app = of_the_design();
+    app.around.scan = scan();
+    shots.of("53-left-out-card", app);
+    for (name, listing) in [
+        ("54-folder-opens", Listing::Loading),
+        ("55-folder-empty", Listing::Ready(vec![])),
+        ("56-folder-fails", Listing::Failed(Failure::KeyringLocked)),
+    ] {
+        let mut app = of_the_design();
+        app.home
+            .set_listing("/home/lin/Projets/Colony/src/engine", listing);
+        shots.of(name, app);
+    }
+
+    let mut app = of_the_design();
+    let amount = Amount {
+        part: 0.43,
+        ..Amount::default()
+    };
+    app.home.rescue = Rescue::Running(amount, Default::default());
+    shots.of("57-taking-back", app);
+    let mut app = of_the_design();
+    app.home.ticks.clear();
+    app.home.rescue = Rescue::Done(Restored {
+        folder: "/home/lin/Téléchargements/Fichiers du 12 décembre".into(),
+        files: 2516,
+        bytes: 4_000_000_000,
+    });
+    shots.of("58-taken-back", app);
+    let mut app = of_the_design();
+    app.home.ticks.clear();
+    app.notice = Some(Notice::failure(&Failure::DiskFull));
+    shots.of("59-notice", app);
+
+    let mut settings = settings();
+    settings.folders = vec!["/a".into()];
+    let mut history = History::default();
+    let folders = [
+        "/home/lin/Téléchargements",
+        "/home/lin/Vidéos de vacances et de famille depuis 1998",
+        "/home/lin/Projets",
+        "/home/lin/supercalifragilisticexpialidocious",
+        "/home/lin/日本語のフォルダ",
+        "/home/lin/a",
+        "/home/lin/b",
+        "/home/lin/c",
+        "/home/lin/d",
+    ];
+    history.add(entry(
+        "games",
+        Task::Copy,
+        sample::now().timestamp(),
+        Outcome::Copied(Copy {
+            snapshot: "long".into(),
+            folders: folders
+                .iter()
+                .map(|path| crate::engine::history::FolderCount {
+                    path: (*path).into(),
+                    files: 3_428_919,
+                    bytes: 1,
+                })
+                .collect(),
+            ..Copy::default()
+        }),
+    ));
+    let mut app = sample::app(status(settings, history));
+    for path in [folders[1], folders[2]] {
+        app.home
+            .ticks
+            .toggle(path, crate::engine::repository::NodeKind::Folder, |_| None);
+    }
+    shots.of("60-long-names", app);
+    let mut app = after(settings_with_new(), []);
+    app.home.asked = Some(iced::time::Instant::now());
+    shots.of("64-asked", app);
+}
+
+/// A folder that is on no disk yet.
+fn settings_with_new() -> Settings {
+    let mut settings = settings();
+    settings.folders.push("/home/lin/Vidéos".into());
+    settings
+}
+
+/// Ten months of copies, with bad days.
+fn long_history() -> App {
+    let first = sample::date("2026-02-20");
+    let mut history = History::default();
+    for day in 0i64..306 {
+        let date = first.saturating_add(jiff::ToSpan::days(day));
+        let at = date.at(12, 0, 0, 0).in_tz("Europe/Brussels").unwrap();
+        let outcome = match day {
+            240 | 303 | 304 => Outcome::Failed(Failure::DiskFull),
+            _ => Outcome::Copied(Copy {
+                snapshot: format!("day{day}"),
+                files: 100,
+                added_bytes: 1 << (day % 13 + 10),
+                changed_files: 20,
+                unread_count: u64::from(day % 41 == 11) * 3,
+                ..Copy::default()
+            }),
+        };
+        history.add(entry("games", Task::Copy, at.timestamp(), outcome));
+    }
+    sample::app(status(settings(), history))
+}
+
+fn scan() -> Scan {
+    let cache = |path: &str, files, bytes| SkippedCache {
+        path: path.into(),
+        files,
+        bytes,
+    };
+    Scan {
+        files: 12_660,
+        bytes: 49_142_000_000,
+        caches: vec![
+            cache("/home/lin/Projets/Colony/target", 31_204, 14_800_000_000),
+            cache(
+                "/home/lin/.local/share/uv/tools/browser-use",
+                8_120,
+                412_000_000,
+            ),
+            cache(
+                "/home/lin/Projets/un/chemin/vraiment/très/long/qui/ne/tient/pas/sur/une/ligne/du/tout/cache",
+                3,
+                12_000,
+            ),
+        ],
+    }
+}
+
+fn panels(shots: &Shots) {
+    let mut app = of_the_design();
+    app.home.panel = Panel::Proof;
+    shots.of("70-facts", app);
+    let mut dead = status(settings(), sample::history());
+    dead.timer = TimerState::Stopped;
+    let mut app = sample::app(dead);
+    app.home.panel = Panel::Proof;
+    shots.of("71-timer-dead", app);
+    let mut app = of_the_design();
+    app.around.scan = scan();
+    app.home.panel = Panel::LeftOut;
+    shots.of("72-left-out", app);
+    let mut app = of_the_design();
+    app.home.panel = Panel::Sheet;
+    app.sheet = Some(sample::sheet());
+    shots.sized("73-sheet", app, 1160.0, 760.0);
+    let mut app = of_the_design();
+    app.home.panel = Panel::Sheet;
+    let mut lost = sample::sheet();
+    lost.sheet = Some(Err(Failure::PasswordMissing));
+    app.sheet = Some(lost);
+    shots.of("74-password-lost", app);
+}
+
+fn setup(step: Step, change: impl FnOnce(&mut Setup)) -> App {
+    let mut app = sample::app(status(Settings::default(), History::default()));
+    let mut setup = Setup::new(Settings::default());
+    setup.step = step;
+    setup.restic = Some(Ok(()));
+    setup.usual = ["Documents", "Images", "Musique", "Vidéos", "Projets"]
+        .iter()
+        .map(|name| PathBuf::from("/home/lin").join(name))
+        .collect();
+    setup.disks = vec![
+        ("/mnt/Jeux".into(), Some(145_000_000_000)),
+        ("/run/media/lin/Bleu".into(), Some(1_800_000_000_000)),
+    ];
+    if step >= Step::Folders {
+        change(&mut setup);
+    }
+    app.page = Page::Setup(Box::new(setup));
+    app
+}
+
+fn choose(setup: &mut Setup) {
+    setup.draft.folders = vec!["/home/lin/Documents".into(), "/home/lin/Projets".into()];
+    let mut all = scan();
+    all.files = 412;
+    all.bytes = 640_000_000;
+    setup
+        .scans
+        .insert("/home/lin/Documents".into(), Counting::Done(all));
+    setup.scans.insert(
+        "/home/lin/Projets".into(),
+        Counting::Done(Scan {
+            files: 2104,
+            bytes: 3_400_000_000,
+            caches: vec![],
+        }),
+    );
+}
+
+fn place(existing: bool) -> super::setup::Place {
+    super::setup::Place {
+        spot: Spot {
+            path: "/mnt/Jeux/Providence".into(),
+            existing,
+            disk: DiskKind::AlwaysPlugged,
+            same_disk: false,
+            free: Some(145_000_000_000),
+        },
+        name: "Jeux".into(),
+        disk: DiskKind::AlwaysPlugged,
+        password: String::new(),
+    }
+}
+
+fn first_run(shots: &Shots) {
+    shots.of("80-setup-empty", setup(Step::Folders, |_| {}));
+    shots.of("81-setup-folders", setup(Step::Folders, choose));
+    shots.of(
+        "82-setup-counting",
+        setup(Step::Folders, |setup| {
+            choose(setup);
+            setup.scans.insert(
+                "/home/lin/Projets".into(),
+                Counting::Running(1500, Default::default()),
+            );
+            setup.caches_open = true;
+            setup.refusal = Some(crate::i18n::t("refusal_not_a_folder"));
+        }),
+    );
+    shots.of("83-setup-disk", setup(Step::Disk, choose));
+    shots.of(
+        "84-setup-disk-chosen",
+        setup(Step::Disk, |setup| {
+            choose(setup);
+            setup.place = Some(place(false));
+        }),
+    );
+    shots.of(
+        "85-setup-disk-existing",
+        setup(Step::Disk, |setup| {
+            choose(setup);
+            let mut place = place(true);
+            place.spot.same_disk = true;
+            setup.place = Some(place);
+            setup.problem = Some(Failure::WrongPassword);
+        }),
+    );
+    shots.of(
+        "85b-setup-disk-working",
+        setup(Step::Disk, |setup| {
+            choose(setup);
+            setup.place = Some(place(false));
+            setup.working = Some(Default::default());
+        }),
+    );
+    shots.of(
+        "85c-setup-disk-fails",
+        setup(Step::Disk, |setup| {
+            choose(setup);
+            setup.place = Some(place(false));
+            setup.problem = Some(Failure::ReadOnly);
+        }),
+    );
+    shots.of(
+        "85g-setup-disk-not-allowed",
+        setup(Step::Disk, |setup| {
+            choose(setup);
+            setup.place = Some(place(false));
+            setup.problem = Some(Failure::NotAllowed {
+                folder: "/run/media/lin/Bleu/Providence".into(),
+            });
+        }),
+    );
+    shots.of(
+        "85h-setup-disk-unknown-error",
+        setup(Step::Disk, |setup| {
+            choose(setup);
+            setup.place = Some(place(false));
+            setup.problem = Some(Failure::Restic {
+                code: Some(1),
+                detail: "Fatal: create key in repository at /mnt/Jeux/Providence failed: \
+                         write /mnt/Jeux/Providence/keys: input/output error"
+                    .into(),
+            });
+        }),
+    );
+    shots.of(
+        "85d-setup-disk-refused",
+        setup(Step::Disk, |setup| {
+            choose(setup);
+            setup.place = Some(place(false));
+            setup.refusal = Some(crate::i18n::t("refusal_used"));
+        }),
+    );
+    shots.of(
+        "85e-setup-no-disk",
+        setup(Step::Disk, |setup| {
+            choose(setup);
+            setup.disks.clear();
+        }),
+    );
+    shots.of(
+        "85f-setup-folder-refused",
+        setup(Step::Folders, |setup| {
+            choose(setup);
+            setup.refusal = Some(crate::i18n::t("refusal_copied"));
+        }),
+    );
+    let mut app = setup(Step::Sheet, choose);
+    app.sheet = Some(sample::sheet());
+    let mut driver = Driver::new(app, DESIGN);
+    shots.save("86-setup-sheet", &mut driver);
+    driver.send(SheetMessage::Show);
+    driver.send(SheetMessage::Typed(
+        "7K2M XQZR 9BNA HW4T PC6E 3VUJ D8GF".into(),
+    ));
+    shots.save("86b-setup-sheet-right", &mut driver);
+    driver.send(SheetMessage::Typed("7k2m-xqzr-9bmc-hw".into()));
+    shots.save("86c-setup-sheet-wrong", &mut driver);
+    driver.send(SheetMessage::Pasted);
+    shots.save("86d-setup-sheet-pasted", &mut driver);
+    driver.resize(Size::new(1160.0, 1000.0));
+    shots.save("87-setup-sheet-typed", &mut driver);
+    for (name, failure) in [
+        ("88-restic-missing", Failure::ResticMissing),
+        (
+            "89-restic-old",
+            Failure::ResticTooOld {
+                found: "0.16.4".into(),
+            },
+        ),
+    ] {
+        let app = setup(Step::Folders, |setup| setup.restic = Some(Err(failure)));
+        shots.of(name, app);
+    }
+    shots.sized(
+        "90-setup-520x760",
+        setup(Step::Folders, choose),
+        520.0,
+        760.0,
+    );
+    let largest = [
+        Change::FontSize(FontSize::Large),
+        Change::TextSize(TextSize::XLarge),
+    ];
+    with(&largest, || {
+        shots.of("91-setup-text-168", setup(Step::Folders, choose));
+    });
+    with(
+        &[Change::Theme {
+            family: "stellar_blade",
+            variant: "tachy",
+        }],
+        || shots.of("92-setup-tachy", setup(Step::Folders, choose)),
+    );
+}
+
+fn preferences(shots: &Shots) {
+    let open = |category: usize, sections: &[&'static str]| {
+        let mut app = of_the_design();
+        app.around.scan = scan();
+        let settings = app.settings().unwrap().clone();
+        app.status = Some(Ok(Box::new(status(
+            Settings {
+                exclusions: ["node_modules", "*.iso"]
+                    .iter()
+                    .filter_map(|text| crate::engine::exclusion::Exclusion::parse(text))
+                    .collect(),
+                ..settings
+            },
+            sample::history(),
+        ))));
+        let mut driver = Driver::new(app, Size::new(1160.0, 760.0));
+        driver.send(Message::TogglePreferences);
+        driver.send(Message::Category(category));
+        for section in sections {
+            driver.send(Message::ToggleSection(section));
+        }
+        driver
+    };
+    shots.save("95-preferences", &mut open(0, &["language"]));
+    shots.save("96-preferences-appearance", &mut open(1, &["theme"]));
+    shots.save(
+        "97-preferences-copies",
+        &mut open(COPIES, &["folders", "left_out"]),
+    );
+    shots.save(
+        "98-preferences-disks",
+        &mut open(COPIES, &["destinations", "schedule", "restic"]),
+    );
+    let mut driver = open(COPIES, &["folders", "left_out"]);
+    driver.resize(Size::new(520.0, 760.0));
+    shots.save("97b-preferences-520", &mut driver);
+    shots.save("94-about", &mut open(COPIES + 1, &[]));
+    let mut driver = open(COPIES, &[]);
+    for _ in 0..6 {
+        driver.key(Named::Tab);
+    }
+    shots.save("99-preferences-focus", &mut driver);
+}

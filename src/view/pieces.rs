@@ -1,0 +1,415 @@
+//! The parts several screens share: texts, buttons, fields, the notice.
+
+use crate::app::{Message, Notice};
+use crate::i18n::t;
+use crate::ui::look::mix;
+use crate::ui::{Look, Press, shape};
+use crate::wording::state::Mood;
+use iced::alignment::{Horizontal, Vertical};
+use iced::widget::{
+    Column, Text, column, container, row, scrollable, space, text, text_input, tooltip,
+};
+use iced::{Background, Color, Element, Length, Padding, Theme, border};
+
+/// The two weights of the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Weight {
+    Plain,
+    Bold,
+}
+
+pub fn words<'a>(
+    look: &Look,
+    content: impl Into<String>,
+    size: u16,
+    weight: Weight,
+    color: Color,
+) -> Text<'a> {
+    text(content.into())
+        .size(look.typo.sz(size))
+        .font(match weight {
+            Weight::Plain => look.typo.regular,
+            Weight::Bold => look.typo.bold,
+        })
+        .color(color)
+}
+
+/// The strongest button of a screen, a full pill.
+pub fn main_button<'a>(
+    look: &Look,
+    label: impl Into<String>,
+    message: Option<Message>,
+) -> Press<'a, Message> {
+    let look = *look;
+    let enabled = message.is_some();
+    let fill = if enabled {
+        look.ink
+    } else {
+        mix(look.ground, look.ink, 0.12)
+    };
+    let color = if enabled { look.on(fill) } else { look.muted };
+    Press::new(
+        words(&look, label, 16, Weight::Bold, color).align_x(Horizontal::Center),
+        move |frame, status| {
+            let radius = frame.height() / 2.0;
+            // Lighter under the pointer: the colour is already the darkest.
+            let lift = 0.14 * status.hover - if status.pressed { 0.14 } else { 0.0 };
+            shape::rounded(frame, radius, mix(fill, look.safe, lift.max(0.0)));
+            if status.focused {
+                shape::inner_ring(frame, radius, 4.0, look.on(fill));
+            }
+        },
+    )
+    .on_press_maybe(message)
+    .height(look.px(52.0))
+    .padding(Padding::from([0.0, look.px(18.0)]))
+}
+
+/// Any other button: a thin outline that fills under the pointer.
+pub fn button_on<'a>(
+    look: &Look,
+    label: impl Into<String>,
+    message: Option<Message>,
+    background: Color,
+) -> Press<'a, Message> {
+    let look = *look;
+    let enabled = message.is_some();
+    let color = if enabled {
+        look.text_in(look.heading, background)
+    } else {
+        mix(look.muted, background, 0.35)
+    };
+    Press::new(
+        words(&look, label, 13, Weight::Plain, color),
+        move |frame, status| {
+            let radius = frame.height() / 2.0;
+            let filled = 0.10 * status.hover + if status.pressed { 0.10 } else { 0.0 };
+            shape::rounded(frame, radius, mix(background, look.ink, filled));
+            let (edge, width) = if status.focused {
+                (look.ring(background), 2.0)
+            } else {
+                (mix(look.line, look.ink, 0.4 * status.hover), 1.0)
+            };
+            shape::rim(frame, radius, edge, width);
+        },
+    )
+    .on_press_maybe(message)
+    .height(look.px(32.0))
+    .padding(Padding::from([0.0, look.px(14.0)]))
+}
+
+/// Words that can be pressed. A line under them comes with the pointer.
+pub fn link<'a>(
+    look: &Look,
+    label: impl Into<String>,
+    size: u16,
+    color: Color,
+    message: Option<Message>,
+) -> Press<'a, Message> {
+    let look = *look;
+    Press::new(
+        words(&look, label, size, Weight::Plain, color),
+        move |frame, status| {
+            let radius = 6.0 * look.zoom();
+            let shade = 0.16 * status.hover + if status.pressed { 0.10 } else { 0.0 };
+            if shade > 0.0 {
+                shape::rounded(frame, radius, Color { a: shade, ..color });
+            }
+            shape::underline(frame, LINK, color, status.hover);
+            if status.focused {
+                shape::rim(frame, radius, color, 2.0);
+            }
+        },
+    )
+    .on_press_maybe(message)
+    .padding(LINK)
+}
+
+/// `control`, with a word that appears under it when the pointer rests there.
+pub fn with_tip<'a>(
+    look: &Look,
+    control: impl Into<Element<'a, Message>>,
+    text: String,
+) -> Element<'a, Message> {
+    let fill = look.ink;
+    let zoom = look.zoom();
+    let tip = container(words(look, text, 11, Weight::Plain, look.on(fill)))
+        .padding(Padding::from([look.gap(6.0), look.gap(10.0)]))
+        .max_width(look.px(320.0))
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(fill.into()),
+            border: border::rounded(6.0 * zoom),
+            ..container::Style::default()
+        });
+    tooltip(control, tip, tooltip::Position::Bottom)
+        .gap(6)
+        .delay(std::time::Duration::from_millis(500))
+        .into()
+}
+
+/// The empty space around a link, for its background and its ring.
+pub const LINK: Padding = Padding {
+    top: 4.0,
+    right: 8.0,
+    bottom: 4.0,
+    left: 8.0,
+};
+
+pub fn field<'a>(
+    look: &Look,
+    placeholder: &str,
+    value: &str,
+    on_input: impl Fn(String) -> Message + 'a,
+) -> text_input::TextInput<'a, Message> {
+    let look = *look;
+    text_input(placeholder, value)
+        .on_input(on_input)
+        .size(look.typo.sz(13))
+        .font(look.typo.regular)
+        .padding(Padding::from([look.px(8.0), look.px(12.0)]))
+        .style(move |_theme, status| {
+            let focused = matches!(status, text_input::Status::Focused { .. });
+            let hovered = matches!(status, text_input::Status::Hovered);
+            text_input::Style {
+                background: look.surface.into(),
+                border: border::rounded(8.0 * look.zoom())
+                    .color(if focused {
+                        look.ring(look.surface)
+                    } else if hovered {
+                        mix(look.line, look.ink, 0.4)
+                    } else {
+                        look.line
+                    })
+                    .width(if focused { 2 } else { 1 }),
+                icon: look.muted,
+                placeholder: look.muted,
+                value: look.text_in(look.heading, look.surface),
+                selection: mix(look.surface, look.safe, 0.4),
+            }
+        })
+}
+
+/// A white sheet with round corners.
+pub fn paper<'a>(
+    look: &Look,
+    content: impl Into<Element<'a, Message>>,
+) -> container::Container<'a, Message> {
+    let look = *look;
+    container(content)
+        .padding(look.gap(20.0))
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(look.surface.into()),
+            border: border::rounded(10.0 * look.zoom())
+                .color(look.line)
+                .width(1),
+            ..container::Style::default()
+        })
+}
+
+/// The colour a mood has on the banner and on a notice.
+pub fn mood_color(look: &Look, mood: Mood) -> Color {
+    match mood {
+        Mood::Safe | Mood::Working => look.safe,
+        Mood::Waiting => look.calm,
+        Mood::Warning => look.warning,
+        Mood::Danger => look.error,
+    }
+}
+
+/// A word at the top of a page, with its way out.
+pub fn notice<'a>(look: &Look, notice: &'a Notice) -> Element<'a, Message> {
+    let fill = match notice.mood {
+        // A confirmation is not an alarm: the ink, not the green of a banner.
+        Mood::Safe => look.ink,
+        mood => mood_color(look, mood),
+    };
+    let color = look.on(fill);
+    let (size, zoom) = (look.typo.sz(13), look.zoom());
+    let mut lines: Column<'a, Message> =
+        column![words(look, notice.what.as_str(), 13, Weight::Bold, color).size(size)]
+            .spacing(look.gap(3.0));
+    if let Some(todo) = &notice.todo {
+        lines = lines.push(words(look, todo.as_str(), 12, Weight::Plain, color));
+    }
+    let copy = notice.detail.as_ref().map(|detail| {
+        link(
+            look,
+            t("copy_details"),
+            12,
+            color,
+            Some(Message::CopyText(detail.clone())),
+        )
+    });
+    let close = link(look, t("close"), 12, color, Some(Message::DismissNotice));
+    let bar = container(
+        row![container(lines).width(Length::Shrink)]
+            .push(copy)
+            .push(close)
+            .spacing(look.gap(14.0))
+            .align_y(Vertical::Center),
+    )
+    .padding(Padding::from([look.gap(12.0), look.gap(18.0)]))
+    .max_width(look.px(760.0))
+    .style(move |_theme: &Theme| container::Style {
+        background: Some(fill.into()),
+        border: border::rounded(12.0 * zoom),
+        shadow: iced::Shadow {
+            color: Color {
+                a: 0.25,
+                ..Color::BLACK
+            },
+            offset: iced::Vector::new(0.0, 4.0),
+            blur_radius: 14.0,
+        },
+        ..container::Style::default()
+    });
+    container(bar)
+        .padding(look.gap(16.0))
+        .center_x(Length::Fill)
+        .into()
+}
+
+pub fn scroll_style(
+    look: &Look,
+) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style + use<> {
+    let look = *look;
+    move |theme, status| {
+        let mut style = scrollable::default(theme, status);
+        let busy = !matches!(status, scrollable::Status::Active { .. });
+        let thumb = Background::Color(mix(look.ground, look.ink, if busy { 0.45 } else { 0.25 }));
+        for rail in [&mut style.vertical_rail, &mut style.horizontal_rail] {
+            rail.background = None;
+            rail.scroller.background = thumb;
+        }
+        style
+    }
+}
+
+/// A choice between a few words, one of them chosen.
+pub fn choice<'a>(
+    look: &Look,
+    label: &str,
+    chosen: bool,
+    message: Message,
+    background: Color,
+) -> Press<'a, Message> {
+    let look = *look;
+    let color = if chosen {
+        look.on(look.safe)
+    } else {
+        look.text_in(look.heading, background)
+    };
+    Press::new(
+        words(&look, label, 13, Weight::Plain, color),
+        move |frame, status| {
+            let radius = 8.0 * look.zoom();
+            let base = if chosen { look.safe } else { background };
+            shape::rounded(frame, radius, mix(base, look.ink, 0.08 * status.hover));
+            let edge = if chosen { look.safe } else { look.line };
+            if status.focused {
+                shape::rim(frame, radius, look.ring(base), 2.0);
+            } else {
+                shape::rim(frame, radius, edge, 1.0);
+            }
+        },
+    )
+    .on_press(message)
+    .height(look.px(32.0))
+    .padding(Padding::from([0.0, look.px(12.0)]))
+}
+
+/// From 0 to 3, one step a second. Always 0 when the user asked for less motion.
+pub fn beat(second: i8) -> usize {
+    if colony_ui::effects_enabled() {
+        usize::from(second.unsigned_abs() % 4)
+    } else {
+        0
+    }
+}
+
+/// A setting that is on or off: `key` is its name, and `<key>_what` what it
+/// does. The one of colony-ui writes the second line too pale to be read.
+pub fn switch<'a>(look: &Look, key: &str, on: bool, message: Message) -> Press<'a, Message> {
+    let look = *look;
+    let color = look.text_in(look.heading, look.ground);
+    let muted = look.text_in(look.muted, look.ground);
+    let (width, height) = (look.px(34.0), look.px(18.0));
+    let fill = if on { look.safe } else { look.muted };
+    let knob = Press::new(space(), move |frame, _| {
+        let radius = frame.height() / 2.0;
+        shape::rounded(frame, radius, fill);
+        let x = if on { frame.width() - radius } else { radius };
+        shape::disc(
+            frame,
+            iced::Point::new(x, radius),
+            radius * 0.7,
+            look.on(fill),
+        );
+    })
+    .width(width)
+    .height(height);
+    let texts = column![
+        words(&look, t(key), 13, Weight::Plain, color),
+        words(&look, t(&format!("{key}_what")), 11, Weight::Plain, muted),
+    ]
+    .spacing(look.px(2.0))
+    .width(Length::Fill);
+    Press::new(
+        row![texts, knob]
+            .spacing(look.gap(10.0))
+            .align_y(Vertical::Center),
+        move |frame, status| {
+            let radius = 6.0 * look.zoom();
+            let shade = 0.08 * status.hover + if status.pressed { 0.08 } else { 0.0 };
+            shape::rounded(frame, radius, mix(look.ground, look.ink, shade));
+            if status.focused {
+                shape::rim(frame, radius, look.ring(look.ground), 2.0);
+            }
+        },
+    )
+    .on_press(message)
+    .width(Length::Fill)
+    .padding(Padding::from([look.px(6.0), look.px(4.0)]))
+}
+
+/// The four dots of work whose end nobody knows. They change place with the
+/// seconds, and stand still when the user asked for less motion.
+pub fn dots<'a>(look: &Look, color: Color, second: i8) -> Element<'a, Message> {
+    let step = beat(second);
+    Press::new(space(), move |frame, _| shape::dots(frame, color, step))
+        .width(look.px(44.0))
+        .height(look.px(7.0))
+        .into()
+}
+
+/// A line of a fact: what it is about, then what is known.
+pub fn fact<'a>(look: &Look, label: &str, value: impl Into<String>) -> Element<'a, Message> {
+    column![
+        words(
+            look,
+            label,
+            11,
+            Weight::Plain,
+            look.text_in(look.muted, look.surface)
+        ),
+        words(
+            look,
+            value,
+            13,
+            Weight::Plain,
+            look.text_in(look.heading, look.surface)
+        ),
+    ]
+    .spacing(look.gap(2.0))
+    .into()
+}
+
+/// A page in the colour of the ground, over the whole room it is given.
+pub fn page<'a>(look: &Look, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    let ground = look.ground;
+    container(content)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_theme: &Theme| container::background(ground))
+        .into()
+}
