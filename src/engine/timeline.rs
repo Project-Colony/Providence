@@ -22,17 +22,23 @@ pub struct DayCopy {
     pub at: Timestamp,
     pub changed_files: u64,
     pub added_bytes: u64,
-    /// Files and folders that could not be read.
+    /// Files that could not be read.
     pub unread: u64,
+    /// Chosen folders that were not found.
+    pub missing: u64,
 }
 
 impl Day {
     pub fn unread(&self) -> u64 {
-        self.copies
-            .iter()
-            .map(|copy| copy.unread)
-            .max()
-            .unwrap_or(0)
+        self.most(|copy| copy.unread)
+    }
+
+    pub fn missing(&self) -> u64 {
+        self.most(|copy| copy.missing)
+    }
+
+    fn most(&self, number: impl Fn(&DayCopy) -> u64) -> u64 {
+        self.copies.iter().map(number).max().unwrap_or(0)
     }
 
     pub fn changed_files(&self) -> u64 {
@@ -63,7 +69,8 @@ pub fn days(
                         at: entry.started,
                         changed_files: copy.changed_files,
                         added_bytes: copy.added_bytes,
-                        unread: copy.unread_count + copy.missing.len() as u64,
+                        unread: copy.unread_count,
+                        missing: copy.missing.len() as u64,
                     })
             }
             Outcome::Failed(failure) if !failure.is_wait() => {
@@ -92,6 +99,7 @@ pub fn days(
                 changed_files: summary.files_new + summary.files_changed,
                 added_bytes: summary.data_added,
                 unread: 0,
+                missing: 0,
             });
     }
 

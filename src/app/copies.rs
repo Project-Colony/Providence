@@ -1,0 +1,236 @@
+//! The Copies category of Preferences: folders, what is left out, the disks,
+//! the schedule and restic.
+
+use super::{App, Message, Notice, pick};
+use crate::background;
+use crate::engine::exclusion::Exclusion;
+use crate::engine::restic::Restic;
+use crate::engine::schedule::TimerState;
+use crate::engine::settings::{DiskKind, Settings};
+use crate::engine::{Failure, setup};
+use crate::i18n::t;
+use crate::wording;
+use iced::Task;
+use std::path::{Path, PathBuf};
+
+/// What is typed or half done on the page. The rest is in the settings.
+#[derive(Debug, Default)]
+pub struct Copies {
+    pub folder: String,
+    pub exclusion: String,
+    pub refusal: Option<&'static str>,
+    /// The destination whose removal was asked for, and waits for a yes.
+    pub removing: Option<String>,
+    /// What was found the last time Providence looked for restic.
+    pub restic: Option<Result<Restic, Failure>>,
+}
+
+#[derive(Debug, Clone)]
+pub enum CopiesMessage {
+    TypedFolder(String),
+    AddTyped,
+    PickFolder,
+    AddFolder(Option<PathBuf>),
+    RemoveFolder(PathBuf),
+    TypedExclusion(String),
+    AddExclusion,
+    PickExclusion,
+    ExcludeFolder(Option<PathBuf>),
+    RemoveExclusion(usize),
+    SkipCaches(bool),
+    Kind(String, DiskKind),
+    Remove(String),
+    Keep,
+    RemoveForGood(String),
+    AddDestination,
+    Automatic(bool),
+    Repair,
+    Scheduled(Result<(), Failure>),
+    PickRestic,
+    Restic(Option<PathBuf>),
+    FoundRestic(Result<Restic, Failure>),
+}
+
+impl App {
+    pub(super) fn update_copies(&mut self, message: CopiesMessage) -> Task<Message> {
+        match message {
+            CopiesMessage::TypedFolder(text) => {
+                self.copies.folder = text;
+                self.copies.refusal = None;
+                Task::none()
+            }
+            CopiesMessage::AddTyped => {
+                let folder = pick::typed(&self.copies.folder);
+                self.protect(&folder)
+            }
+            CopiesMessage::PickFolder => {
+                pick::folder(t("pick_folder")).map(|path| CopiesMessage::AddFolder(path).into())
+            }
+            CopiesMessage::AddFolder(folder) => {
+                folder.map_or_else(Task::none, |folder| self.protect(&folder))
+            }
+            CopiesMessage::RemoveFolder(folder) => {
+                self.change(|settings| settings.folders.retain(|one| *one != folder))
+            }
+            CopiesMessage::TypedExclusion(text) => {
+                self.copies.exclusion = text;
+                self.copies.refusal = None;
+                Task::none()
+            }
+            CopiesMessage::AddExclusion => {
+                let Some(exclusion) = Exclusion::parse(&self.copies.exclusion) else {
+                    self.copies.refusal = Some(t("exclusion_refused"));
+                    return Task::none();
+                };
+                self.copies.exclusion.clear();
+                self.exclude(exclusion)
+            }
+            CopiesMessage::PickExclusion => pick::folder(t("pick_exclusion"))
+                .map(|path| CopiesMessage::ExcludeFolder(path).into()),
+            CopiesMessage::ExcludeFolder(folder) => folder
+                .and_then(|folder| Exclusion::parse(&folder.to_string_lossy()))
+                .map_or_else(Task::none, |exclusion| self.exclude(exclusion)),
+            CopiesMessage::RemoveExclusion(index) => self.change(|settings| {
+                if index < settings.exclusions.len() {
+                    settings.exclusions.remove(index);
+                }
+            }),
+            CopiesMessage::SkipCaches(skip) => self.change(|settings| settings.skip_caches = skip),
+            CopiesMessage::Kind(id, disk) => self.change(|settings| {
+                for one in &mut settings.destinations {
+                    if one.id == id {
+                        one.disk = disk;
+                    }
+                }
+            }),
+            CopiesMessage::Remove(id) => {
+                self.copies.removing = Some(id);
+                Task::none()
+            }
+            CopiesMessage::Keep => {
+                self.copies.removing = None;
+                Task::none()
+            }
+            CopiesMessage::RemoveForGood(id) => {
+                self.copies.removing = None;
+                // The password stays in the keyring: the copies stay on the
+                // disk, and nothing else on this computer opens them.
+                self.change(|settings| settings.destinations.retain(|one| one.id != id))
+            }
+            CopiesMessage::AddDestination => match self.settings().cloned() {
+                Some(settings) => self.begin_setup(settings),
+                None => Task::none(),
+            },
+            CopiesMessage::Automatic(automatic) => {
+                let saved = self.change(|settings| settings.automatic = automatic);
+                Task::batch([saved, self.follow_schedule()])
+            }
+            CopiesMessage::Repair => self.follow_schedule(),
+            CopiesMessage::Scheduled(result) => {
+                if let Err(failure) = result {
+                    self.notice = Some(Notice::failure(&failure));
+                }
+                self.read_status()
+            }
+            CopiesMessage::PickRestic => {
+                pick::file(t("pick_restic")).map(|path| CopiesMessage::Restic(path).into())
+            }
+            CopiesMessage::Restic(path) => {
+                let saved = self.change(|settings| settings.restic = path);
+                Task::batch([saved, self.look_at_restic()])
+            }
+            CopiesMessage::FoundRestic(found) => {
+                self.copies.restic = Some(found);
+                Task::none()
+            }
+        }
+    }
+
+    fn protect(&mut self, folder: &Path) -> Task<Message> {
+        let Some(settings) = self.settings() else {
+            return Task::none();
+        };
+        match setup::folder_to_copy(folder, settings) {
+            Ok(folder) => {
+                self.copies.folder.clear();
+                self.copies.refusal = None;
+                self.change(|settings| settings.folders.push(folder))
+            }
+            Err(refusal) => {
+                self.copies.refusal = Some(wording::refusal(&refusal));
+                Task::none()
+            }
+        }
+    }
+
+    fn exclude(&mut self, exclusion: Exclusion) -> Task<Message> {
+        self.change(|settings| {
+            if !settings.exclusions.contains(&exclusion) {
+                settings.exclusions.push(exclusion);
+            }
+        })
+    }
+
+    /// Changes the settings, saves them, and reads the state again. They change
+    /// on the screen only if they were saved.
+    pub(super) fn change(&mut self, change: impl FnOnce(&mut Settings)) -> Task<Message> {
+        let (Some(places), Some(settings)) = (&self.places, self.settings()) else {
+            return Task::none();
+        };
+        let mut settings = settings.clone();
+        change(&mut settings);
+        if let Err(error) = settings.save(places) {
+            tracing::warn!("cannot save the settings: {error}");
+            self.notice = Some(Notice::not_saved(&error));
+            return Task::none();
+        }
+        if let Some(Ok(status)) = &mut self.status {
+            status.settings = settings;
+        }
+        self.read_status()
+    }
+
+    /// Makes the timer of systemd follow the settings: written, repaired, or
+    /// taken away.
+    pub(super) fn follow_schedule(&self) -> Task<Message> {
+        let (Some(settings), Some(schedule)) = (self.settings(), self.schedule.clone()) else {
+            return Task::none();
+        };
+        let wanted = settings.automatic && settings.is_ready();
+        background::once(move || match schedule.state() {
+            TimerState::Unsupported => Ok(()),
+            _ if wanted => schedule.install(),
+            _ => schedule.remove(),
+        })
+        .map(|result| CopiesMessage::Scheduled(result).into())
+    }
+
+    /// The skipped caches were on the screen: they are no news any more.
+    pub(super) fn see_caches(&mut self) {
+        let Some(settings) = self.settings() else {
+            return;
+        };
+        let new: Vec<_> = self
+            .around
+            .scan
+            .unseen(settings)
+            .map(|c| c.path.clone())
+            .collect();
+        if !new.is_empty() {
+            // Nothing the state depends on: no need to read it again.
+            let _ = self.change(|settings| settings.seen_caches.extend(new));
+        }
+    }
+
+    pub(super) fn look_at_restic(&self) -> Task<Message> {
+        let chosen = self.settings().and_then(|settings| settings.restic.clone());
+        background::once(move || Restic::find(chosen.as_deref()))
+            .map(|found| CopiesMessage::FoundRestic(found).into())
+    }
+}
+
+impl From<CopiesMessage> for Message {
+    fn from(message: CopiesMessage) -> Self {
+        Self::Copies(message)
+    }
+}

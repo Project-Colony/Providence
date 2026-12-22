@@ -1,0 +1,654 @@
+//! The first run: three questions, in the same three zones as the rest.
+
+use super::folders::{CardFace, files_on_card, grid};
+use super::left_out;
+use super::pieces::{self, Weight, words};
+use super::sheet;
+use crate::app::setup::{Counting, Place, Setup, SetupMessage, Step};
+use crate::app::sheet::SheetMessage;
+use crate::app::{App, Message};
+use crate::engine::Failure;
+use crate::engine::restic::{OLDEST, install_command};
+use crate::engine::settings::DiskKind;
+use crate::i18n::{t, t_with};
+use crate::ui::Look;
+use crate::ui::fit::fit;
+use crate::ui::rail::Rail;
+use crate::ui::reach::Reach;
+use crate::ui::shape::{Card, Kind};
+use crate::wording::amount::{count, number, size as size_of};
+use crate::wording::explain;
+use colony_ui::widgets;
+use iced::alignment::{Horizontal, Vertical};
+use iced::widget::{column, container, row, scrollable};
+use iced::{Color, Element, Length, Padding, Size, Theme};
+use std::path::Path;
+
+/// The message of "cancel" in the banner.
+pub fn give_up() -> Message {
+    SetupMessage::GiveUp.into()
+}
+
+pub fn view<'a>(app: &'a App, setup: &'a Setup, look: &Look, size: Size) -> Element<'a, Message> {
+    let narrow = size.width < look.px(820.0);
+    let side = if narrow { 24.0 } else { 60.0 };
+    let ready = matches!(setup.restic, Some(Ok(())));
+
+    // A low window keeps its room for the question.
+    let low = size.height < look.px(480.0);
+    let question = if ready && setup.caches_open {
+        caches(look, setup)
+    } else if ready {
+        match setup.step {
+            Step::Folders => folders(look, setup),
+            Step::Disk => disk(app, look, setup),
+            Step::Sheet => sheet_step(app, look),
+        }
+    } else {
+        restic(app, look, setup)
+    };
+    let mut next = ready.then(|| next(look, setup, app, narrow));
+    // Nor is there room for two parts one above the other: they scroll
+    // together.
+    let question = match (narrow && low).then(|| next.take()).flatten() {
+        Some(next) => column![question, next].spacing(look.gap(16.0)).into(),
+        None => question,
+    };
+    let question = scrollable(
+        container(question)
+            .width(Length::Fill)
+            .padding(Padding::ZERO.bottom(look.gap(20.0)).right(look.gap(12.0))),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(pieces::scroll_style(look));
+    let middle: Element<'a, Message> = if narrow {
+        column![question].push(next).spacing(look.gap(8.0)).into()
+    } else {
+        // The column of the button scrolls on its own when a password and its
+        // questions make it too tall.
+        let next = next.map(|next| {
+            scrollable(container(next).padding(Padding::ZERO.bottom(look.gap(6.0))))
+                .style(pieces::scroll_style(look))
+        });
+        row![question].push(next).spacing(look.gap(20.0)).into()
+    };
+    let ground = look.ground;
+    let middle = container(middle)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding {
+            top: look.gap(26.0),
+            right: look.gap(side),
+            bottom: look.gap(10.0),
+            left: look.gap(side),
+        })
+        .style(move |_theme: &Theme| container::background(ground));
+
+    column![middle]
+        .push((!low).then(|| steps(look, setup, side)))
+        .into()
+}
+
+fn steps<'a>(look: &Look, setup: &Setup, side: f32) -> Element<'a, Message> {
+    let surface = look.surface;
+    let rail = Rail {
+        look: *look,
+        steps: vec![
+            t("step_folders"),
+            t("step_disk"),
+            t("step_sheet"),
+            t("step_first_copy"),
+        ],
+        current: setup.step as usize,
+    };
+    container(rail)
+        .padding(Padding {
+            top: look.gap(16.0),
+            right: look.gap(side),
+            bottom: 0.0,
+            left: look.gap(side),
+        })
+        .style(move |_theme: &Theme| container::background(surface))
+        .into()
+}
+
+fn heading<'a>(look: &Look, title: &str, what: &str) -> Element<'a, Message> {
+    column![
+        words(
+            look,
+            title,
+            19,
+            Weight::Bold,
+            look.text_in(look.heading, look.ground)
+        ),
+        words(
+            look,
+            what,
+            13,
+            Weight::Plain,
+            look.text_in(look.muted, look.ground)
+        ),
+    ]
+    .spacing(look.gap(4.0))
+    .into()
+}
+
+/// What to copy.
+fn folders<'a>(look: &Look, setup: &'a Setup) -> Element<'a, Message> {
+    let chosen = &setup.draft.folders;
+    let others = chosen.iter().filter(|one| !setup.usual.contains(one));
+    let mut cards: Vec<Element<'a, Message>> = setup
+        .usual
+        .iter()
+        .chain(others)
+        .map(|folder| folder_card(look, setup, folder))
+        .collect();
+    let add = CardFace {
+        kind: Kind::Folder,
+        card: Card::Apart,
+        name: t("card_add_folder").to_string(),
+        below: t("card_add_folder_what").to_string(),
+        below_color: None,
+    };
+    cards.push(add.show(look, None, |press| {
+        press.on_press(SetupMessage::PickFolder.into())
+    }));
+
+    let title = heading(look, t("ask_folders"), t("ask_folders_what"));
+    column![title, grid(look, cards), typed(look, setup, "type_folder")]
+        .spacing(look.gap(18.0))
+        .into()
+}
+
+fn folder_card<'a>(look: &Look, setup: &Setup, folder: &Path) -> Element<'a, Message> {
+    let chosen = setup.draft.folders.iter().any(|one| one == folder);
+    let below = match setup.scans.get(folder) {
+        Some(Counting::Running(files, _)) => format!("{}…", number(*files)),
+        Some(Counting::Done(scan)) => files_on_card(look, scan.files),
+        None if chosen => "…".to_string(),
+        None => t("card_not_chosen").to_string(),
+    };
+    let card = CardFace {
+        kind: Kind::Folder,
+        card: if chosen { Card::Chosen } else { Card::Plain },
+        name: folder
+            .file_name()
+            .unwrap_or(folder.as_os_str())
+            .to_string_lossy()
+            .into_owned(),
+        below,
+        below_color: None,
+    };
+    let message = SetupMessage::Toggle(folder.to_path_buf());
+    card.show(look, Some(folder.display().to_string()), |press| {
+        press.on_press(message.into())
+    })
+}
+
+/// A field for an address, for whoever prefers to type it, or has no window
+/// that picks a folder.
+fn typed<'a>(look: &Look, setup: &'a Setup, placeholder: &str) -> Element<'a, Message> {
+    let ready = !setup.typed.trim().is_empty();
+    let message = ready.then(|| SetupMessage::AddTyped.into());
+    let field = pieces::field(look, t(placeholder), &setup.typed, |text| {
+        SetupMessage::Typed(text).into()
+    })
+    .on_submit_maybe(message.clone())
+    .width(look.px(420.0));
+    let refusal = setup.refusal.map(|refusal| {
+        words(
+            look,
+            refusal,
+            12,
+            Weight::Plain,
+            look.text_in(look.error, look.ground),
+        )
+    });
+    let line = row![field]
+        .push(ready.then(|| pieces::button_on(look, t("use_address"), message, look.ground)))
+        .spacing(look.gap(8.0))
+        .align_y(Vertical::Center);
+    column![line].push(refusal).spacing(look.gap(6.0)).into()
+}
+
+/// The caches restic will leave out, with their size, and the choice to keep
+/// them.
+fn caches<'a>(look: &Look, setup: &'a Setup) -> Element<'a, Message> {
+    let skip = setup.draft.skip_caches;
+    let toggle = Reach::new(
+        widgets::functional_toggle(
+            &look.typo,
+            t("skip_caches"),
+            t("skip_caches_what"),
+            skip,
+            SetupMessage::SkipCaches(!skip).into(),
+        ),
+        look,
+    );
+    column![
+        heading(look, t("left_out_title"), t("left_out_what")),
+        toggle,
+        left_out::list(look, &setup.caches()),
+    ]
+    .spacing(look.gap(12.0))
+    .into()
+}
+
+/// The line that says it before the first copy, always in sight: under the
+/// button that goes on.
+fn caches_line<'a>(look: &Look, setup: &Setup) -> Option<Element<'a, Message>> {
+    let caches = setup.caches();
+    if caches.is_empty() && setup.draft.skip_caches {
+        return None;
+    }
+    let bytes = caches.iter().map(|cache| cache.bytes).sum();
+    let what = if setup.draft.skip_caches {
+        format!(
+            "{} ({}).",
+            count("caches_left", caches.len() as u64),
+            size_of(bytes)
+        )
+    } else {
+        t("caches_kept").to_string()
+    };
+    let key = if setup.caches_open {
+        "caches_hide"
+    } else {
+        "caches_show"
+    };
+    Some(
+        column![
+            words(
+                look,
+                what,
+                12,
+                Weight::Plain,
+                look.text_in(look.muted, look.ground)
+            )
+            .align_x(Horizontal::Center),
+            pieces::link(
+                look,
+                t(key),
+                12,
+                look.text_in(look.heading, look.ground),
+                Some(SetupMessage::ShowCaches.into())
+            ),
+        ]
+        .align_x(Horizontal::Center)
+        .into(),
+    )
+}
+
+/// Where the copies go.
+fn disk<'a>(app: &'a App, look: &Look, setup: &'a Setup) -> Element<'a, Message> {
+    let picked = setup.place.as_ref();
+    let mut cards: Vec<Element<'a, Message>> = setup
+        .disks
+        .iter()
+        .map(|(path, free)| disk_card(look, picked, path, *free))
+        .collect();
+    // A folder that is on none of the disks above has a card of its own.
+    if let Some(place) = picked
+        && !setup
+            .disks
+            .iter()
+            .any(|(disk, _)| place.spot.path.starts_with(disk))
+    {
+        cards.push(disk_card(look, picked, &place.spot.path, place.spot.free));
+    }
+    let other = CardFace {
+        kind: Kind::Disk,
+        card: Card::Apart,
+        name: t("card_other_disk").to_string(),
+        below: t("card_other_disk_what").to_string(),
+        below_color: None,
+    };
+    cards.push(other.show(look, None, |press| {
+        press.on_press(SetupMessage::PickDisk.into())
+    }));
+
+    let title = heading(look, t("ask_disk"), t("ask_disk_what"));
+    column![title, grid(look, cards)]
+        .push(picked.is_none().then(|| typed(look, setup, "type_disk")))
+        .push(picked.map(|place| questions(look, setup, place)))
+        .push(setup.problem.as_ref().map(|failure| problem(look, failure)))
+        .push(setup.working.then(|| {
+            row![
+                pieces::dots(look, look.safe, app.now.second()),
+                words(
+                    look,
+                    t("preparing"),
+                    13,
+                    Weight::Plain,
+                    look.text_in(look.muted, look.ground)
+                ),
+            ]
+            .spacing(look.gap(14.0))
+            .align_y(Vertical::Center)
+        }))
+        .spacing(look.gap(18.0))
+        .into()
+}
+
+fn disk_card<'a>(
+    look: &Look,
+    picked: Option<&Place>,
+    path: &Path,
+    free: Option<u64>,
+) -> Element<'a, Message> {
+    let chosen = picked.is_some_and(|place| place.spot.path.starts_with(path));
+    let card = CardFace {
+        kind: Kind::Disk,
+        card: if chosen { Card::Chosen } else { Card::Plain },
+        name: path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned(),
+        below: free.map_or_else(String::new, |free| {
+            t_with("card_free", &[("size", &size_of(free))])
+        }),
+        below_color: None,
+    };
+    let message = SetupMessage::DiskPicked(Some(path.to_path_buf()));
+    card.show(look, Some(path.display().to_string()), |press| {
+        press.on_press(message.into())
+    })
+}
+
+/// What Providence found in the chosen folder, and what it cannot guess.
+fn questions<'a>(look: &Look, setup: &Setup, place: &'a Place) -> Element<'a, Message> {
+    let color = look.text_in(look.heading, look.ground);
+    let muted = look.text_in(look.muted, look.ground);
+    let line = |text: String, color: Color| words(look, text, 13, Weight::Plain, color);
+    let path = place.spot.path.display().to_string();
+    let path = fit(
+        &path,
+        look.typo.regular,
+        look.typo.sz(13),
+        look.px(520.0),
+        1,
+    );
+    let where_to = line(t_with("copies_go", &[("path", &path)]), color);
+
+    let name = pieces::field(look, t("disk_name"), &place.name, |text| {
+        SetupMessage::Name(text).into()
+    })
+    .width(look.px(240.0));
+    let kind = |key: &str, disk: DiskKind| {
+        pieces::choice(
+            look,
+            t(key),
+            place.disk == disk,
+            SetupMessage::Disk(disk).into(),
+            look.ground,
+        )
+    };
+    let rhythm = t(match place.disk {
+        DiskKind::AlwaysPlugged => "disk_fixed_what",
+        DiskKind::Removable => "disk_removable_what",
+    });
+    let warning = |key: &str| line(t(key).to_string(), look.text_in(look.warning, look.ground));
+    column![where_to]
+        .push(place.spot.same_disk.then(|| warning("disk_same")))
+        .push((setup.has_room() == Some(false)).then(|| warning("disk_small")))
+        .push(
+            row![
+                name,
+                kind("disk_fixed", DiskKind::AlwaysPlugged),
+                kind("disk_removable", DiskKind::Removable),
+            ]
+            .spacing(look.gap(8.0))
+            .wrap()
+            .vertical_spacing(look.gap(8.0)),
+        )
+        .push(line(rhythm.to_string(), muted))
+        .spacing(look.gap(10.0))
+        .into()
+}
+
+fn problem<'a>(look: &Look, failure: &Failure) -> Element<'a, Message> {
+    let explanation = explain(failure);
+    let copy = explanation.detail.map(|detail| {
+        pieces::button_on(
+            look,
+            t("copy_details"),
+            Some(Message::CopyText(detail)),
+            look.ground,
+        )
+    });
+    column![
+        words(
+            look,
+            explanation.what,
+            13,
+            Weight::Bold,
+            look.text_in(look.error, look.ground)
+        ),
+        words(
+            look,
+            explanation.todo,
+            13,
+            Weight::Plain,
+            look.text_in(look.muted, look.ground)
+        ),
+    ]
+    .push(copy)
+    .spacing(look.gap(5.0))
+    .into()
+}
+
+/// The recovery sheet, to be typed back.
+fn sheet_step<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
+    let title = heading(look, t("ask_sheet"), t("ask_sheet_what"));
+    let Some(view) = &app.sheet else {
+        return title;
+    };
+    if let Some(Err(failure)) = &view.sheet {
+        let again = pieces::button_on(
+            look,
+            t("try_again"),
+            Some(SetupMessage::Reload.into()),
+            look.ground,
+        );
+        return column![title, problem(look, failure), again]
+            .spacing(look.gap(16.0))
+            .into();
+    }
+    column![title, sheet::body(app, look, view)]
+        .spacing(look.gap(16.0))
+        .into()
+}
+
+/// The password the step waits for, next to the button it holds back: the one
+/// of copies that are there already, or the one of the new sheet.
+fn password<'a>(look: &Look, setup: &'a Setup, app: &'a App) -> Option<Element<'a, Message>> {
+    let ask = |label: &str, value: &'a str, on_input: fn(String) -> Message, submit| {
+        column![
+            words(
+                look,
+                t(label),
+                13,
+                Weight::Bold,
+                look.text_in(look.heading, look.ground)
+            ),
+            pieces::field(look, t("sheet_typed"), value, on_input).on_submit(submit),
+        ]
+        .spacing(look.gap(6.0))
+    };
+    if setup.step == Step::Disk {
+        let place = setup.place.as_ref().filter(|place| place.spot.existing)?;
+        let asked = ask(
+            "copies_there",
+            &place.password,
+            |text| SetupMessage::Password(text).into(),
+            SetupMessage::Continue.into(),
+        );
+        return Some(asked.into());
+    }
+    let view = app
+        .sheet
+        .as_ref()
+        .filter(|view| setup.step == Step::Sheet && view.ready().is_some())?;
+    let said = if view.is_typed_back() {
+        Some(("sheet_right", look.safe))
+    } else if view.typed.trim().len() >= 34 {
+        // As long as the password, and different.
+        Some(("sheet_wrong", look.error))
+    } else {
+        None
+    };
+    let said = said.map(|(key, color)| {
+        words(
+            look,
+            t(key),
+            12,
+            Weight::Plain,
+            look.text_in(color, look.ground),
+        )
+    });
+    let asked = ask(
+        "sheet_type_back",
+        &view.typed,
+        |text| SheetMessage::Typed(text).into(),
+        SetupMessage::Finish.into(),
+    );
+    Some(asked.push(said).into())
+}
+
+/// The main button, with the size of what is chosen under it.
+fn next<'a>(look: &Look, setup: &'a Setup, app: &'a App, narrow: bool) -> Element<'a, Message> {
+    let width = if narrow {
+        Length::Fill
+    } else {
+        Length::Fixed(look.px(270.0))
+    };
+    let typed_back = app
+        .sheet
+        .as_ref()
+        .is_some_and(|sheet| sheet.is_typed_back());
+    let possible = setup.can_continue() && (setup.step != Step::Sheet || typed_back);
+    let label = t(match setup.step {
+        Step::Sheet => "start_first_copy",
+        _ => "continue",
+    });
+    let (files, bytes, over) = setup.total();
+    let below = if setup.draft.folders.is_empty() {
+        t("nothing_chosen").to_string()
+    } else if over {
+        format!("{}, {}", count("files", files), size_of(bytes))
+    } else {
+        format!("{}…", count("files_counted", files))
+    };
+    let back = match setup.step {
+        Step::Disk if !setup.working && !setup.adding => Some(pieces::link(
+            look,
+            t("back"),
+            12,
+            look.text_in(look.muted, look.ground),
+            Some(SetupMessage::Back.into()),
+        )),
+        _ => None,
+    };
+    let button = column![
+        pieces::main_button(
+            look,
+            label,
+            possible.then(|| match setup.step {
+                Step::Sheet => SetupMessage::Finish.into(),
+                _ => SetupMessage::Continue.into(),
+            }),
+        )
+        .width(width),
+        words(
+            look,
+            below,
+            12,
+            Weight::Plain,
+            look.text_in(look.muted, look.ground)
+        ),
+    ]
+    .push(caches_line(look, setup))
+    .push(back)
+    .align_x(Horizontal::Center)
+    .width(width)
+    .spacing(look.gap(8.0));
+    column![]
+        .push(password(look, setup, app))
+        .push(button)
+        .width(width)
+        .spacing(look.gap(12.0))
+        .padding(Padding::ZERO.top(look.px(4.0)))
+        .into()
+}
+
+/// restic is not there, or too old: nothing else can be done before that.
+fn restic<'a>(app: &App, look: &Look, setup: &Setup) -> Element<'a, Message> {
+    let muted = look.text_in(look.muted, look.ground);
+    let failure = match &setup.restic {
+        Some(Err(failure)) => failure,
+        _ => {
+            return row![
+                pieces::dots(look, look.safe, app.now.second()),
+                words(look, t("restic_looks"), 13, Weight::Plain, muted),
+            ]
+            .spacing(look.gap(14.0))
+            .align_y(Vertical::Center)
+            .into();
+        }
+    };
+    let what = match failure {
+        Failure::ResticMissing => t("restic_missing").to_string(),
+        other => explain(other).what,
+    };
+    let title = heading(look, &what, t("restic_what"));
+    let install: Element<'a, Message> = match install_command() {
+        Some(command) => column![
+            words(look, t("restic_install"), 13, Weight::Plain, muted),
+            row![
+                sheet::code(look, command),
+                pieces::button_on(
+                    look,
+                    t("copy"),
+                    Some(Message::CopyText(command.to_string())),
+                    look.ground
+                ),
+            ]
+            .spacing(look.gap(10.0))
+            .align_y(Vertical::Center),
+        ]
+        .spacing(look.gap(8.0))
+        .into(),
+        None => words(look, t("restic_elsewhere"), 13, Weight::Plain, muted).into(),
+    };
+    let version = OLDEST.to_string();
+    column![
+        title,
+        install,
+        words(
+            look,
+            t_with("restic_version", &[("version", &version)]),
+            12,
+            Weight::Plain,
+            muted
+        ),
+        row![
+            pieces::main_button(
+                look,
+                t("restic_again"),
+                Some(SetupMessage::LookForRestic.into())
+            ),
+            pieces::button_on(
+                look,
+                t("restic_pick"),
+                Some(SetupMessage::PickRestic.into()),
+                look.ground
+            ),
+        ]
+        .spacing(look.gap(14.0))
+        .align_y(Vertical::Center),
+    ]
+    .spacing(look.gap(18.0))
+    .into()
+}

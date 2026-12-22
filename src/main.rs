@@ -25,6 +25,13 @@ fn main() -> ExitCode {
             |application, font| application.font(font),
         )
         .title(NAME)
+        // The folders are shapes, whose slopes need smoothing.
+        .antialiasing(true)
+        .window(iced::window::Settings {
+            size: iced::Size::new(1160.0, 560.0),
+            min_size: Some(iced::Size::new(380.0, 320.0)),
+            ..iced::window::Settings::default()
+        })
         .theme(app::App::theme)
         .subscription(app::App::subscription)
         .default_font(colony_ui::ui_font())

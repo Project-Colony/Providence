@@ -1,0 +1,669 @@
+//! The timeline: one bar for each day, and a handle to go back in time.
+
+use super::fit::measure;
+use super::focus::Focus;
+use super::look::{Look, mix};
+use super::pen::Pen;
+use colony_ui::effects_enabled;
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::widget::{Operation, Tree, Widget, tree};
+use iced::advanced::{Clipboard, Shell, mouse, renderer};
+use iced::time::{Duration, Instant};
+use iced::{Color, Element, Event, Length, Point, Rectangle, Renderer, Size, Theme};
+use iced::{touch, window};
+
+/// What happened on a day.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum Tone {
+    #[default]
+    Nothing,
+    Good,
+    Warning,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Day {
+    pub tone: Tone,
+    /// From 0 to 1, for a day with a copy. Only these days can be chosen.
+    pub height: Option<f32>,
+}
+
+/// The words of the timeline, asked for the days it draws.
+pub trait Words {
+    /// The month, or the date when the month would say little.
+    fn start(&self, day: usize) -> String;
+    /// Under the last bar.
+    fn end(&self, day: usize) -> String;
+    /// On the handle.
+    fn chosen(&self) -> String;
+    /// Over the bar under the pointer.
+    fn hovered(&self, day: usize) -> String;
+    /// Under the bar of a day that calls for a look.
+    fn note(&self, day: usize) -> Option<String>;
+}
+
+pub struct Strip<'a, Message> {
+    look: Look,
+    days: &'a [Day],
+    chosen: Option<usize>,
+    /// How far the copy under way has come.
+    growing: Option<f32>,
+    words: Box<dyn Words + 'a>,
+    on_choose: Box<dyn Fn(usize) -> Message + 'a>,
+    /// Beyond the height of the design.
+    extra: f32,
+}
+
+/// The height the design gives to the timeline.
+pub const HEIGHT: f32 = 230.0;
+const BAR: f32 = 10.0;
+const PITCH: f32 = 16.4;
+const SLIDE: Duration = Duration::from_millis(220);
+const RISE: Duration = Duration::from_millis(420);
+
+impl<'a, Message> Strip<'a, Message> {
+    pub fn new(
+        look: &Look,
+        days: &'a [Day],
+        chosen: Option<usize>,
+        words: impl Words + 'a,
+        on_choose: impl Fn(usize) -> Message + 'a,
+    ) -> Self {
+        Self {
+            look: *look,
+            days,
+            chosen,
+            growing: None,
+            words: Box::new(words),
+            on_choose: Box::new(on_choose),
+            extra: 0.0,
+        }
+    }
+
+    pub fn growing(mut self, part: Option<f32>) -> Self {
+        self.growing = part;
+        self
+    }
+
+    /// Room beyond the height of the design. Taller bars take most of it.
+    pub fn extra(mut self, extra: f32) -> Self {
+        self.extra = extra;
+        self
+    }
+
+    fn places(&self, bounds: Rectangle, scroll: usize) -> Places {
+        let look = &self.look;
+        let (bar, pitch) = (BAR * look.zoom(), PITCH * look.zoom());
+        let shown = (((bounds.width - bar) / pitch).max(0.0) as usize + 1).max(2);
+        let hidden = self.days.len().saturating_sub(shown);
+        let pill = 30.0;
+        let top = bounds.y + look.gap(14.0) + self.extra * 0.1;
+        let bars_top = top + look.px(pill) + look.gap(38.0);
+        let bars_bottom = bars_top + look.gap(58.0) + self.extra * 0.7;
+        Places {
+            left: bounds.x,
+            right: bounds.x + bounds.width,
+            bar,
+            pitch: (bounds.width - bar) / (shown - 1) as f32,
+            first: hidden as i64
+                - scroll.min(hidden) as i64
+                - shown.saturating_sub(self.days.len()) as i64,
+            shown,
+            pill_top: top,
+            pill_height: look.px(pill),
+            bars_top,
+            bars_bottom,
+            axis: bars_bottom + look.gap(6.0),
+            knob: bars_bottom + look.gap(22.0),
+            labels: bars_bottom + look.gap(41.0),
+        }
+    }
+
+    /// The day with a copy closest to the pointer.
+    fn nearest(&self, places: &Places, x: f32) -> Option<usize> {
+        let position = places.day_at(x);
+        self.days
+            .iter()
+            .enumerate()
+            .filter(|(_, day)| day.height.is_some())
+            .map(|(index, _)| index)
+            .min_by(|a, b| {
+                let far = |index: usize| (index as f32 - position).abs();
+                far(*a).total_cmp(&far(*b))
+            })
+    }
+
+    fn color(&self, tone: Tone) -> Color {
+        match tone {
+            Tone::Nothing => mix(self.look.line, self.look.muted, 0.5),
+            Tone::Good => self.look.safe,
+            Tone::Warning => self.look.warning,
+            Tone::Failed => self.look.error,
+        }
+    }
+}
+
+/// Where everything goes for one width and one scroll position.
+#[derive(Debug, Clone, Copy)]
+struct Places {
+    left: f32,
+    right: f32,
+    bar: f32,
+    pitch: f32,
+    /// The day of the leftmost bar. Negative while the history is shorter than
+    /// the window.
+    first: i64,
+    shown: usize,
+    pill_top: f32,
+    pill_height: f32,
+    bars_top: f32,
+    bars_bottom: f32,
+    axis: f32,
+    knob: f32,
+    labels: f32,
+}
+
+impl Places {
+    /// The left edge of the bar of a day, which may be a position between two.
+    fn x(&self, day: f32) -> f32 {
+        self.left + (day - self.first as f32) * self.pitch
+    }
+
+    fn center(&self, day: f32) -> f32 {
+        self.x(day) + self.bar / 2.0
+    }
+
+    fn day_at(&self, x: f32) -> f32 {
+        (x - self.left - self.bar / 2.0) / self.pitch + self.first as f32
+    }
+
+    fn shows(&self, day: usize) -> bool {
+        let day = day as i64;
+        day >= self.first && day < self.first + self.shown as i64
+    }
+
+    fn last(&self) -> i64 {
+        self.first + self.shown as i64 - 1
+    }
+}
+
+#[derive(Debug, Default)]
+struct State {
+    focus: Focus,
+    /// How many days are out of sight on the right.
+    scroll: usize,
+    hovered: Option<usize>,
+    /// Where the pointer drags the handle.
+    drag: Option<f32>,
+    sent: Option<usize>,
+    /// The day the handle rests on or goes to, and where it started.
+    target: Option<usize>,
+    from: f32,
+    left_at: Option<Instant>,
+    /// When the first bars appeared.
+    born: Option<Instant>,
+    now: Option<Instant>,
+}
+
+impl State {
+    fn part(&self, since: Option<Instant>, lasts: Duration) -> f32 {
+        let (Some(since), Some(now), true) = (since, self.now, effects_enabled()) else {
+            return 1.0;
+        };
+        let part = (now.saturating_duration_since(since).as_secs_f32() / lasts.as_secs_f32())
+            .clamp(0.0, 1.0);
+        1.0 - (1.0 - part).powi(3)
+    }
+
+    /// The position of the handle, in days.
+    fn handle(&self, places: &Places) -> Option<f32> {
+        if let Some(x) = self.drag {
+            let day = places.day_at(x.clamp(places.left, places.right));
+            return Some(day.clamp(places.first.max(0) as f32, places.last() as f32));
+        }
+        let target = self.target? as f32;
+        Some(self.from + (target - self.from) * self.part(self.left_at, SLIDE))
+    }
+
+    fn is_moving(&self) -> bool {
+        self.part(self.left_at, SLIDE) < 1.0 || self.part(self.born, RISE) < 1.0
+    }
+}
+
+impl<Message> Widget<Message, Theme, Renderer> for Strip<'_, Message> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<State>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(State::default())
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(
+        &mut self,
+        _tree: &mut Tree,
+        _renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        layout::atomic(limits, Length::Fill, Length::Fill)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        _renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        if self.chosen.is_some() {
+            let state = tree.state.downcast_mut::<State>();
+            operation.focusable(None, layout.bounds(), &mut state.focus);
+        }
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &Renderer,
+        _clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) {
+        let state = tree.state.downcast_mut::<State>();
+        let bounds = layout.bounds();
+        let places = self.places(bounds, state.scroll);
+
+        match event {
+            Event::Window(window::Event::RedrawRequested(now)) => {
+                state.now = Some(*now);
+                if state.born.is_none() && !self.days.is_empty() {
+                    state.born = Some(*now);
+                }
+                if state.target != self.chosen {
+                    let from = state.handle(&places);
+                    state.target = self.chosen;
+                    state.from = from.or(self.chosen.map(|day| day as f32)).unwrap_or(0.0);
+                    state.left_at = from.map(|_| *now);
+                    if let Some(chosen) = self.chosen.filter(|day| !places.shows(*day)) {
+                        // A few days of context around it.
+                        let after = self.days.len() - 1 - chosen;
+                        state.scroll = if (chosen as i64) < places.first {
+                            (after + 3).saturating_sub(places.shown)
+                        } else {
+                            after.saturating_sub(2)
+                        };
+                    }
+                }
+                if state.is_moving() {
+                    shell.request_redraw();
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+            | Event::Touch(touch::Event::FingerPressed { .. }) => {
+                let over = cursor.position_over(bounds);
+                state.focus.clicked(over.is_some());
+                if let Some(position) = over.filter(|position| position.y < places.labels)
+                    && let Some(day) = self.nearest(&places, position.x)
+                {
+                    state.drag = Some(position.x);
+                    state.sent = Some(day);
+                    shell.publish((self.on_choose)(day));
+                    shell.capture_event();
+                    shell.request_redraw();
+                }
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. })
+            | Event::Touch(touch::Event::FingerMoved { .. }) => {
+                if let (Some(_), Some(position)) = (state.drag, cursor.land().position()) {
+                    state.drag = Some(position.x);
+                    let day = self.nearest(&places, position.x);
+                    if let Some(day) = day.filter(|_| day != state.sent) {
+                        state.sent = Some(day);
+                        shell.publish((self.on_choose)(day));
+                    }
+                    shell.capture_event();
+                    shell.request_redraw();
+                    return;
+                }
+                let hovered = cursor
+                    .position_over(bounds)
+                    .filter(|at| at.y > places.bars_top - places.pitch && at.y < places.labels)
+                    .map(|at| places.day_at(at.x).round())
+                    .filter(|day| *day >= 0.0)
+                    .map(|day| day as usize)
+                    .filter(|day| {
+                        self.days
+                            .get(*day)
+                            .is_some_and(|day| day.tone != Tone::Nothing)
+                    });
+                if hovered != state.hovered {
+                    state.hovered = hovered;
+                    shell.request_redraw();
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+            | Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. })
+                if state.drag.is_some() =>
+            {
+                state.from = state.handle(&places).unwrap_or(0.0);
+                state.drag = None;
+                state.left_at = state.now.map(|_| Instant::now());
+                shell.capture_event();
+                shell.request_redraw();
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
+                let hidden = self.days.len().saturating_sub(places.shown);
+                let steps = match delta {
+                    mouse::ScrollDelta::Lines { x, y } => (x + y) * 5.0,
+                    mouse::ScrollDelta::Pixels { x, y } => (x + y) / places.pitch,
+                };
+                let scroll = (state.scroll as f32 + steps).clamp(0.0, hidden as f32) as usize;
+                if scroll != state.scroll {
+                    state.scroll = scroll;
+                    shell.capture_event();
+                    shell.request_redraw();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        _theme: &Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let state = tree.state.downcast_ref::<State>();
+        let bounds = layout.bounds();
+        let places = self.places(bounds, state.scroll);
+        let handle = state.handle(&places).filter(|_| self.chosen.is_some());
+        let mut pen = Pen {
+            look: &self.look,
+            renderer,
+            clip: *viewport,
+        };
+
+        self.draw_bars(
+            &mut pen,
+            &places,
+            state.part(state.born, RISE),
+            handle.is_some(),
+        );
+        pen.quad(
+            Rectangle::new(
+                Point::new(places.left, places.axis),
+                Size::new(bounds.width, 1.0),
+            ),
+            self.look.line,
+            0.0,
+        );
+        self.draw_labels(&mut pen, &places);
+        if let Some(day) = state
+            .hovered
+            .filter(|day| state.drag.is_none() && self.chosen != Some(*day) && places.shows(*day))
+        {
+            self.draw_hovered(&mut pen, &places, day);
+        }
+        if let Some(handle) = handle
+            .filter(|day| *day >= places.first as f32 - 0.5 && *day <= places.last() as f32 + 0.5)
+        {
+            self.draw_handle(&mut pen, &places, handle, state.focus.shows_ring());
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+        _renderer: &Renderer,
+    ) -> mouse::Interaction {
+        let state = tree.state.downcast_ref::<State>();
+        let places = self.places(layout.bounds(), state.scroll);
+        if state.drag.is_some() {
+            mouse::Interaction::Grabbing
+        } else if self.chosen.is_some()
+            && cursor
+                .position_over(layout.bounds())
+                .is_some_and(|position| position.y < places.labels)
+        {
+            mouse::Interaction::Grab
+        } else {
+            mouse::Interaction::None
+        }
+    }
+}
+
+impl<Message> Strip<'_, Message> {
+    fn draw_bars(&self, pen: &mut Pen<'_>, places: &Places, rise: f32, has_handle: bool) {
+        let radius = 3.0 * self.look.zoom();
+        let tallest = places.bars_bottom - places.bars_top;
+        let first_copy = self.days.iter().position(|day| day.tone != Tone::Nothing);
+
+        for (index, day) in self.days.iter().enumerate() {
+            if !places.shows(index) || first_copy.is_none_or(|first| index < first) {
+                continue;
+            }
+            let x = places.x(index as f32);
+            let color = self.color(day.tone);
+            let color = match self.chosen {
+                Some(chosen) if has_handle && index == chosen => self.look.ink,
+                Some(chosen) if has_handle && index > chosen => mix(
+                    self.look.surface,
+                    color,
+                    if self.look.strong { 0.6 } else { 0.39 },
+                ),
+                _ => color,
+            };
+            if day.tone == Tone::Nothing {
+                let size = 3.0 * self.look.zoom();
+                let left = x + (places.bar - size) / 2.0;
+                pen.quad(
+                    Rectangle::new(
+                        Point::new(left, places.bars_bottom - size),
+                        Size::new(size, size),
+                    ),
+                    color,
+                    size / 2.0,
+                );
+                continue;
+            }
+            // The shortest bar of the design is 16 for 58.
+            let part = day.height.map_or(0.16, |height| 0.28 + 0.72 * height);
+            let height = tallest * part * rise;
+            pen.quad(
+                Rectangle::new(
+                    Point::new(x, places.bars_bottom - height),
+                    Size::new(places.bar, height),
+                ),
+                color,
+                radius,
+            );
+        }
+
+        if let (Some(part), Some(today)) = (self.growing, self.days.len().checked_sub(1))
+            && places.shows(today)
+        {
+            let whole = Rectangle::new(
+                Point::new(places.x(today as f32), places.bars_top),
+                Size::new(places.bar, tallest),
+            );
+            pen.quad(whole, mix(self.look.surface, self.look.safe, 0.25), radius);
+            let height = tallest * part.clamp(0.04, 1.0);
+            pen.quad(
+                Rectangle {
+                    y: places.bars_bottom - height,
+                    height,
+                    ..whole
+                },
+                self.look.safe,
+                radius,
+            );
+        }
+    }
+
+    fn draw_labels(&self, pen: &mut Pen<'_>, places: &Places) {
+        let look = &self.look;
+        let size = look.typo.sz(13);
+        let space = look.gap(18.0);
+        let mut taken: Vec<(f32, f32)> = Vec::new();
+        let width = |words: &str| measure(words, look.typo.regular, size, f32::INFINITY).width;
+        let mut place = |words: String, x: f32, color: Color, pen: &mut Pen<'_>| {
+            let width = width(&words);
+            let x = x.clamp(places.left, (places.right - width).max(places.left));
+            let free = taken
+                .iter()
+                .all(|(from, to)| x + width + space <= *from || x >= *to + space);
+            if free {
+                taken.push((x, x + width));
+                pen.write(
+                    words,
+                    Point::new(x, places.labels),
+                    size,
+                    look.typo.regular,
+                    color,
+                );
+            }
+        };
+
+        let note = |day: usize| {
+            let words = self.words.note(day)?;
+            let color = look.text_in(self.color(self.days[day].tone), look.surface);
+            let half = width(&words) / 2.0;
+            Some((words, places.center(day as f32) - half, color))
+        };
+        // What the handle is on comes first, then the two ends, then the other
+        // days, the last ones before the first.
+        let visible = |day: &usize| places.shows(*day);
+        if let Some((words, x, color)) = self.chosen.filter(visible).and_then(note) {
+            place(words, x, color, pen);
+        }
+        let Some(last) = usize::try_from(places.last()).ok() else {
+            return;
+        };
+        if !self.days.is_empty() {
+            let words = self.words.end(last.min(self.days.len() - 1));
+            let x = places.right - width(&words);
+            place(words, x, look.muted, pen);
+            let first = self
+                .days
+                .iter()
+                .position(|day| day.tone != Tone::Nothing)
+                .map_or(0, |first| first.max(places.first.max(0) as usize));
+            if places.shows(first) {
+                let x = places.x(first as f32);
+                place(self.words.start(first), x, look.muted, pen);
+            }
+        }
+        for day in (0..self.days.len()).rev().filter(visible) {
+            if self.chosen != Some(day)
+                && let Some((words, x, color)) = note(day)
+            {
+                place(words, x, color, pen);
+            }
+        }
+    }
+
+    fn draw_hovered(&self, pen: &mut Pen<'_>, places: &Places, day: usize) {
+        let look = &self.look;
+        let size = look.typo.sz(11);
+        let words = self.words.hovered(day);
+        let needed = measure(&words, look.typo.regular, size, f32::INFINITY);
+        let pad = look.gap(8.0);
+        let width = needed.width + 2.0 * pad;
+        let x = (places.center(day as f32) - width / 2.0)
+            .clamp(places.left, (places.right - width).max(places.left));
+        let y = places.bars_top - needed.height - look.gap(12.0);
+        let bubble = Rectangle::new(
+            Point::new(x, y),
+            Size::new(width, needed.height + look.gap(6.0)),
+        );
+        pen.quad(
+            bubble,
+            mix(look.surface, look.ink, 0.10),
+            bubble.height / 2.0,
+        );
+        pen.write(
+            words,
+            Point::new(x + pad, y + look.gap(3.0)),
+            size,
+            look.typo.regular,
+            look.heading,
+        );
+    }
+
+    fn draw_handle(&self, pen: &mut Pen<'_>, places: &Places, day: f32, ring: bool) {
+        let look = &self.look;
+        let center = places.center(day);
+        let size = look.typo.sz(13);
+        let words = self.words.chosen();
+        let text = measure(&words, look.typo.bold, size, f32::INFINITY);
+        let width = text.width + look.px(38.0);
+        let left = (center - width / 2.0).clamp(
+            places.left - look.gap(20.0),
+            (places.right + look.gap(20.0) - width).max(places.left - look.gap(20.0)),
+        );
+        let stem = 2.0 * look.zoom();
+        let radius = 11.0 * look.zoom();
+        let disc = |radius: f32| {
+            Rectangle::new(
+                Point::new(center - radius, places.knob - radius),
+                Size::new(2.0 * radius, 2.0 * radius),
+            )
+        };
+
+        pen.quad(
+            Rectangle::new(
+                Point::new(
+                    center - stem / 2.0,
+                    places.pill_top + places.pill_height - 1.0,
+                ),
+                Size::new(stem, places.knob - places.pill_top - places.pill_height),
+            ),
+            look.ink,
+            0.0,
+        );
+        let pill = Rectangle::new(
+            Point::new(left, places.pill_top),
+            Size::new(width, places.pill_height),
+        );
+        if ring {
+            pen.ring(pill.expand(4.0), places.pill_height / 2.0 + 4.0);
+            pen.ring(disc(radius + 4.0), radius + 4.0);
+        }
+        pen.quad(pill, look.ink, places.pill_height / 2.0);
+        pen.write(
+            words,
+            Point::new(
+                left + (width - text.width) / 2.0,
+                places.pill_top + (places.pill_height - text.height) / 2.0,
+            ),
+            size,
+            look.typo.bold,
+            look.on(look.ink),
+        );
+        pen.quad(disc(radius), look.ink, radius);
+        let hole = 4.0 * look.zoom();
+        pen.quad(disc(hole), look.surface, hole);
+    }
+}
+
+impl<'a, Message: 'a> From<Strip<'a, Message>> for Element<'a, Message> {
+    fn from(strip: Strip<'a, Message>) -> Self {
+        Self::new(strip)
+    }
+}

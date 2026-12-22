@@ -8,13 +8,18 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/Project-Colony/Providence"
 
 [dependencies]
-iced = "0.14.0"
+# advanced: the widgets of src/ui. canvas: their shapes. tokio: a timer that
+# looks at the running copy.
+iced = { version = "0.14.0", features = ["advanced", "canvas", "tokio"] }
 # The Colony theme, fonts, shared labels, paths and Preferences kit. It is
 # built on iced 0.14, so the two move together.
 colony-ui = "0.1.6"
 # The clipboard of the recovery sheet: it marks the password as secret, so
 # clipboard managers leave it out of their history.
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
+# The usual folders of the user, under the names the system gives them.
+# Already in the tree through colony-ui.
+dirs = "6.0.0"
 # The generated password and the random files of a restore test.
 getrandom = "0.4.4"
 # Dates in the user's time zone, clock changes included.
@@ -23,6 +28,8 @@ jiff = { version = "1.1.1", features = ["serde"] }
 # the interface, with an in-memory store for the tests.
 keyring = "4.2.0"
 keyring-core = "1.1.0"
+# The window that picks a folder, through the desktop portal on Linux.
+rfd = "0.18.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 # Reads the system language on Linux, Windows and macOS for the Automatic
@@ -40,6 +47,10 @@ rustix = { version = "1.1.6", features = ["fs", "process"] }
 notify-rust = "4.19.0"
 
 [dev-dependencies]
+# The tests draw the window without a display, press its keys and save it as a
+# picture. Both are in the tree through iced and its drawing.
+iced_runtime = "0.14.0"
+png = "0.18.1"
 tempfile = "3.27.0"
 
 [profile.release]

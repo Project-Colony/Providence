@@ -1,6 +1,6 @@
 //! What Providence knows about the disk behind a folder.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The physical disk a folder is on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +22,50 @@ pub fn free_space(folder: &Path) -> Option<u64> {
 #[cfg(not(unix))]
 pub fn free_space(_folder: &Path) -> Option<u64> {
     None
+}
+
+/// The disks mounted next to the system: where a session, a file manager or
+/// `fstab` put the others.
+#[cfg(target_os = "linux")]
+pub fn mounted() -> Vec<PathBuf> {
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    others(&mounts)
+}
+
+#[cfg(target_os = "macos")]
+pub fn mounted() -> Vec<PathBuf> {
+    std::fs::read_dir("/Volumes")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        // The disk of the system is there too, as a link.
+        .filter(|path| !path.is_symlink())
+        .collect()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn mounted() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+#[cfg(target_os = "linux")]
+fn others(mountinfo: &str) -> Vec<PathBuf> {
+    let mut points: Vec<PathBuf> = mountinfo
+        .lines()
+        .filter_map(|line| {
+            let (left, right) = line.split_once(" - ")?;
+            let point = unescape(left.split(' ').nth(4)?);
+            let is_disk = right.split(' ').nth(1)?.starts_with("/dev/");
+            let is_other = ["/mnt/", "/media/", "/run/media/"]
+                .iter()
+                .any(|root| point.starts_with(root));
+            (is_disk && is_other).then(|| point.into())
+        })
+        .collect();
+    points.sort();
+    points.dedup();
+    points
 }
 
 /// Finds the disk of `folder`. `None` for a network folder, a file system in
@@ -120,6 +164,24 @@ mod tests {
         assert_eq!(source("/run/media/lin/My Disk/copies"), "/dev/sdb1");
         assert_eq!(source("/run/media/lin/My Disk2"), "/dev/nvme0n1p2");
         assert_eq!(source("/tmp/x"), "tmpfs");
+    }
+
+    #[test]
+    fn only_the_other_disks_are_offered() {
+        let mounts = "\
+22 1 0:20 /@ / rw shared:1 - btrfs /dev/nvme0n1p2 rw
+23 22 0:20 /@home /home rw shared:1 - btrfs /dev/nvme0n1p2 rw
+31 22 8:1 / /run/media/lin/My\\040Disk rw - ext4 /dev/sdb1 rw
+32 22 8:2 / /mnt/Games rw - btrfs /dev/nvme1n1p1 rw
+33 22 8:2 / /mnt/Games rw - btrfs /dev/nvme1n1p1 rw
+34 22 0:50 / /mnt/nas rw - cifs //nas/share rw
+35 22 0:40 / /tmp rw - tmpfs tmpfs rw
+";
+        let found = others(mounts);
+        assert_eq!(
+            found,
+            [Path::new("/mnt/Games"), Path::new("/run/media/lin/My Disk")]
+        );
     }
 
     #[test]

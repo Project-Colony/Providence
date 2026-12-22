@@ -1,7 +1,12 @@
 //! What the engine reports, in plain words: what happened, and what to do.
 
+pub mod amount;
+pub mod date;
+pub mod state;
+
 use crate::engine::failure::Failure;
 use crate::engine::restic::OLDEST;
+use crate::engine::schedule::TimerState;
 use crate::engine::setup::Refusal;
 use crate::i18n::{t, t_with};
 
@@ -90,4 +95,17 @@ pub fn refusal(refusal: &Refusal) -> &'static str {
         Refusal::AlreadyUsed => "refusal_used",
         Refusal::AlreadyCopied => "refusal_copied",
     })
+}
+
+/// Why the timer does not do its work. `None` when it does, or when the user
+/// switched it off.
+pub fn timer(timer: TimerState, automatic: bool) -> Option<&'static str> {
+    if !automatic {
+        return None;
+    }
+    match timer {
+        TimerState::Active => None,
+        TimerState::Unsupported => Some(t("timer_unsupported")),
+        TimerState::Stopped | TimerState::Outdated | TimerState::Missing => Some(t("timer_dead")),
+    }
 }

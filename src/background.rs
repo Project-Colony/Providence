@@ -36,3 +36,11 @@ where
     });
     Task::stream(receiver)
 }
+
+/// [`run`] for a piece of work that has nothing to say before its end.
+pub fn once<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Task<T> {
+    run(|_: &Progress<(), T>| work()).then(|event| match event {
+        Event::Done(result) => Task::done(result),
+        Event::Progress(()) => Task::none(),
+    })
+}
