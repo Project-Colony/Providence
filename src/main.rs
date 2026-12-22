@@ -14,6 +14,8 @@ fn main() -> ExitCode {
         return code;
     }
 
+    without_opengl();
+
     // Before the log, which belongs to the window that is open.
     let claim = Places::of_user()
         .ok()
@@ -54,5 +56,15 @@ fn main() -> ExitCode {
             tracing::error!("cannot open the window: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Through OpenGL, iced shows only the last shape of a layer: the folders are
+/// invisible. A computer without Vulkan gets iced's software renderer instead.
+fn without_opengl() {
+    const CHOICE: &str = "WGPU_BACKEND";
+    if std::env::var_os(CHOICE).is_none() {
+        // SAFETY: called at the start of main, before any other thread.
+        unsafe { std::env::set_var(CHOICE, "vulkan,metal,dx12") };
     }
 }

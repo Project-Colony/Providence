@@ -3,6 +3,8 @@
 //! ```sh
 //! PROVIDENCE_SHOTS=folder cargo test --lib -- --ignored draw_every_screen
 //! ```
+//!
+//! With `PROVIDENCE_RENDERER=wgpu`, the graphics card draws them.
 
 use super::driver::{Driver, with_globals};
 use super::home::{Listing, Panel, Rescue};

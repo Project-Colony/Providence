@@ -52,13 +52,14 @@ pub(crate) struct Driver {
 
 impl Driver {
     pub fn new(app: App, size: Size) -> Self {
-        // The one that needs no graphics card, so every machine draws the same.
-        let renderer = Renderer::new(colony_ui::ui_font(), Pixels(16.0), Some("tiny-skia"));
+        // tiny-skia needs no graphics card, so every machine draws the same.
+        let backend = std::env::var("PROVIDENCE_RENDERER").unwrap_or("tiny-skia".into());
+        let renderer = Renderer::new(colony_ui::ui_font(), Pixels(16.0), Some(&backend));
         let mut driver = Self {
             app,
             size,
             cache: Some(Cache::new()),
-            renderer: block_on(renderer).expect("the software renderer needs nothing"),
+            renderer: block_on(renderer).expect("this renderer works here"),
             cursor: Cursor::Unavailable,
         };
         driver.redraw();
