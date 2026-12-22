@@ -12,6 +12,17 @@ iced = "0.14.0"
 # The Colony theme, fonts, shared labels, paths and Preferences kit. It is
 # built on iced 0.14, so the two move together.
 colony-ui = "0.1.6"
+# The clipboard of the recovery sheet: it marks the password as secret, so
+# clipboard managers leave it out of their history.
+arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
+# The generated password and the random files of a restore test.
+getrandom = "0.4.4"
+# Dates in the user's time zone, clock changes included.
+jiff = { version = "1.1.1", features = ["serde"] }
+# The system keyring. keyring picks the store of each system, keyring-core is
+# the interface, with an in-memory store for the tests.
+keyring = "4.2.0"
+keyring-core = "1.1.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 # Reads the system language on Linux, Windows and macOS for the Automatic
@@ -19,6 +30,17 @@ serde_json = "1.0.157"
 sys-locale = "0.3.2"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+
+[target.'cfg(unix)'.dependencies]
+# Signals to stop restic, free space, and a rename that never overwrites.
+rustix = { version = "1.1.6", features = ["fs", "process"] }
+
+# Scheduled copies, and so their notifications, exist on Linux only.
+[target.'cfg(target_os = "linux")'.dependencies]
+notify-rust = "4.19.0"
+
+[dev-dependencies]
+tempfile = "3.27.0"
 
 [profile.release]
 lto = "thin"

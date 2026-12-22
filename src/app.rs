@@ -1,6 +1,7 @@
 //! The window: its state, what each message does, and how it is drawn.
 
 use crate::NAME;
+use crate::engine::files;
 use crate::i18n::{self, t, t_with};
 use crate::preferences::{self, Language, Prefs};
 use colony_ui::Typography;
@@ -103,7 +104,7 @@ impl App {
         let Some(path) = &self.prefs_path else {
             return;
         };
-        if let Err(error) = preferences::save(path, &self.prefs) {
+        if let Err(error) = files::save(path, &self.prefs) {
             tracing::warn!("cannot save the preferences: {error}");
             self.notice = Some(t_with(
                 "preferences_save_failed",
@@ -221,7 +222,6 @@ fn home<'a>(typo: &Typography) -> Element<'a, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::preferences::tests::Folder;
     use colony_ui::FontSize;
 
     #[test]
@@ -246,8 +246,8 @@ mod tests {
 
     #[test]
     fn a_preference_change_is_saved_at_once() {
-        let folder = Folder::new("app-save");
-        let path = folder.0.join("preferences").join("preferences.json");
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("preferences").join("preferences.json");
         let mut app = App {
             prefs_path: Some(path.clone()),
             ..App::default()

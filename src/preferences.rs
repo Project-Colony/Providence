@@ -1,6 +1,7 @@
 //! What the user chose in Preferences, where it is kept, and the page itself.
 
 use crate::app::Message;
+use crate::engine::files;
 use crate::i18n::{self, Locale, t, t_with};
 use crate::{NAME, logging};
 use colony_ui::preferences::StandardPreferences;
@@ -11,8 +12,6 @@ use iced::Element;
 use iced::widget::{Column, column, text};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashSet;
-use std::fs;
-use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 /// The key of the Language section, the program's own section in General.
@@ -83,38 +82,11 @@ pub fn file_path() -> Option<PathBuf> {
         .map(|dir| dir.join("preferences").join("preferences.json"))
 }
 
-/// The preferences saved at `path`. A missing file is the defaults. A file
-/// that cannot be read or parsed is an error for the caller to report; the
-/// file itself is left alone until the user changes something.
+/// The preferences saved at `path`. A file that cannot be read is an error for
+/// the caller to report; the file itself is left alone until the user changes
+/// something.
 pub fn load(path: &Path) -> Result<Prefs, String> {
-    match fs::read_to_string(path) {
-        Ok(json) => serde_json::from_str(&json).map_err(|error| error.to_string()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Prefs::default()),
-        Err(error) => Err(error.to_string()),
-    }
-}
-
-/// Saves `prefs` to `path` without ever leaving a truncated file: the JSON
-/// goes to a temporary file in the same folder, reaches the disk, then
-/// replaces the old file in one rename.
-pub fn save(path: &Path, prefs: &Prefs) -> io::Result<()> {
-    let folder = path
-        .parent()
-        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    fs::create_dir_all(folder)?;
-
-    let temporary = path.with_extension("json.tmp");
-    let written = (|| {
-        let mut file = fs::File::create(&temporary)?;
-        file.write_all(&serde_json::to_vec_pretty(prefs)?)?;
-        file.sync_all()
-    })()
-    .and_then(|()| fs::rename(&temporary, path));
-
-    if written.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    written
+    files::load(path).map_err(|error| error.to_string())
 }
 
 /// The Preferences page: General (with Language), Appearance and
@@ -219,30 +191,10 @@ fn about<'a>(typo: &Typography, file: Option<&Path>) -> Column<'a, Message> {
 }
 
 #[cfg(test)]
-pub mod tests {
+mod tests {
     use super::*;
     use colony_ui::{FontSize, TextSize};
-
-    /// A temporary folder, removed when the test ends.
-    pub struct Folder(pub PathBuf);
-
-    impl Folder {
-        pub fn new(test: &str) -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "{}-{test}-{}",
-                env!("CARGO_PKG_NAME"),
-                std::process::id()
-            ));
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for Folder {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use std::fs;
 
     fn custom() -> Prefs {
         let mut prefs = Prefs {
@@ -260,12 +212,12 @@ pub mod tests {
 
     #[test]
     fn preferences_round_trip_and_leave_no_temporary_file() {
-        let folder = Folder::new("prefs-round-trip");
-        let path = folder.0.join("preferences").join("preferences.json");
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("preferences").join("preferences.json");
 
         assert_eq!(load(&path), Ok(Prefs::default()), "no file is the defaults");
-        save(&path, &Prefs::default()).unwrap();
-        save(&path, &custom()).unwrap();
+        files::save(&path, &Prefs::default()).unwrap();
+        files::save(&path, &custom()).unwrap();
 
         assert_eq!(load(&path), Ok(custom()));
         let files: Vec<_> = fs::read_dir(path.parent().unwrap())
@@ -277,8 +229,8 @@ pub mod tests {
 
     #[test]
     fn a_corrupt_file_is_an_error_and_is_kept() {
-        let folder = Folder::new("prefs-corrupt");
-        let path = folder.0.join("preferences.json");
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("preferences.json");
         fs::write(&path, "{ not json").unwrap();
 
         assert!(load(&path).is_err());
@@ -287,8 +239,8 @@ pub mod tests {
 
     #[test]
     fn a_bad_value_falls_back_and_keeps_the_rest() {
-        let folder = Folder::new("prefs-lenient");
-        let path = folder.0.join("preferences.json");
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("preferences.json");
         fs::write(
             &path,
             r#"{"language": 42, "selected_theme": "nord", "font_size": "huge", "unknown": true}"#,

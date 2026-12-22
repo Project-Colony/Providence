@@ -1,0 +1,86 @@
+//! Why a copy, a check or a restore did not happen.
+
+use serde::{Deserialize, Serialize};
+use std::io;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Failure {
+    /// The disk is not plugged in, or the copies are no longer on it.
+    DestinationAbsent,
+    /// The keyring is locked, as it is before the session opens.
+    KeyringLocked,
+    /// No keyring answers.
+    KeyringUnavailable,
+    /// Another program holds the repository.
+    RepositoryBusy,
+    /// The user stopped it.
+    Stopped,
+    /// The process ended before the work did: power cut, session closed, kill.
+    Interrupted,
+
+    ResticMissing,
+    ResticTooOld {
+        found: String,
+    },
+    /// The keyring answers and has no password for this destination.
+    PasswordMissing,
+    WrongPassword,
+    /// The folder holds the copies of something else.
+    WrongRepository,
+    DiskFull,
+    ReadOnly,
+    /// None of the chosen folders exists.
+    NothingToCopy,
+    /// Files came back different from what they are on this computer.
+    Different {
+        files: Vec<String>,
+    },
+    /// Fewer files came back than the copy holds.
+    Incomplete {
+        expected: u64,
+        found: u64,
+    },
+    /// The copies themselves are damaged.
+    Damaged {
+        detail: String,
+    },
+    /// Anything restic said that has no case above. A code Providence does not
+    /// know lands here, never among the successes.
+    Restic {
+        code: Option<i32>,
+        detail: String,
+    },
+    /// A file or folder of this computer that could not be used.
+    File {
+        detail: String,
+    },
+}
+
+impl Failure {
+    /// The next pass may well succeed without anyone doing anything, so this
+    /// is a delay and not yet a failure. It becomes "late" with time.
+    pub fn is_wait(&self) -> bool {
+        matches!(
+            self,
+            Self::DestinationAbsent
+                | Self::KeyringLocked
+                | Self::KeyringUnavailable
+                | Self::RepositoryBusy
+                | Self::Stopped
+                | Self::Interrupted
+        )
+    }
+}
+
+impl From<io::Error> for Failure {
+    fn from(error: io::Error) -> Self {
+        match error.kind() {
+            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Self::DiskFull,
+            io::ErrorKind::ReadOnlyFilesystem => Self::ReadOnly,
+            _ => Self::File {
+                detail: error.to_string(),
+            },
+        }
+    }
+}

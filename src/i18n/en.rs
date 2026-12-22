@@ -4,8 +4,13 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     // Command line
     (
         "usage",
-        "Usage: {bin} [OPTION]\n\n\
-         With no option, {name} opens its window.\n\n\
+        "Usage: {bin} [COMMAND]\n\n\
+         With no command, {name} opens its window.\n\n\
+         Commands:\n\
+         \x20 run     Make the copies and the checks that are due, then exit.\n\
+         \x20         The timer that {name} installs starts this every hour.\n\
+         \x20 status  Print the state as JSON. Exit code: 0 up to date, 10 waiting,\n\
+         \x20         11 late, 12 failed, 13 not set up, 1 cannot tell\n\n\
          Options:\n\
          \x20 -h, --help     Print this help and exit\n\
          \x20 -V, --version  Print the version and exit",
@@ -59,4 +64,177 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "preferences_load_failed",
         "Cannot read the saved preferences, so the defaults are in use: {error}",
     ),
+    // What went wrong, and what to do about it
+    (
+        "failure_absent",
+        "The disk is not there, or the copies are no longer on it.",
+    ),
+    (
+        "failure_absent_todo",
+        "Plug it in. The copy starts within the hour.",
+    ),
+    (
+        "failure_keyring_locked",
+        "The system keyring is locked, so the password of the copies cannot be read.",
+    ),
+    (
+        "failure_keyring_locked_todo",
+        "Unlock it, or open your session. The next try is within the hour.",
+    ),
+    ("failure_keyring_none", "No system keyring answers."),
+    (
+        "failure_keyring_none_todo",
+        "Check that GNOME Keyring, KWallet or another keyring is running.",
+    ),
+    ("failure_busy", "Another program is using the copies."),
+    (
+        "failure_busy_todo",
+        "Nothing to do. The next try is within the hour.",
+    ),
+    ("failure_stopped", "You stopped it."),
+    (
+        "failure_stopped_todo",
+        "What was already copied is kept, and the next copy goes on from there.",
+    ),
+    (
+        "failure_interrupted",
+        "The computer or the session stopped before the end.",
+    ),
+    (
+        "failure_interrupted_todo",
+        "What was already copied is kept. The next try is within the hour.",
+    ),
+    (
+        "failure_restic_missing",
+        "The restic program, which makes the copies, was not found.",
+    ),
+    (
+        "failure_restic_missing_todo",
+        "Install it, or choose its file in Preferences.",
+    ),
+    ("failure_restic_old", "restic {found} is too old."),
+    (
+        "failure_restic_old_todo",
+        "Install version {version} or newer.",
+    ),
+    (
+        "failure_no_password",
+        "The keyring no longer has the password of these copies.",
+    ),
+    (
+        "failure_no_password_todo",
+        "Type it again from the recovery sheet.",
+    ),
+    (
+        "failure_wrong_password",
+        "The password does not open these copies.",
+    ),
+    (
+        "failure_wrong_password_todo",
+        "Type the one on the recovery sheet.",
+    ),
+    (
+        "failure_wrong_disk",
+        "The copies at this address are not the ones made from here.",
+    ),
+    (
+        "failure_wrong_disk_todo",
+        "Another disk may be plugged in at the same place. Nothing was written on it.",
+    ),
+    ("failure_full", "The disk is full."),
+    (
+        "failure_full_todo",
+        "Make room on it, or choose a larger disk. The copies already made are intact.",
+    ),
+    ("failure_read_only", "The disk cannot be written to."),
+    (
+        "failure_read_only_todo",
+        "Unplug it and plug it back in. If that changes nothing, the disk may be failing.",
+    ),
+    (
+        "failure_no_folder",
+        "None of your folders was found, so there is nothing to copy.",
+    ),
+    (
+        "failure_no_folder_todo",
+        "Check the list of folders, and that their disk is mounted.",
+    ),
+    (
+        "failure_different",
+        "Files came back different from the ones on this computer.",
+    ),
+    (
+        "failure_different_todo",
+        "Do not rely on this disk alone. Add another destination and copy to it now.",
+    ),
+    (
+        "failure_incomplete",
+        "{found} files came back out of {expected}.",
+    ),
+    (
+        "failure_incomplete_todo",
+        "Try again. If it happens again, check the disk.",
+    ),
+    ("failure_damaged", "Some of the copies are damaged."),
+    (
+        "failure_damaged_todo",
+        "The disk may be failing. Add another destination and copy to it now.",
+    ),
+    ("failure_restic", "restic failed with code {code}."),
+    (
+        "failure_restic_todo",
+        "The details hold its message. The next try is within the hour.",
+    ),
+    (
+        "failure_file",
+        "A file or a program of this computer could not be used.",
+    ),
+    ("failure_file_todo", "The details say which one."),
+    // A folder that was not accepted
+    ("refusal_not_a_folder", "This is not a folder."),
+    (
+        "refusal_name",
+        "The name of this folder holds characters Providence cannot save. Rename it first.",
+    ),
+    ("refusal_used", "The copies already go there."),
+    (
+        "refusal_copied",
+        "This folder is already in the list, or overlaps one that is.",
+    ),
+    // Notifications
+    ("notice_late", "{name}: no copy for {days} days"),
+    (
+        "notice_unknown_date",
+        "{name}: the last copy has a date in the future",
+    ),
+    ("notice_failed", "{name}: your files are not safe"),
+    ("notice_reminder", "{name}: last copy {days} days ago"),
+    ("notice_plug_in", "Plug the disk in to make a new copy."),
+    ("notice_open", "Open Providence to see why."),
+    // The recovery sheet
+    ("sheet_title", "Providence: recovery sheet for {name}"),
+    (
+        "sheet_intro",
+        "Keep this sheet away from the computer. With it and the disk, you get your files back on any computer. Without the password, nobody can, you included.",
+    ),
+    ("sheet_address", "Address of the copies"),
+    ("sheet_password", "Password, with its dashes"),
+    ("sheet_written", "Date of this sheet"),
+    (
+        "sheet_step_install",
+        "Install restic {version} or newer, from your system or from https://restic.net.",
+    ),
+    (
+        "sheet_step_plug",
+        "Plug in the disk. If its address has changed, use the folder that holds a file named config and a folder named keys.",
+    ),
+    (
+        "sheet_step_list",
+        "List the copies. restic asks for the password.",
+    ),
+    (
+        "sheet_step_restore",
+        "Get the last copy back, into a new folder.",
+    ),
+    ("sheet_target", "my-files"),
 ];
