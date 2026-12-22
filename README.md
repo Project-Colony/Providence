@@ -9,38 +9,57 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20windows%20%7C%20macOS-lightgrey)](#installation)
 
-<img src="assets/screenshot.png" alt="The window: a green banner that says the files are safe, five folders as they were on 12 December, two of them ticked, and a timeline with one bar for each day.">
+<img src="assets/screenshots/main.png" alt="The window: a green banner that says the files are safe, five folders as they were on 12 December, two of them ticked, and a timeline with one bar for each day.">
 
 Providence copies the folders you choose to another disk, every day, encrypted.
-Its window answers one question first: are my files safe, and when was that last
-checked? The rest of it is the past: move a handle to a date, tick folders, and
-take them back.
+Its window tells whether your files are safe and when that was last checked.
+Below that is the past: move a handle to a date, tick folders, and take them
+back.
 
 The copies are made by [restic](https://restic.net) and stay plain restic
-repositories. If Providence disappears, restic and the password are enough to
-open them.
+repositories. Without Providence, restic and the password are enough to open
+them.
 
-> **Status:** 0.1.0 is not released yet. The engine and the window are written
-> and tested on Linux, with restic 0.17.0, 0.18.1 and 0.20.0. Not yet tried on a real
-> desktop: the hourly timer in a live systemd session, a printer, a disk that
-> is pulled out by hand. On Windows and macOS the program builds, and nothing
-> starts the copies on its own there.
+> **Status:** 0.1.0 is not released yet, and nobody has used it on a real
+> desktop so far. The engine is tested on Linux against restic 0.17.0, 0.18.1
+> and 0.20.0: copies, full and missing disks, killed copies, damaged
+> repositories, files taken back. The window is tested without a display, drawn
+> by the processor. Not tried yet: the window on a graphics card, the hourly
+> timer in a live systemd session, clearing the clipboard, a printer, a USB
+> disk pulled out by hand, very large folders. On Windows and macOS the program
+> builds and its own tests pass, but nothing there starts the copies on its own.
+
+## Why Providence
+
+restic already encrypts, stores only what changed and restores well. It is a
+command line, though, and a script around it fails without a word: the disk was
+not plugged in, the password changed, a folder has been empty for months.
+
+- Providence says when a copy is late or failed. It also says when a copy is
+  made but lacks files, or when a folder lost more than half of them.
+- It restores a few files every month and compares them with the ones on the
+  computer, so a backup that cannot be read is found before it is needed.
+- No copy is made before you have a sheet of paper with the address, the
+  password and the commands, and have typed the password back from it.
+
+What it does not protect from: a disk that is always plugged in can be reached
+by malware and by a thief, like the computer itself. A removable disk that stays
+in a drawer between two copies cannot.
 
 ## What it does
 
-- **First run.** Three steps: which folders, which disk, and a recovery
-  sheet. The sheet holds the address of the copies, their password and the
-  restic commands to type. You print it or copy it by hand, then type the
-  password back; no copy is made before that.
+- **First run.** Three steps: which folders, which disk, and the recovery
+  sheet, printed or copied by hand.
 - **Copies.** One set of folders, one or several disks. A disk that is always
-  plugged in is copied once a day, and again when a folder is added. A removable disk is copied when it is there,
-  with a reminder after a week. restic stores only what changed.
+  plugged in is copied once a day, and again when a folder is added. A
+  removable disk is copied within the hour once it is plugged in, or within a
+  minute when the window is open, with a reminder after a week without it.
 - **Automatic copies.** A systemd user timer starts `providence run` every hour.
   It does what is due and stops. Providence installs the timer, repairs it at
   each launch and removes it when you switch automatic copies off.
-- **Honest states.** Up to date, waiting, late or failed. An exit code of restic
-  that Providence does not know counts as a failure. Files that could not be
-  read, folders that were not found and chosen folders that gave no file turn the
+- **States.** Up to date, waiting, late or failed. An exit code of restic that
+  Providence does not know counts as a failure. Files that could not be read,
+  folders that were not found and chosen folders that gave no file turn the
   banner orange, with the list. So does a folder that lost more than half of its
   files, until they are back or you say that they were meant to go.
 - **Notifications.** Late or failed: at most once a day. A sudden loss of files:
@@ -48,20 +67,18 @@ open them.
   all, because its settings are damaged or the disk of the computer is full; in
   the second case the copies to a disk with room go on.
 - **Checks.** Every month up to 20 files are restored and compared with the ones
-  on the computer. A test that found no file to restore does not count. Every week 1/26 of the repository is read again.
+  on the computer. A test that found no file to restore does not count. Every
+  week 1/26 of the repository is read again.
 - **Taking files back.** Into a new folder, never over existing files. restic
   reads each file again after writing it, Providence counts them, and the folder
   gets its final name at the end.
-- **Nothing left out in silence.** Folders that programs mark as a cache
-  (`CACHEDIR.TAG`) are skipped, and always listed with their size. One switch
-  copies them too.
+- **Skipped caches.** Folders that programs mark as a cache (`CACHEDIR.TAG`) are
+  not copied, and always listed with their size. One switch copies them too.
 
 There is no copy to a server, and no removal of old copies: a disk that fills up
 has to be replaced or completed by another one.
 
-What it does not protect from: a disk that is always plugged in can be reached
-by malware and by a thief, like the computer itself. A removable disk that stays
-in a drawer between two copies cannot.
+<img src="assets/screenshots/recovery-sheet.png" alt="The last step of the setup: a sheet with the password, the address of the copies and four numbered instructions with restic commands. On the right, the password is being typed back and the third group is reported as different.">
 
 ### Keys
 
@@ -90,8 +107,9 @@ providence status     prints the state as JSON
 ```
 
 `providence status` exits with 0 when the copies are up to date, 10 when one is
-waiting, 11 when one is late, 12 when one failed, 13 before the setup, and 1
-when the state cannot be read. Fields may be added to its JSON, not renamed.
+waiting, 11 when one is late, 12 when one failed, 13 before the setup, 14 when
+the copies are up to date but lack files, and 1 when the state cannot be read.
+Fields may be added to its JSON, not renamed.
 
 ## Installation
 
@@ -100,6 +118,9 @@ There is no release yet, neither in
 
 Providence needs restic 0.17.0 or newer. On Arch Linux: `sudo pacman -S restic`.
 The first screen gives the command for the other distributions it knows.
+
+The window uses Vulkan, Metal or DirectX 12. Without them the processor draws
+it, which looks the same and is slower.
 
 ### Build from source
 
@@ -184,9 +205,9 @@ network code and connects to no server.
 | Logs | `providence.log` and `providence-run.log` in the data folder | warnings and errors; the window starts its file over at each launch, the passes at 1 MB |
 | Index of the copies | `restic` in the cache folder | speed; it can be deleted |
 
-These files can be read by your user only. The password reaches
-the clipboard only when you ask for it. It is marked as secret, so clipboard
-managers leave it out of their history, and it is cleared after 30 seconds.
+These files can be read by your user only. The password reaches the clipboard
+only when you ask for it. It is marked as secret, which tells clipboard managers
+to leave it out of their history, and it is cleared after 30 seconds.
 
 | Platform | Config folder | Data folder | Cache folder |
 |---|---|---|---|

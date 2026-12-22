@@ -145,6 +145,12 @@ fn looks(shots: &Shots) {
     });
     set_locale(Locale::En);
     shots.of("30-english", of_the_design());
+    let mut app = setup(Step::Sheet, choose);
+    app.sheet = Some(sample::sheet());
+    let mut driver = Driver::new(app, Size::new(1160.0, 600.0));
+    driver.send(SheetMessage::Show);
+    driver.send(SheetMessage::Typed("7k2m-xqzr-9bmc-hw".into()));
+    shots.save("31-english-sheet", &mut driver);
     set_locale(Locale::Fr);
 }
 
