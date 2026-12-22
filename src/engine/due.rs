@@ -36,6 +36,9 @@ pub struct Verdict {
     pub days: i32,
     /// Why the last attempt did not end in a copy, or why a check failed.
     pub reason: Option<Failure>,
+    /// The chosen folders the last copy knows nothing about, as paths inside a
+    /// copy: they were added since.
+    pub not_copied: Vec<String>,
 }
 
 impl DiskKind {
@@ -60,12 +63,34 @@ pub fn days_since(then: Timestamp, now: &ZonedDateTime) -> i32 {
 }
 
 /// Is a copy due, provided the disk is there? Once a day for both kinds: a
-/// removable disk is copied as soon as it is plugged in. A last copy in the
+/// removable disk is copied as soon as it is plugged in. Sooner when one of the
+/// `folders` a copy would hold now is not in the last one. A last copy in the
 /// future, from a clock that was wrong, counts as none.
-pub fn copy_is_due(destination: &Destination, history: &History, now: &ZonedDateTime) -> bool {
+pub fn copy_is_due(
+    destination: &Destination,
+    history: &History,
+    folders: &[String],
+    now: &ZonedDateTime,
+) -> bool {
     history
         .last_copy(&destination.id)
         .is_none_or(|(at, _)| days_since(at, now) != 0)
+        || !not_copied(destination, history, folders).is_empty()
+}
+
+/// Which of the `folders` are not in the last copy. None when there is no copy,
+/// or when its folders could not be counted.
+fn not_copied(destination: &Destination, history: &History, folders: &[String]) -> Vec<String> {
+    let Some((_, copy)) = history.last_copy(&destination.id) else {
+        return Vec::new();
+    };
+    let is_new = |folder: &&String| !copy.folders.iter().any(|known| known.path == **folder);
+    folders
+        .iter()
+        .filter(|_| !copy.folders.is_empty())
+        .filter(is_new)
+        .cloned()
+        .collect()
 }
 
 /// Is a restore test or a read check due? One that failed is tried again the
@@ -83,6 +108,8 @@ pub fn check_is_due(task: Task, destination: &str, history: &History, now: &Zone
     match &last.outcome {
         Outcome::Failed(failure) if failure.is_wait() => true,
         Outcome::Failed(_) => days != 0,
+        // There was no file to restore. There may be one in the next copy.
+        Outcome::Tested(test) if test.files == 0 => days != 0,
         _ => days < 0 || days >= every,
     }
 }
@@ -103,20 +130,28 @@ pub fn next_part(destination: &str, history: &History) -> u8 {
 pub fn next_copy(
     destination: &Destination,
     history: &History,
+    folders: &[String],
     now: &ZonedDateTime,
 ) -> Option<Date> {
     if destination.disk == DiskKind::Removable {
         return None;
     }
-    Some(if copy_is_due(destination, history, now) {
+    Some(if copy_is_due(destination, history, folders, now) {
         now.date()
     } else {
         now.date().saturating_add(1.day())
     })
 }
 
-/// The state of a destination, from its history alone.
-pub fn verdict(destination: &Destination, history: &History, now: &ZonedDateTime) -> Verdict {
+/// The state of a destination, from its history and the `folders` a copy would
+/// hold now.
+pub fn verdict(
+    destination: &Destination,
+    history: &History,
+    folders: &[String],
+    now: &ZonedDateTime,
+) -> Verdict {
+    let not_copied = not_copied(destination, history, folders);
     let last_copy = history.last_copy(&destination.id).map(|(at, _)| at);
     let days = days_since(last_copy.unwrap_or(destination.added), now);
     let failure_of = |task| match &history.last(&destination.id, task)?.outcome {
@@ -136,6 +171,7 @@ pub fn verdict(destination: &Destination, history: &History, now: &ZonedDateTime
             state: State::Failed,
             days,
             reason: broken,
+            not_copied,
         };
     }
 
@@ -145,7 +181,11 @@ pub fn verdict(destination: &Destination, history: &History, now: &ZonedDateTime
     let clock_went_back = days < -1;
     let state = if clock_went_back || days >= destination.disk.late_after() {
         State::Late
-    } else if last_copy.is_none() || days > every || (days == every && last_attempt.is_some()) {
+    } else if last_copy.is_none()
+        || !not_copied.is_empty()
+        || days > every
+        || (days == every && last_attempt.is_some())
+    {
         State::Waiting
     } else {
         State::UpToDate
@@ -154,13 +194,14 @@ pub fn verdict(destination: &Destination, history: &History, now: &ZonedDateTime
         state,
         days,
         reason: last_attempt.filter(|_| state != State::UpToDate),
+        not_copied,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::history::tests::entry;
+    use crate::engine::history::tests::{copy_of, entry};
     use crate::engine::history::{Copy, RestoreTest};
 
     fn now(text: &str) -> ZonedDateTime {
@@ -186,7 +227,7 @@ mod tests {
     }
 
     fn state(destination: &Destination, history: &History, at: &str) -> State {
-        verdict(destination, history, &now(at)).state
+        verdict(destination, history, &[], &now(at)).state
     }
 
     #[test]
@@ -194,13 +235,14 @@ mod tests {
         let disk = disk(DiskKind::AlwaysPlugged);
         // 23:30 in Brussels on the 10th.
         let history = copied("2026-12-10T22:30:00Z");
-        let due = |at: &str| copy_is_due(&disk, &history, &now(at));
+        let due = |at: &str| copy_is_due(&disk, &history, &[], &now(at));
 
         assert!(!due("2026-12-10T23:59:00[Europe/Brussels]"));
         assert!(due("2026-12-11T00:05:00[Europe/Brussels]"));
         assert!(copy_is_due(
             &disk,
             &History::default(),
+            &[],
             &now("2026-12-01T13:00[UTC]")
         ));
     }
@@ -223,8 +265,8 @@ mod tests {
         ] {
             let history = copied(copy);
             let at = |time: &str| now(&format!("{time}[Europe/Brussels]"));
-            assert!(!copy_is_due(&disk, &history, &at(before)));
-            assert!(copy_is_due(&disk, &history, &at(after)));
+            assert!(!copy_is_due(&disk, &history, &[], &at(before)));
+            assert!(copy_is_due(&disk, &history, &[], &at(after)));
             assert_eq!(days_since(copy.parse().unwrap(), &at(after)), 1);
         }
     }
@@ -268,7 +310,12 @@ mod tests {
             State::Waiting
         );
         assert_eq!(state(&disk, &history, "2026-12-16T08:00[UTC]"), State::Late);
-        assert!(copy_is_due(&disk, &history, &now("2026-12-02T09:00[UTC]")));
+        assert!(copy_is_due(
+            &disk,
+            &history,
+            &[],
+            &now("2026-12-02T09:00[UTC]")
+        ));
     }
 
     #[test]
@@ -334,9 +381,9 @@ mod tests {
         let history = copied("2030-01-01T08:00:00Z");
         let today = "2026-12-10T08:00[UTC]";
 
-        assert!(copy_is_due(&disk, &history, &now(today)));
+        assert!(copy_is_due(&disk, &history, &[], &now(today)));
         assert_eq!(state(&disk, &history, today), State::Late);
-        assert!(verdict(&disk, &history, &now(today)).days < 0);
+        assert!(verdict(&disk, &history, &[], &now(today)).days < 0);
 
         let mut history = history;
         history.add(entry(
@@ -345,7 +392,7 @@ mod tests {
             Outcome::Copied(Copy::default()),
         ));
         assert_eq!(state(&disk, &history, today), State::UpToDate);
-        assert!(!copy_is_due(&disk, &history, &now(today)));
+        assert!(!copy_is_due(&disk, &history, &[], &now(today)));
     }
 
     #[test]
@@ -360,12 +407,42 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_added_today_is_not_safe_yet() {
+        let disk = disk(DiskKind::AlwaysPlugged);
+        let mut history = History::default();
+        let copy = copy_of(&[("/home/lin/Docs", 3)]);
+        history.add(entry(
+            "2026-12-10T08:00:00Z",
+            Task::Copy,
+            Outcome::Copied(copy),
+        ));
+        let now = now("2026-12-10T12:00[UTC]");
+        let old = ["/home/lin/Docs".to_string()];
+        let both = ["/home/lin/Docs".to_string(), "/home/lin/New".to_string()];
+
+        assert!(!copy_is_due(&disk, &history, &old, &now));
+        assert!(copy_is_due(&disk, &history, &both, &now));
+        let verdict = verdict(&disk, &history, &both, &now);
+        assert_eq!(verdict.state, State::Waiting);
+        assert_eq!(verdict.not_copied, both[1..]);
+    }
+
+    #[test]
     fn checks_have_their_own_rhythm() {
         let due = |task, history: &History, at: &str| check_is_due(task, "d", history, &now(at));
         let mut history = History::default();
         assert!(due(Task::RestoreTest, &history, "2026-12-01T09:00[UTC]"));
 
-        let tested = Outcome::Tested(RestoreTest::default());
+        // A copy without a single file proves nothing about the next ones.
+        let empty = Outcome::Tested(RestoreTest::default());
+        history.add(entry("2026-12-01T07:00:00Z", Task::RestoreTest, empty));
+        assert!(!due(Task::RestoreTest, &history, "2026-12-01T09:00[UTC]"));
+        assert!(due(Task::RestoreTest, &history, "2026-12-02T09:00[UTC]"));
+
+        let tested = Outcome::Tested(RestoreTest {
+            files: 20,
+            ..RestoreTest::default()
+        });
         history.add(entry("2026-12-01T08:00:00Z", Task::RestoreTest, tested));
         history.add(entry(
             "2026-12-01T08:00:00Z",
@@ -395,13 +472,17 @@ mod tests {
     fn the_next_copy_is_today_or_tomorrow() {
         let fixed = disk(DiskKind::AlwaysPlugged);
         let history = copied("2026-12-10T08:00:00Z");
-        let next = |at: &str| next_copy(&fixed, &history, &now(at)).unwrap().to_string();
+        let next = |at: &str| {
+            next_copy(&fixed, &history, &[], &now(at))
+                .unwrap()
+                .to_string()
+        };
 
         assert_eq!(next("2026-12-10T12:00[UTC]"), "2026-12-11");
         assert_eq!(next("2026-12-12T12:00[UTC]"), "2026-12-12");
         let removable = disk(DiskKind::Removable);
         assert_eq!(
-            next_copy(&removable, &history, &now("2026-12-12T12:00[UTC]")),
+            next_copy(&removable, &history, &[], &now("2026-12-12T12:00[UTC]")),
             None
         );
     }

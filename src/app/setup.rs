@@ -12,11 +12,11 @@ use crate::engine::restic::{Cancel, Restic};
 use crate::engine::schedule::TimerState;
 use crate::engine::settings::{Destination, DiskKind, Settings};
 use crate::engine::setup::{self, Spot};
-use crate::engine::{Failure, disk, keyring, request};
+use crate::engine::{Failure, disk, files, keyring, repository, request};
 use crate::i18n::t;
 use crate::wording;
 use iced::Task;
-use iced::time::Instant;
+use iced::time::{Duration, Instant};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -36,9 +36,14 @@ pub struct Setup {
     pub refusal: Option<&'static str>,
     /// The other disks of this computer, with their free space.
     pub disks: Vec<(PathBuf, Option<u64>)>,
+    /// When they were last looked for.
+    looked: Instant,
     pub place: Option<Place>,
     /// The repository is being created or opened.
-    pub working: bool,
+    pub working: Option<Cancel>,
+    /// The user gave up meanwhile. What was started must end first: it may
+    /// have made a repository, whose password must then be kept.
+    leaving: bool,
     pub problem: Option<Failure>,
     /// There is a finished destination already: this can be given up.
     pub adding: bool,
@@ -85,6 +90,8 @@ pub enum SetupMessage {
     ShowCaches,
     PickDisk,
     DiskPicked(Option<PathBuf>),
+    /// The disks that are there now.
+    Disks(Vec<(PathBuf, Option<u64>)>),
     Name(String),
     Disk(DiskKind),
     Password(String),
@@ -122,7 +129,9 @@ impl Setup {
             typed: String::new(),
             refusal: None,
             disks: disks(),
-            working: false,
+            looked: Instant::now(),
+            working: None,
+            leaving: false,
             problem: None,
             adding: settings.is_ready(),
             caches_open: false,
@@ -165,7 +174,7 @@ impl Setup {
         match self.step {
             Step::Folders => !self.draft.folders.is_empty(),
             Step::Disk => {
-                !self.working
+                self.working.is_none()
                     && self.place.as_ref().is_some_and(|place| {
                         !place.name.trim().is_empty()
                             && (!place.spot.existing
@@ -251,6 +260,8 @@ fn usual_folders() -> Vec<PathBuf> {
     // A folder that was never set up stands for the home folder itself.
     .filter(|folder| Some(folder) != home.as_ref())
     .filter(|folder| std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_some()))
+    // The address a chosen folder is kept under.
+    .map(|folder| files::real_path(&folder).unwrap_or(folder))
     .collect()
 }
 
@@ -301,6 +312,19 @@ impl App {
         let chosen = setup.draft.restic.clone();
         background::once(move || Restic::find(chosen.as_deref()).map(drop))
             .map(|result| SetupMessage::Restic(result).into())
+    }
+
+    /// Reads the disks again while the question is on the screen: the one that
+    /// was just plugged in must appear.
+    pub(super) fn look_for_disks(&mut self) -> Task<Message> {
+        const PAUSE: Duration = Duration::from_secs(2);
+        match &mut self.page {
+            Page::Setup(setup) if setup.step == Step::Disk && setup.looked.elapsed() >= PAUSE => {
+                setup.looked = Instant::now();
+                background::once(disks).map(|disks| SetupMessage::Disks(disks).into())
+            }
+            _ => Task::none(),
+        }
     }
 
     /// Walks through one folder on another thread.
@@ -416,6 +440,7 @@ impl App {
                     setup.choose_disk(&path);
                 }
             }
+            SetupMessage::Disks(disks) => setup.disks = disks,
             SetupMessage::Name(name) => {
                 if let Some(place) = &mut setup.place {
                     place.name = name;
@@ -448,7 +473,14 @@ impl App {
                 return destination.map_or_else(Task::none, |one| self.load_sheet(one));
             }
             SetupMessage::Finish => return self.finish_setup(),
-            SetupMessage::GiveUp => return self.leave_setup(),
+            SetupMessage::GiveUp => {
+                if let Some(work) = &setup.working {
+                    work.stop();
+                    setup.leaving = true;
+                } else {
+                    return self.leave_setup();
+                }
+            }
         }
         Task::none()
     }
@@ -462,7 +494,6 @@ impl App {
         }
         match setup.step {
             Step::Folders => {
-                setup.disks = disks();
                 setup.typed.clear();
                 setup.refusal = None;
                 setup.caches_open = false;
@@ -510,8 +541,10 @@ impl App {
                 }
             }
         }
-        setup.working = true;
+        let cancel = Cancel::default();
+        setup.working = Some(cancel.clone());
         setup.problem = None;
+        setup.refusal = None;
         let destination = setup.destination().cloned();
         let settings = setup.draft.clone();
         let saved = self.save_draft();
@@ -519,14 +552,11 @@ impl App {
         else {
             return Task::none();
         };
-        background::once(move || {
-            let cancel = Cancel::default();
-            match password {
-                Some(password) => {
-                    setup::open_repository(&places, &settings, &destination, password, &cancel)
-                }
-                None => setup::create_repository(&places, &settings, &destination, &cancel),
+        background::once(move || match password {
+            Some(password) => {
+                setup::open_repository(&places, &settings, &destination, password, &cancel)
             }
+            None => setup::create_repository(&places, &settings, &destination, &cancel),
         })
         .map(|result| SetupMessage::Repository(result).into())
     }
@@ -535,9 +565,11 @@ impl App {
         let Page::Setup(setup) = &mut self.page else {
             return Task::none();
         };
-        setup.working = false;
+        setup.working = None;
+        let leaving = setup.leaving;
         let number = match result {
             Ok(number) => number,
+            Err(_) if leaving => return self.leave_setup(),
             Err(failure) => {
                 setup.problem = Some(failure);
                 return Task::none();
@@ -559,6 +591,9 @@ impl App {
             .map_or_else(String::new, |place| place.password.clone());
         let destination = setup.destination().cloned();
         self.save_draft();
+        if leaving {
+            return self.leave_setup();
+        }
         let Some(destination) = destination else {
             return Task::none();
         };
@@ -624,12 +659,14 @@ impl App {
         };
         // A destination that never got its repository leaves nothing behind,
         // not even a password. One that has a repository stays in Preferences,
-        // to be finished.
+        // to be finished, also when the creation was stopped before it could
+        // tell the number.
+        let is_new = setup.place.as_ref().is_some_and(|one| !one.spot.existing);
         let abandoned = setup
             .draft
             .destinations
             .iter()
-            .find(|one| one.repository.is_none())
+            .find(|one| one.repository.is_none() && !(is_new && repository::is_present(&one.path)))
             .map(|one| one.id.clone());
         if let Some(id) = &abandoned {
             setup.draft.destinations.retain(|one| one.id != *id);
@@ -658,7 +695,7 @@ impl App {
             None => Err(io::ErrorKind::NotFound.into()),
         };
         if let Err(error) = saved {
-            setup.working = false;
+            setup.working = None;
             self.notice = Some(Notice::not_saved(&error));
             return false;
         }

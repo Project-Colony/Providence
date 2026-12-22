@@ -2,7 +2,8 @@
 //! the text size and the size of the window.
 
 use colony_ui::theme::{
-    ColorExt, active_palette, contrast_on, contrast_ratio, effective_accent, is_high_contrast,
+    ColorExt, ThemePalette, active_palette, contrast_on, contrast_ratio, effective_accent,
+    is_high_contrast,
 };
 use colony_ui::{Typography, is_dyslexia_font};
 use iced::{Color, Size};
@@ -13,6 +14,10 @@ const DRAWN_FOR: Size = Size::new(1160.0, 560.0);
 /// shows more folders and more days.
 const LARGEST: f32 = 1.5;
 
+/// The least contrast a quieter text starts from: the white on the green of EVE
+/// and what is stronger.
+const SOFTENED: f32 = 3.2;
+
 /// The size of a card in the design.
 const CARD: Size = Size::new(120.0, 80.0);
 
@@ -22,6 +27,8 @@ pub struct Look {
     /// The enlargement that comes from the window alone.
     zoom: f32,
     pub strong: bool,
+    /// The least contrast of a small text with what is behind it.
+    legible: f32,
 
     /// Behind the folders.
     pub ground: Color,
@@ -45,6 +52,15 @@ impl Look {
         let palette = active_palette();
         let strong = is_high_contrast();
         let light = palette.bg_primary.is_light();
+        // EVE keeps the pale greens of the design. No other theme was drawn by
+        // hand for this window, so they follow the usual rule.
+        let legible = if strong {
+            7.0
+        } else if palette == ThemePalette::STELLAR_EVE {
+            3.0
+        } else {
+            4.5
+        };
         let zoom = (window.width / DRAWN_FOR.width)
             .min(window.height / DRAWN_FOR.height)
             .clamp(1.0, LARGEST);
@@ -69,10 +85,16 @@ impl Look {
             typo,
             zoom,
             strong,
+            legible,
             ground: palette.bg_primary,
             surface: palette.bg_card,
             heading: palette.text_primary,
-            muted: readable(palette.text_muted, palette.bg_primary, palette.text_primary),
+            muted: readable(
+                palette.text_muted,
+                palette.bg_primary,
+                palette.text_primary,
+                legible,
+            ),
             line: if strong {
                 palette.text_muted
             } else {
@@ -131,15 +153,17 @@ impl Look {
         }
     }
 
-    /// A quieter text over `fill`.
+    /// A quieter text over `fill`, where there is contrast to spare.
     pub fn quiet_on(&self, fill: Color) -> Color {
-        mix(self.on(fill), fill, if self.strong { 0.0 } else { 0.12 })
+        let color = self.on(fill);
+        let spare = !self.strong && contrast_ratio(color, fill) >= SOFTENED;
+        mix(color, fill, if spare { 0.12 } else { 0.0 })
     }
 
     /// Text in a signal colour on a plain background, darkened or lightened
     /// until it can be read.
     pub fn text_in(&self, color: Color, background: Color) -> Color {
-        readable(color, background, self.ink)
+        readable(color, background, self.ink, self.legible)
     }
 
     /// The colour of the ring around the control the keyboard is on.
@@ -167,14 +191,16 @@ fn is_green(color: Color) -> bool {
     color.g > color.r * 1.15 && color.g > color.b * 1.15
 }
 
-/// Some palettes have pale secondary colours. They move towards `strong` until
-/// a small text in them has a contrast of 3 with the background, as in EVE.
-fn readable(color: Color, background: Color, strong: Color) -> Color {
-    let floor = if is_high_contrast() { 7.0 } else { 3.0 };
-    (0u8..=5)
-        .map(|step| mix(color, strong, f32::from(step) / 5.0))
+/// Some palettes have pale secondary colours. They move towards `strong`, and
+/// then towards black or white, until a small text in them has the contrast
+/// `floor` with the background.
+fn readable(color: Color, background: Color, strong: Color, floor: f32) -> Color {
+    let last = contrast_on(background);
+    let steps = |from, to| (0u8..=5).map(move |step| mix(from, to, f32::from(step) / 5.0));
+    steps(color, strong)
+        .chain(steps(strong, last))
         .find(|color| contrast_ratio(*color, background) >= floor)
-        .unwrap_or(strong)
+        .unwrap_or(last)
 }
 
 #[cfg(test)]
@@ -198,12 +224,15 @@ mod tests {
                 for fill in [look.safe, look.warning, look.error, look.ink, look.calm] {
                     let contrast = contrast_ratio(look.on(fill), fill);
                     assert!(contrast >= 2.9, "{name}: {contrast} on {fill:?}");
+                    let quiet = contrast_ratio(look.quiet_on(fill), fill);
+                    assert!(quiet >= 2.7, "{name}: {quiet} on {fill:?}");
                 }
                 for background in [look.ground, look.surface] {
                     for color in [look.muted, look.safe, look.warning, look.error] {
                         let text = look.text_in(color, background);
                         let contrast = contrast_ratio(text, background);
-                        assert!(contrast >= 3.0, "{name}: {contrast} for {color:?}");
+                        let least = if variant == "eve" { 3.0 } else { 4.49 };
+                        assert!(contrast >= least, "{name}: {contrast} for {color:?}");
                     }
                 }
                 assert_ne!(look.safe, look.warning, "{name}");

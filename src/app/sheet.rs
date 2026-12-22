@@ -3,6 +3,7 @@
 use super::{App, Message};
 use crate::background::{self, Event};
 use crate::engine::password::Password;
+use crate::engine::restic::Cancel;
 use crate::engine::settings::Destination;
 use crate::engine::sheet::Sheet;
 use crate::engine::{Failure, keyring, secret_clipboard};
@@ -73,6 +74,11 @@ impl SheetView {
         self.sheet.as_ref()?.as_ref().ok()
     }
 
+    /// The first group typed wrong, to look for it on the sheet.
+    pub fn wrong_group(&self) -> Option<usize> {
+        self.ready()?.password.wrong_group(&self.typed)
+    }
+
     /// The user can read the sheet they wrote or printed.
     pub fn is_typed_back(&self) -> bool {
         self.ready()
@@ -85,7 +91,7 @@ impl App {
     pub(super) fn load_sheet(&mut self, destination: Destination) -> Task<Message> {
         let id = destination.id.clone();
         self.sheet = Some(SheetView::new(destination));
-        background::once(move || keyring::load(&id))
+        background::once(move || keyring::load(&id, &Cancel::default()))
             .map(|result| SheetMessage::Loaded(result).into())
     }
 
@@ -176,7 +182,7 @@ impl App {
         view.sheet = None;
         let destination = view.destination.clone();
         background::once(move || {
-            let cancel = crate::engine::restic::Cancel::default();
+            let cancel = Cancel::default();
             crate::engine::setup::open_repository(
                 &places,
                 &settings,

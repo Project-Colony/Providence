@@ -16,7 +16,9 @@ use crate::i18n::{t, t_with};
 use crate::ui::focus;
 use crate::wording::date;
 use crate::wording::state::last_name;
+use iced::advanced::widget::operation::scrollable::AbsoluteOffset;
 use iced::time::Instant;
+use iced::widget::operation;
 use iced::{Task, window};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -24,8 +26,11 @@ use std::path::PathBuf;
 /// The cards drawn at once. A folder can hold a hundred thousand files, and
 /// each card costs a little at each frame.
 const PAGE: usize = 240;
+/// The rows of cards of a window so small that everything scrolls together:
+/// the button and the timeline must not be a hundred rows away.
+const ROWS: usize = 3;
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Home {
     /// The destination whose past is shown.
     pub destination: Option<String>,
@@ -39,6 +44,11 @@ pub struct Home {
     listings: HashMap<(String, String), Listing>,
     /// The numbers of the copies the history knows nothing about.
     counts: HashMap<String, Vec<FolderCount>>,
+    /// The copy whose files are being counted.
+    counting: Option<String>,
+    /// The user heard that the repository cannot be read. Once is enough: what
+    /// the history knows is on the screen all the same.
+    told: bool,
     pub ticks: Ticks,
     /// The open folder was reached with the keyboard.
     focus_cards: bool,
@@ -53,11 +63,43 @@ pub struct Home {
     present: bool,
     /// How many cards of a large folder are drawn.
     pub limit: usize,
+    /// The last row of cards is on the screen.
+    pub at_end: bool,
+    /// How many rows of cards show when the whole window scrolls.
+    pub rows: usize,
     /// Opened once: it asks for the password.
     repository: Option<(String, Repository)>,
     pub panel: Panel,
     /// Since when a copy that was asked for has not started yet.
     pub asked: Option<Instant>,
+}
+
+impl Default for Home {
+    fn default() -> Self {
+        Self {
+            destination: None,
+            past: Past::default(),
+            snapshots: HashMap::new(),
+            folder: None,
+            listings: HashMap::new(),
+            counts: HashMap::new(),
+            counting: None,
+            told: false,
+            ticks: Ticks::default(),
+            focus_cards: false,
+            into: None,
+            rescue: Rescue::Idle,
+            closing: None,
+            stale: false,
+            present: false,
+            limit: PAGE,
+            at_end: false,
+            rows: ROWS,
+            repository: None,
+            panel: Panel::None,
+            asked: None,
+        }
+    }
 }
 
 /// What covers the folders and the timeline.
@@ -108,6 +150,10 @@ pub enum HomeMessage {
     GoTo(Option<String>),
     /// The next cards of a large folder.
     More,
+    /// The rows of cards that did not fit, this far below.
+    MoreRows(f32),
+    /// The cards are scrolled to the last row, or not any more.
+    AtEnd(bool),
     Panel(Panel),
     PickInto,
     Into(Option<PathBuf>),
@@ -133,8 +179,9 @@ pub enum HomeMessage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Root {
     pub path: String,
-    /// `None` while they are counted.
+    /// `None` while they are counted, or when nobody can count them.
     pub files: Option<u64>,
+    pub counting: bool,
     /// Chosen, and gone when this copy was made.
     pub missing: bool,
 }
@@ -211,17 +258,21 @@ impl App {
         };
         let missing = report.map_or(&[][..], |report| &report.missing);
 
+        let counting = self.home.counting.as_ref() == Some(&copy.snapshot);
         let there = paths.into_iter().map(|path| Root {
             files: past::folder_count(counts, &path).map(|count| count.files),
             path,
+            counting,
             missing: false,
         });
         let gone = missing.iter().map(|path| Root {
             path: repository::path_in_copy(path.as_ref()),
             files: None,
+            counting: false,
             missing: true,
         });
-        there.chain(gone).collect()
+        // What calls for a look comes first.
+        gone.chain(there).collect()
     }
 
     /// Follows a new reading of the history. The date and the ticks stay.
@@ -347,6 +398,17 @@ impl App {
                 self.home.limit += PAGE;
                 Task::none()
             }
+            // The cards scroll, or stand in a window that scrolls as a whole and
+            // then gets more of them.
+            HomeMessage::MoreRows(below) => {
+                self.home.rows += ROWS;
+                let down = AbsoluteOffset { x: 0.0, y: below };
+                operation::scroll_by(crate::view::folders::CARDS, down)
+            }
+            HomeMessage::AtEnd(at_end) => {
+                self.home.at_end = at_end;
+                Task::none()
+            }
             HomeMessage::Panel(panel) => self.toggle_panel(panel),
             HomeMessage::PickInto => {
                 pick::folder(t("pick_into")).map(|path| HomeMessage::Into(path).into())
@@ -412,18 +474,18 @@ impl App {
                         self.home.snapshots.insert(id.clone(), snapshots);
                         self.home.repository = Some((id, repository));
                     }
-                    // The history already draws the timeline. The banner tells
-                    // the rest once a copy fails for the same reason.
-                    Err(failure) => tracing::warn!("cannot read the copies: {failure:?}"),
+                    Err(failure) => self.repository_unread(&failure),
                 }
-                self.refresh_past()
+                let refreshed = self.refresh_past();
+                Task::batch([refreshed, self.count_files()])
             }
             HomeMessage::Counted(snapshot, result) => {
+                self.home.counting = None;
                 match result {
                     Ok(counts) => {
                         self.home.counts.insert(snapshot, counts);
                     }
-                    Err(failure) => tracing::warn!("cannot count the files: {failure:?}"),
+                    Err(failure) => self.repository_unread(&failure),
                 }
                 Task::none()
             }
@@ -478,29 +540,59 @@ impl App {
             self.notice = Some(Notice::information(t("ticks_lost")));
         }
 
-        let list = self.list();
-        let snapshot = self.home.past.copy().map(|copy| copy.snapshot.clone());
-        let unknown = roots
+        Task::batch([self.list(), self.count_files()])
+    }
+
+    /// Counts the files of the chosen copy, when this computer did not make it.
+    fn count_files(&mut self) -> Task<Message> {
+        let unknown: Vec<_> = self
+            .roots()
+            .into_iter()
+            .filter(|root| !root.missing)
+            .collect();
+        if unknown
             .iter()
-            .any(|root| root.files.is_none() && !root.missing);
-        let count = match (snapshot, self.access()) {
-            (Some(snapshot), Some(access)) if unknown && access.repository.is_some() => {
-                let paths: Vec<_> = roots.into_iter().map(|root| root.path).collect();
-                let of = snapshot.clone();
-                background::once(move || {
-                    let cancel = Cancel::default();
-                    access.open(&cancel)?.count(&of, &paths, &cancel)
-                })
-                .map(move |result| HomeMessage::Counted(snapshot.clone(), result).into())
-            }
-            _ => Task::none(),
+            .all(|root| root.files.is_some() || root.counting)
+        {
+            return Task::none();
+        }
+        let (Some(snapshot), Some(access)) =
+            (self.home.snapshot().map(str::to_string), self.access())
+        else {
+            return Task::none();
         };
-        Task::batch([list, count])
+        if access.repository.is_none() {
+            return Task::none();
+        }
+        self.home.counting = Some(snapshot.clone());
+        let paths: Vec<_> = unknown.into_iter().map(|root| root.path).collect();
+        let of = snapshot.clone();
+        background::once(move || {
+            let cancel = Cancel::default();
+            access.open(&cancel)?.count(&of, &paths, &cancel)
+        })
+        .map(move |result| HomeMessage::Counted(snapshot.clone(), result).into())
+    }
+
+    /// The list of copies, or their numbers, could not be read.
+    fn repository_unread(&mut self, failure: &Failure) {
+        tracing::warn!("cannot read the copies: {failure:?}");
+        if !std::mem::replace(&mut self.home.told, true) {
+            let explained = Notice::failure(failure);
+            let todo = explained.todo.unwrap_or_default();
+            self.notice = Some(Notice {
+                what: t("list_unread").to_string(),
+                todo: Some(format!("{} {todo}", explained.what)),
+                ..explained
+            });
+        }
     }
 
     fn open(&mut self, folder: Option<String>) -> Task<Message> {
         self.home.folder = folder;
         self.home.limit = PAGE;
+        self.home.rows = ROWS;
+        self.home.at_end = false;
         self.forget_rescue();
         Task::batch([self.list(), self.focus_cards()])
     }

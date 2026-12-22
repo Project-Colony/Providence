@@ -8,14 +8,12 @@ use crate::engine::caches::SkippedCache;
 use crate::i18n::t;
 use crate::ui::Look;
 use crate::ui::fit::fit;
-use crate::ui::reach::Reach;
 use crate::wording::amount::{count, size as size_of};
-use colony_ui::widgets;
-use iced::alignment::Vertical;
+use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{Column, column, container, row, scrollable};
 use iced::{Element, Length, Padding};
 
-pub fn view<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
+pub fn view<'a>(app: &'a App, look: &Look, side: f32) -> Element<'a, Message> {
     let heading = look.text_in(look.heading, look.ground);
     let muted = look.text_in(look.muted, look.ground);
     let caches: Vec<_> = app.around.scan.caches.iter().collect();
@@ -31,15 +29,11 @@ pub fn view<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
         ),
     ]
     .align_y(Vertical::Center);
-    let toggle = Reach::new(
-        widgets::functional_toggle(
-            &look.typo,
-            t("skip_caches"),
-            t("skip_caches_what"),
-            skip,
-            CopiesMessage::SkipCaches(!skip).into(),
-        ),
+    let toggle = pieces::switch(
         look,
+        "skip_caches",
+        skip,
+        CopiesMessage::SkipCaches(!skip).into(),
     );
     let content = column![
         title,
@@ -50,9 +44,9 @@ pub fn view<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
     .spacing(look.gap(14.0))
     .padding(Padding {
         top: look.gap(24.0),
-        right: look.gap(60.0),
+        right: side,
         bottom: look.gap(24.0),
-        left: look.gap(60.0),
+        left: side,
     });
     pieces::page(
         look,
@@ -80,11 +74,15 @@ pub fn list<'a>(look: &Look, caches: &[&SkippedCache]) -> Element<'a, Message> {
         );
         row![
             words(look, path, 13, Weight::Plain, color).width(Length::Fill),
-            words(look, count("files", cache.files), 12, Weight::Plain, muted),
-            words(look, size_of(cache.bytes), 13, Weight::Bold, color),
+            words(look, count("files", cache.files), 12, Weight::Plain, muted)
+                .width(look.px(110.0))
+                .align_x(Horizontal::Right),
+            words(look, size_of(cache.bytes), 13, Weight::Bold, color)
+                .width(look.px(60.0))
+                .align_x(Horizontal::Right),
             pieces::link(
                 look,
-                t("look"),
+                t("open_folder"),
                 12,
                 muted,
                 Some(Message::ShowFile(cache.path.clone()))

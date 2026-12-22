@@ -4,8 +4,9 @@ use super::amount::{count, number, size};
 use super::date::{ago, left};
 use super::{explain, timer};
 use crate::engine::due::State;
-use crate::engine::history::Task;
+use crate::engine::history::{Drop, Task};
 use crate::engine::progress::{Activity, Amount, Running};
+use crate::engine::schedule::TimerState;
 use crate::engine::status::{DestinationStatus, Status};
 use crate::i18n::{t, t_with};
 use jiff::ZonedDateTime;
@@ -26,6 +27,8 @@ pub struct Sentence {
     pub mood: Mood,
     pub title: String,
     pub second: String,
+    /// The automatic copies have stopped, and can be started again.
+    pub repair: bool,
 }
 
 /// The last pass of the timer is this old, in minutes, before it counts as
@@ -49,6 +52,7 @@ pub fn sentence(status: &Status, activity: &Activity, now: &ZonedDateTime) -> Se
             mood: Mood::Waiting,
             title: t("state_nothing").to_string(),
             second: t("state_nothing_todo").to_string(),
+            repair: false,
         };
     };
     let mut sentence = of_destination(worst, now);
@@ -69,7 +73,13 @@ pub fn sentence(status: &Status, activity: &Activity, now: &ZonedDateTime) -> Se
         }
     } else if sentence.mood == Mood::Safe && timer_is_dead(status, now) {
         sentence.mood = Mood::Warning;
-        sentence.second = t("state_timer_dead").to_string();
+        sentence.repair = status.timer != TimerState::Unsupported;
+        let second = if sentence.repair {
+            "state_timer_dead"
+        } else {
+            "state_timer_none"
+        };
+        sentence.second = t(second).to_string();
     }
     sentence
 }
@@ -80,8 +90,7 @@ pub fn timer_is_dead(status: &Status, now: &ZonedDateTime) -> bool {
         .last_pass
         .is_some_and(|last| (now.timestamp().as_second() - last.as_second()) / 60 > SILENCE);
     status.settings.automatic
-        && (timer(status.timer, true).is_some()
-            || (silent && status.timer == crate::engine::schedule::TimerState::Active))
+        && (timer(status.timer, true).is_some() || (silent && status.timer == TimerState::Active))
 }
 
 fn of_destination(one: &DestinationStatus, now: &ZonedDateTime) -> Sentence {
@@ -90,18 +99,29 @@ fn of_destination(one: &DestinationStatus, now: &ZonedDateTime) -> Sentence {
         .last_copy
         .as_ref()
         .map(|(at, _)| t_with("last_copy", &[("when", &ago(*at, now))]));
+    if let (State::UpToDate | State::Waiting, Some((title, others))) =
+        (verdict.state, attention(one).split_first())
+    {
+        let second = match others.len() as u64 {
+            0 => last_copy.unwrap_or_default(),
+            others => count("more_to_look_at", others),
+        };
+        return Sentence {
+            mood: Mood::Warning,
+            title: title.clone(),
+            second,
+            repair: false,
+        };
+    }
     let (mood, title) = match verdict.state {
-        State::UpToDate => match attention(one) {
-            Some(title) => (Mood::Warning, title),
-            None => (Mood::Safe, t("state_safe").to_string()),
-        },
+        State::UpToDate => (Mood::Safe, t("state_safe").to_string()),
         State::Waiting if one.last_copy.is_none() => {
             (Mood::Waiting, t("state_first_waits").to_string())
         }
         State::Late if one.last_copy.is_none() => {
             (Mood::Warning, t("state_first_waits").to_string())
         }
-        State::Waiting => (Mood::Waiting, t("state_waits").to_string()),
+        State::Waiting => (Mood::Waiting, waits(one)),
         State::Late => (Mood::Warning, late(one)),
         State::Failed => (Mood::Danger, t("state_failed").to_string()),
     };
@@ -125,26 +145,46 @@ fn of_destination(one: &DestinationStatus, now: &ZonedDateTime) -> Sentence {
         mood,
         title,
         second,
+        repair: false,
     }
 }
 
-/// What is wrong with a copy that was made.
-pub fn attention(one: &DestinationStatus) -> Option<String> {
-    let (_, copy) = one.last_copy.as_ref()?;
-    if copy.unread_count > 0 {
-        Some(count("state_unread", copy.unread_count))
-    } else if !copy.missing.is_empty() {
-        Some(count("state_missing", copy.missing.len() as u64))
-    } else {
-        let drop = copy.drops.first()?;
-        Some(t_with(
-            "state_drop",
-            &[
-                ("name", last_name(&drop.path)),
-                ("before", &number(drop.before)),
-                ("after", &number(drop.after)),
-            ],
-        ))
+/// What is wrong with a copy that was made, the worst first.
+pub fn attention(one: &DestinationStatus) -> Vec<String> {
+    let Some((_, copy)) = &one.last_copy else {
+        return Vec::new();
+    };
+    let missing = copy.missing.len() as u64;
+    copy.drops
+        .iter()
+        .map(drop)
+        .chain(copy.nothing_from.iter().map(|path| nothing_from(path)))
+        .chain((missing > 0).then(|| count("state_missing", missing)))
+        .chain((copy.unread_count > 0).then(|| count("state_unread", copy.unread_count)))
+        .collect()
+}
+
+/// `Photos est passé de 8 911 fichiers à 12`.
+pub fn drop(drop: &Drop) -> String {
+    t_with(
+        "state_drop",
+        &[
+            ("name", last_name(&drop.path)),
+            ("before", &number(drop.before)),
+            ("after", &number(drop.after)),
+        ],
+    )
+}
+
+pub fn nothing_from(path: &str) -> String {
+    t_with("state_nothing_from", &[("name", last_name(path))])
+}
+
+/// Why the next copy is awaited: a new folder, or nothing in particular.
+fn waits(one: &DestinationStatus) -> String {
+    match one.verdict.not_copied.first() {
+        Some(path) => t_with("state_not_copied", &[("name", last_name(path))]),
+        None => t("state_waits").to_string(),
     }
 }
 
@@ -153,7 +193,7 @@ fn problem(one: &DestinationStatus) -> String {
     match (one.verdict.state, &one.verdict.reason) {
         (State::Late, _) => late(one),
         (_, Some(failure)) => explain(failure).what,
-        (_, None) => t("state_waits").to_string(),
+        (_, None) => waits(one),
     }
 }
 
@@ -187,6 +227,7 @@ fn under_way(running: Option<&Running>, status: &Status) -> Sentence {
             mood: Mood::Working,
             title: t("running_starts").to_string(),
             second: t("running_closing").to_string(),
+            repair: false,
         };
     };
     let title = t(match running.task {
@@ -211,6 +252,7 @@ fn under_way(running: Option<&Running>, status: &Status) -> Sentence {
         mood: Mood::Working,
         title,
         second,
+        repair: false,
     }
 }
 

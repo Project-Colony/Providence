@@ -15,6 +15,8 @@ pub struct Past {
     days: BTreeMap<Date, Day>,
     pub bars: Vec<strip::Day>,
     first: Option<Date>,
+    /// The last day with a place of its own.
+    today: Date,
     /// The day of the chosen copy, and its rank among the copies of that day.
     chosen: Option<(Date, usize)>,
 }
@@ -27,16 +29,23 @@ impl Past {
         now: &ZonedDateTime,
     ) -> Self {
         let zone: &TimeZone = now.time_zone();
-        let days = timeline::days(history, destination, snapshots, zone);
-        // A copy dated in the future comes from a clock that was wrong. It is
-        // shown at the end, after today.
+        let mut days = timeline::days(history, destination, snapshots, zone);
         let today = now.date();
+        // A copy dated in the future comes from a clock that was wrong. All of
+        // them stand on one day after today, or ten years of empty bars would
+        // come before them.
+        let future = days.split_off(&today.saturating_add(1.day()));
+        if !future.is_empty() {
+            let all = future.into_values().fold(Day::default(), Day::and);
+            days.insert(today.saturating_add(1.day()), all);
+        }
         let first = days.keys().next().copied().unwrap_or(today);
         let last = days.keys().next_back().copied().unwrap_or(today);
         let mut past = Self {
             bars: bars(&days, first, last.max(today)),
             days,
             first: Some(first),
+            today,
             chosen: None,
         };
         past.choose_last();
@@ -67,16 +76,35 @@ impl Past {
         self.days.get(&date)?.copies.get(rank)
     }
 
-    /// The day the handle is on.
+    /// The day of the copy the handle is on.
     pub fn date(&self) -> Option<Date> {
-        self.chosen.map(|(date, _)| date)
+        self.copy().map(|copy| copy.date)
     }
 
-    pub fn day(&self, date: Date) -> Option<&Day> {
-        self.days.get(&date)
+    /// The bar the handle is on.
+    pub fn bar(&self) -> Option<usize> {
+        self.bar_of(self.chosen?.0)
     }
 
+    /// Was the day of the chosen copy a day with more than one?
+    pub fn has_several(&self) -> bool {
+        self.chosen
+            .and_then(|(place, _)| self.days.get(&place))
+            .is_some_and(|day| day.copies.len() > 1)
+    }
+
+    /// The day a bar stands for.
     pub fn date_of(&self, bar: usize) -> Date {
+        let place = self.place_of(bar);
+        let copy = self.days.get(&place).and_then(|day| day.copies.last());
+        copy.map_or(place, |copy| copy.date)
+    }
+
+    pub fn day_of(&self, bar: usize) -> Option<&Day> {
+        self.days.get(&self.place_of(bar))
+    }
+
+    fn place_of(&self, bar: usize) -> Date {
         let days = i64::try_from(bar).unwrap_or(0);
         self.first.unwrap_or_default().saturating_add(days.days())
     }
@@ -90,9 +118,12 @@ impl Past {
         self.chosen == self.last()
     }
 
+    /// The newest copy. One from the future only when there is no other.
     fn last(&self) -> Option<(Date, usize)> {
+        let known = |(date, _): &(&Date, &Day)| **date <= self.today;
         self.with_copies()
-            .next_back()
+            .rfind(known)
+            .or_else(|| self.with_copies().next_back())
             .map(|(date, day)| (*date, day.copies.len() - 1))
     }
 
@@ -108,7 +139,7 @@ impl Past {
     /// Goes to the last copy of a day, and on the same day again, to the one
     /// before it.
     pub fn choose_bar(&mut self, bar: usize) {
-        let date = self.date_of(bar);
+        let date = self.place_of(bar);
         let Some(count) = self.days.get(&date).map(|day| day.copies.len()) else {
             return;
         };
@@ -176,7 +207,7 @@ fn bars(days: &BTreeMap<Date, Day>, first: Date, last: Date) -> Vec<strip::Day> 
                 return strip::Day::default();
             };
             strip::Day {
-                tone: if day.unread() + day.missing() > 0 {
+                tone: if day.needs_a_look() {
                     Tone::Warning
                 } else if day.copies.is_empty() {
                     if day.failed {
@@ -278,6 +309,30 @@ mod tests {
         // A day without a copy cannot be chosen.
         past.choose_bar(3);
         assert_eq!(at(&past), "a");
+    }
+
+    /// A computer that believed for a day that it was 2036.
+    #[test]
+    fn a_copy_from_the_future_neither_hides_the_others_nor_makes_ten_years_of_bars() {
+        let history = history(&[
+            ("2026-12-08T08:00:00Z", "a", 10),
+            ("2036-05-01T08:00:00Z", "future", 10),
+            ("2026-12-09T08:00:00Z", "b", 10),
+        ]);
+        let mut past = past(&history);
+
+        assert_eq!(at(&past), "b");
+        assert!(past.is_last());
+        assert_eq!(
+            past.bars.len(),
+            4,
+            "8, 9 and 10 December, and the other one"
+        );
+        past.step(1);
+        assert_eq!(at(&past), "future");
+        assert_eq!(past.date().unwrap().to_string(), "2036-05-01");
+        assert_eq!(past.bar(), Some(3));
+        assert_eq!(past.date_of(3).to_string(), "2036-05-01");
     }
 
     #[test]

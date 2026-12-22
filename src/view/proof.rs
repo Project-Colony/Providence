@@ -1,6 +1,7 @@
 //! The facts behind the sentence of the banner: every copy, test and check,
 //! with its date, and what can be done now.
 
+use super::folders;
 use super::pieces::{self, Weight, words};
 use crate::app::copies::CopiesMessage;
 use crate::app::home::{HomeMessage, Panel};
@@ -21,12 +22,14 @@ use crate::wording::state::{self, last_name};
 use crate::wording::{date, explain, timer};
 use iced::alignment::Vertical;
 use iced::widget::{Column, column, container, row, scrollable, space};
-use iced::{Element, Length, Padding};
+use iced::{Element, Length, Padding, Size};
 
 /// How many unread files are listed. The button copies all their names.
 const NAMED: usize = 12;
 
-pub fn view<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
+pub fn view<'a>(app: &'a App, look: &Look, size: Size) -> Element<'a, Message> {
+    let narrow = folders::is_narrow(look, size);
+    let side = folders::side(look, size);
     let Some(status) = app.status() else {
         return pieces::page(look, space());
     };
@@ -44,16 +47,16 @@ pub fn view<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
     let blocks = status
         .destinations
         .iter()
-        .map(|one| destination(app, look, status, one));
+        .map(|one| destination(app, look, status, one, narrow));
     let content = column![title]
         .extend(blocks)
         .push(automatic(app, look, status))
         .spacing(look.gap(14.0))
         .padding(Padding {
             top: look.gap(24.0),
-            right: look.gap(60.0),
+            right: side,
             bottom: look.gap(24.0),
-            left: look.gap(60.0),
+            left: side,
         });
     pieces::page(
         look,
@@ -69,6 +72,7 @@ fn destination<'a>(
     look: &Look,
     status: &'a Status,
     one: &'a DestinationStatus,
+    narrow: bool,
 ) -> Element<'a, Message> {
     let color = look.text_in(look.heading, look.surface);
     let muted = look.text_in(look.muted, look.surface);
@@ -81,17 +85,25 @@ fn destination<'a>(
         look.px(420.0),
         1,
     );
-    let head = row![
-        words(look, destination.name.as_str(), 16, Weight::Bold, color),
-        words(look, path, 12, Weight::Plain, muted).width(Length::Fill),
-        state_word(look, one),
-    ]
-    .spacing(look.gap(12.0))
-    .align_y(Vertical::Center);
+    let name = words(look, destination.name.as_str(), 16, Weight::Bold, color);
+    let path = words(look, path, 12, Weight::Plain, muted).width(Length::Fill);
+    let line = |parts: Vec<Element<'a, Message>>| {
+        row(parts)
+            .push(state_word(look, one))
+            .spacing(look.gap(12.0))
+            .align_y(Vertical::Center)
+    };
+    let head: Element<'a, Message> = if narrow {
+        let first = line(vec![name.width(Length::Fill).into()]);
+        column![first, path].spacing(look.gap(4.0)).into()
+    } else {
+        line(vec![name.into(), path.into()]).into()
+    };
 
     let block = column![head, facts(app, look, status, one)]
         .push(problem(look, one))
         .extend(missing(look, one))
+        .extend(not_copied(look, one))
         .push(actions(app, look, one))
         .spacing(look.gap(14.0));
     pieces::paper(look, block).width(Length::Fill).into()
@@ -237,57 +249,84 @@ fn problem<'a>(look: &Look, one: &DestinationStatus) -> Option<Element<'a, Messa
             look.surface,
         )
     });
-    Some(
-        row![lines.width(Length::Fill)]
-            .push(copy)
-            .push(retype)
-            .spacing(look.gap(10.0))
-            .align_y(Vertical::Center)
-            .into(),
+    // One disk is not enough once it is suspect.
+    let another = matches!(
+        failure,
+        Failure::Damaged { .. } | Failure::Different { .. } | Failure::DiskFull
     )
+    .then(|| {
+        pieces::button_on(
+            look,
+            t("destination_add"),
+            Some(CopiesMessage::AddDestination.into()),
+            look.surface,
+        )
+    });
+    let buttons = row![]
+        .push(another)
+        .push(copy)
+        .push(retype)
+        .spacing(look.gap(8.0))
+        .wrap()
+        .vertical_spacing(look.gap(8.0));
+    Some(column![lines, buttons].spacing(look.gap(8.0)).into())
 }
 
-/// What the last copy does not hold: files, folders, and sudden drops.
+/// Something to know about the last copy: what, what to do, and a button that
+/// does it.
+fn remark<'a>(
+    look: &Look,
+    what: String,
+    todo: &str,
+    action: Option<(&str, Message)>,
+) -> Element<'a, Message> {
+    let color = look.text_in(look.warning, look.surface);
+    let plain = look.text_in(look.heading, look.surface);
+    let texts = column![
+        words(look, what, 13, Weight::Bold, color),
+        words(look, t(todo), 13, Weight::Plain, plain),
+    ]
+    .spacing(look.gap(3.0))
+    .width(Length::Fill);
+    let button = action
+        .map(|(label, message)| pieces::button_on(look, t(label), Some(message), look.surface));
+    row![texts]
+        .push(button)
+        .spacing(look.gap(10.0))
+        .align_y(Vertical::Center)
+        .into()
+}
+
+/// The folders chosen since the last copy.
+fn not_copied<'a>(look: &Look, one: &DestinationStatus) -> Vec<Element<'a, Message>> {
+    let of = |path: &String| {
+        let what = t_with("state_not_copied", &[("name", last_name(path))]);
+        remark(look, what, "not_copied_todo", None)
+    };
+    one.verdict.not_copied.iter().map(of).collect()
+}
+
+/// What the last copy does not hold, the worst first: files that disappeared,
+/// folders, and files that could not be read.
 fn missing<'a>(look: &Look, one: &DestinationStatus) -> Vec<Element<'a, Message>> {
     let Some((_, copy)) = &one.last_copy else {
         return Vec::new();
     };
-    let color = look.text_in(look.warning, look.surface);
-    let plain = look.text_in(look.heading, look.surface);
     let mut lines: Vec<Element<'a, Message>> = Vec::new();
-    for path in &copy.missing {
-        lines.push(
-            column![
-                words(
-                    look,
-                    t_with("missing_folder", &[("path", path)]),
-                    13,
-                    Weight::Bold,
-                    color
-                ),
-                words(look, t("missing_folder_todo"), 13, Weight::Plain, plain),
-            ]
-            .spacing(look.gap(3.0))
-            .into(),
-        );
-    }
     for drop in &copy.drops {
-        let words_of = t_with(
-            "state_drop",
-            &[
-                ("name", last_name(&drop.path)),
-                ("before", &number(drop.before)),
-                ("after", &number(drop.after)),
-            ],
-        );
-        lines.push(
-            column![
-                words(look, words_of, 13, Weight::Bold, color),
-                words(look, t("drop_todo"), 13, Weight::Plain, plain),
-            ]
-            .spacing(look.gap(3.0))
-            .into(),
-        );
+        let accept = CopiesMessage::AcceptDrop(drop.path.clone()).into();
+        let action = Some(("drop_accept", accept));
+        lines.push(remark(look, state::drop(drop), "drop_todo", action));
+    }
+    for path in &copy.nothing_from {
+        let what = state::nothing_from(path);
+        lines.push(remark(look, what, "nothing_from_todo", None));
+    }
+    for path in &copy.missing {
+        let what = t_with("missing_folder", &[("path", path)]);
+        let remove = CopiesMessage::RemoveFolder(path.into()).into();
+        let action = Some(("missing_folder_remove", remove));
+        lines.push(remark(look, what, "missing_folder_todo", action));
     }
     if copy.unread_count > 0 {
         lines.push(unread(look, copy));

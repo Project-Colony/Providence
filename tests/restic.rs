@@ -8,9 +8,10 @@
 use providence::engine::due::State;
 use providence::engine::exclusion::Exclusion;
 use providence::engine::history::{Copy, Entry, History, Outcome, RestoreTest, Task};
+use providence::engine::notice::Notice;
 use providence::engine::password::Password;
 use providence::engine::progress::{self, Activity};
-use providence::engine::repository::NodeKind;
+use providence::engine::repository::{self, NodeKind};
 use providence::engine::restic::Cancel;
 use providence::engine::restore::{Order, restore};
 use providence::engine::run::{self, Pass};
@@ -139,16 +140,17 @@ impl World {
 
     fn state(&self) -> State {
         let now = jiff::ZonedDateTime::now();
-        due::verdict(self.destination(), &self.history(), &now).state
+        let folders = repository::expected(&self.settings);
+        due::verdict(self.destination(), &self.history(), &folders, &now).state
     }
 
-    fn repository(&self) -> providence::engine::repository::Repository {
+    fn repository(&self) -> repository::Repository {
         let cancel = Cancel::default();
         run::open(&self.places, &self.settings, self.destination(), &cancel).unwrap()
     }
 
     fn password(&self) -> Password {
-        keyring::load(&self.destination().id).unwrap()
+        keyring::load(&self.destination().id, &Cancel::default()).unwrap()
     }
 
     /// Uses a restic that is a shell script around the real one, `$RESTIC`.
@@ -489,7 +491,7 @@ fn a_lost_password_is_typed_again_from_the_sheet() {
     let wrong = Password::typed("not-the-one").unwrap();
     assert_eq!(open(wrong), Err(Failure::WrongPassword));
     assert_eq!(
-        keyring::load(&destination.id),
+        keyring::load(&destination.id, &Cancel::default()),
         Err(Failure::PasswordMissing)
     );
 
@@ -858,7 +860,7 @@ fn a_failure_is_told_once_a_day() {
     world.wrap_restic("case \"$*\" in *' backup '*) exit 1;; esac\nexec \"$RESTIC\" \"$@\"");
     let notices = RefCell::new(Vec::new());
     let deaf = |_: &_| Err("nobody shows notifications".to_string());
-    let heard = |notice: &providence::engine::notice::Notice| {
+    let heard = |notice: &Notice| {
         notices.borrow_mut().push(notice.clone());
         Ok(())
     };
@@ -887,4 +889,320 @@ fn nothing_is_copied_before_the_sheet_is_confirmed() {
         names(&world.path("disk/copies/snapshots")),
         Vec::<String>::new()
     );
+}
+
+/// Runs a pass that remembers what it told the user.
+fn pass_and_listen(world: &World) -> (Result<Pass, Failure>, Vec<Notice>) {
+    let notices = RefCell::new(Vec::new());
+    let pass = run::run(&world.places, &|notice| {
+        notices.borrow_mut().push(notice.clone());
+        Ok(())
+    });
+    (pass, notices.into_inner())
+}
+
+/// restic looks for a bare name in the parents of a folder too, and then
+/// leaves out all of it.
+#[test]
+fn a_rule_never_empties_a_chosen_folder() {
+    let mut world = World::new();
+    world.write("build/docs/a.txt", "a");
+    world.write("build/docs/build/b.o", "left out");
+    world.write("build/docs/deep/build/c.o", "left out too");
+    let docs = world.files().join("build/docs");
+    let around = world.files().display().to_string();
+    world.settings.folders = vec![docs.clone()];
+    world.settings.exclusions = ["build", &docs.display().to_string(), &around]
+        .map(|text| Exclusion::parse(text).unwrap())
+        .into();
+    world.add_destination();
+
+    let copy = copied(world.copy());
+
+    assert_eq!(copy.files, 1);
+    assert_eq!(copy.nothing_from, Vec::<String>::new());
+    assert_eq!(Scan::load(&world.places).unwrap().files, 1);
+}
+
+#[test]
+fn a_folder_that_gives_nothing_is_told() {
+    let world = World::ready();
+    world.copy();
+    fs::set_permissions(world.files(), fs::Permissions::from_mode(0o000)).unwrap();
+    let copy = copied(world.copy());
+    fs::set_permissions(world.files(), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let files = world.files().display().to_string();
+    assert_eq!(copy.nothing_from, std::slice::from_ref(&files));
+    assert_eq!((copy.unread_count, copy.unread), (1, vec![files]));
+    assert_eq!((copy.drops[0].before, copy.drops[0].after), (6, 0));
+}
+
+#[test]
+fn a_folder_behind_a_link_is_copied_and_can_be_opened() {
+    let mut world = World::ready();
+    symlink(world.files(), world.path("link")).unwrap();
+    symlink(world.path("disk"), world.path("drive")).unwrap();
+    let typed = |path: &str| PathBuf::from(format!("{}/{path}", world.root.path().display()));
+    for folder in ["link/", "files/", "files/notes/.."] {
+        world.settings.folders = vec![typed(folder)];
+        world.save();
+        let copy = copied(world.copy());
+        assert_eq!(copy.files, 6, "{folder}");
+        let inside = world
+            .repository()
+            .list(&copy.snapshot, &copy.folders[0].path, &Cancel::default())
+            .unwrap();
+        assert_eq!(inside.len(), 2, "{folder}");
+        assert_eq!(world.state(), State::UpToDate, "{folder}");
+    }
+
+    // The copies, known by another address, do not copy themselves.
+    world.settings.folders = vec![world.root.path().into()];
+    world.settings.destinations[0].path = typed("drive/copies");
+    world.save();
+    let copy = copied(world.copy());
+    let mut inside = 0;
+    let copies = world.path("disk/copies").display().to_string();
+    let count = |_| inside += 1;
+    world
+        .repository()
+        .walk(&copy.snapshot, &[copies], &Cancel::default(), count)
+        .unwrap();
+    assert_eq!(inside, 0);
+}
+
+/// The Go module cache is made of such folders.
+#[test]
+fn folders_that_forbid_writing_do_not_break_the_tests() {
+    let world = World::ready();
+    let notes = world.files().join("notes");
+    fs::set_permissions(&notes, fs::Permissions::from_mode(0o555)).unwrap();
+    world.copy();
+
+    for _ in 0..2 {
+        let test = world.perform(Task::RestoreTest);
+        assert!(
+            matches!(&test, Outcome::Tested(test) if test.files == 6),
+            "{test:?}"
+        );
+        assert!(!world.places.restore_test().exists());
+    }
+    fs::set_permissions(&notes, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn a_full_home_does_not_stop_the_copies_elsewhere() {
+    on_a_small_disk("full_home", 6);
+}
+
+#[test]
+#[ignore = "started by a_full_home_does_not_stop_the_copies_elsewhere"]
+fn full_home() {
+    let home = PathBuf::from(std::env::var_os("PROVIDENCE_TEST_DISK").unwrap());
+    let mut world = World::ready();
+    world.places = Places::inside(home.join("providence"));
+    world.save();
+    world.copy();
+    let copies = |world: &World| {
+        let snapshots = world.repository().snapshots(&Cancel::default());
+        snapshots.unwrap().len()
+    };
+    let before = copies(&world);
+    let mut full = fs::File::create(home.join("film")).unwrap();
+    while full.write_all(&[7; 4096]).is_ok() {}
+    while full.write_all(&[7]).is_ok() {}
+    world.write("new.txt", "today");
+
+    let mut told = Vec::new();
+    for _ in 0..3 {
+        request::ask(&world.places, &world.destination().id, Task::Copy).unwrap();
+        let (pass, notices) = pass_and_listen(&world);
+        assert_eq!(pass, Err(Failure::HomeFull));
+        told.extend(notices);
+    }
+
+    assert_eq!(copies(&world), before + 3, "the other disk has room");
+    assert_eq!(told.len(), 1, "once a day: {told:?}");
+    assert!(told[0].urgent);
+
+    drop(full);
+    fs::remove_file(home.join("film")).unwrap();
+    assert_eq!(world.pass(), Pass::Fine);
+}
+
+#[test]
+fn settings_that_cannot_be_read_are_told_and_kept() {
+    let world = World::ready();
+    fs::write(world.places.settings(), "{ not json").unwrap();
+
+    let (pass, first) = pass_and_listen(&world);
+    let (_, second) = pass_and_listen(&world);
+
+    assert!(matches!(pass, Err(Failure::Unreadable { .. })), "{pass:?}");
+    assert_eq!((first.len(), second.len()), (1, 0));
+    let path = world.places.settings().display().to_string();
+    assert!(first[0].body.contains(&path), "{first:?}");
+    let kept = fs::read_to_string(world.places.settings()).unwrap();
+    assert_eq!(kept, "{ not json");
+
+    // Told again the day it comes back after having worked.
+    world.save();
+    world.pass();
+    fs::write(world.places.settings(), "").unwrap();
+    assert_eq!(pass_and_listen(&world).1.len(), 1);
+}
+
+#[test]
+fn a_loss_of_files_is_told_and_does_not_fade() {
+    let mut world = World::ready();
+    world.copy();
+    fs::remove_dir_all(world.files().join("notes")).unwrap();
+    let ask = || request::ask(&world.places, &world.destination().id, Task::Copy).unwrap();
+
+    ask();
+    let (_, first) = pass_and_listen(&world);
+    ask();
+    let (_, second) = pass_and_listen(&world);
+
+    assert_eq!((first.len(), second.len()), (1, 0));
+    let drops = copied(world.last(Task::Copy)).drops;
+    assert_eq!((drops[0].before, drops[0].after), (6, 1), "still there");
+
+    let accepted = (drops[0].path.clone(), jiff::Timestamp::now());
+    world.settings.accepted_drops = [accepted].into();
+    world.save();
+    assert_eq!(copied(world.copy()).drops, []);
+}
+
+#[test]
+fn a_name_that_is_not_utf8_comes_back_too() {
+    use std::os::unix::ffi::OsStrExt;
+    let world = World::ready();
+    let odd = std::ffi::OsStr::from_bytes(b"bad\xff");
+    let folder = world.files().join(odd);
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("in.txt"), "inside").unwrap();
+    fs::write(world.files().join(odd).with_extension("txt"), "odd").unwrap();
+    // Taken for the odd one by a careless pattern.
+    world.write("badx.txt", "neighbour");
+    let copy = copied(world.copy());
+    let (repository, cancel) = (world.repository(), Cancel::default());
+    fs::create_dir(world.path("back")).unwrap();
+
+    let files = world.files().display().to_string();
+    let listed = repository.list(&copy.snapshot, &files, &cancel).unwrap();
+    let names: Vec<_> = listed.iter().map(|node| node.path.as_str()).collect();
+    let (odd_file, odd_folder) = (
+        format!("{files}/bad\u{fffd}.txt"),
+        format!("{files}/bad\u{fffd}"),
+    );
+    assert!(names.contains(&odd_file.as_str()) && names.contains(&odd_folder.as_str()));
+    let inside = repository.list(&copy.snapshot, &odd_folder, &cancel);
+    assert_eq!(inside.unwrap().len(), 1);
+
+    let take = |item: &str| {
+        let order = Order {
+            items: vec![item.to_string()],
+            ..order(&world, &copy.snapshot, &[])
+        };
+        restore(&repository, &order, &cancel, |_| {})
+    };
+    let back = take(&odd_file).unwrap();
+    assert_eq!(back.files, 1);
+    let file = back.folder.join(odd).with_extension("txt");
+    assert_eq!(fs::read_to_string(file).unwrap(), "odd");
+    let back = take(&format!("{odd_folder}/in.txt")).unwrap();
+    assert_eq!(back.files, 1);
+    let back = take(&odd_folder).unwrap();
+    assert_eq!(tree(&back.folder).len(), 2);
+
+    // What is not in the copy is a failure, not an empty success.
+    let error = take(&format!("{files}/never.txt")).unwrap_err();
+    let nothing = Failure::Incomplete {
+        expected: 1,
+        found: 0,
+    };
+    assert_eq!((error.failure, error.kept), (nothing, None));
+}
+
+#[test]
+fn a_restore_test_without_a_file_proves_nothing() {
+    let mut world = World::new();
+    world.add_destination();
+    fs::create_dir(world.files().join("empty")).unwrap();
+    world.copy();
+    let test = world.perform(Task::RestoreTest);
+    assert_eq!(test, Outcome::Tested(RestoreTest::default()));
+    let tested = |world: &World| {
+        let id = &world.destination().id;
+        world
+            .history()
+            .last_success(id, Task::RestoreTest)
+            .is_some()
+    };
+    assert!(!tested(&world));
+
+    // One file, larger than what a test usually takes.
+    let film = fs::File::create(world.files().join("film")).unwrap();
+    film.set_len(200_000_001).unwrap();
+    world.copy();
+    let test = world.perform(Task::RestoreTest);
+    assert!(
+        matches!(&test, Outcome::Tested(test) if (test.files, test.compared) == (1, 1)),
+        "{test:?}"
+    );
+    assert!(tested(&world));
+}
+
+/// A container of an encrypted disk keeps its size and its date.
+#[test]
+fn a_file_changed_behind_its_date_is_not_a_damaged_copy() {
+    let world = World::ready();
+    let letter = world.files().join("letter.txt");
+    world.copy();
+    let date = fs::metadata(&letter).unwrap().modified().unwrap();
+    fs::write(&letter, "dear writer").unwrap();
+    let file = fs::File::options().write(true).open(&letter).unwrap();
+    file.set_modified(date).unwrap();
+
+    let test = world.perform(Task::RestoreTest);
+    assert!(
+        matches!(&test, Outcome::Tested(test) if (test.files, test.compared) == (6, 5)),
+        "{test:?}"
+    );
+}
+
+#[test]
+fn a_folder_added_after_the_copy_of_the_day_is_copied_the_same_day() {
+    let mut world = World::ready();
+    world.pass();
+    let new = world.path("new");
+    fs::create_dir(&new).unwrap();
+    fs::write(new.join("a"), "a").unwrap();
+    world.settings.folders.push(new);
+    world.save();
+    assert_eq!(world.state(), State::Waiting);
+
+    world.pass();
+    assert_eq!(copied(world.last(Task::Copy)).folders.len(), 2);
+    assert_eq!(world.state(), State::UpToDate);
+    let copies = world.history().entries.len();
+    world.pass();
+    assert_eq!(world.history().entries.len(), copies, "and only once");
+}
+
+#[test]
+fn a_creation_that_was_cut_short_starts_again() {
+    let mut world = World::ready();
+    let copies = world.path("disk/copies");
+    // As restic leaves it between the key and the end.
+    fs::remove_file(copies.join("config")).unwrap();
+    let destination = world.settings.destinations.remove(0);
+
+    let cancel = Cancel::default();
+    let number =
+        setup::create_repository(&world.places, &world.settings, &destination, &cancel).unwrap();
+    assert_ne!(Some(number), destination.repository);
+    assert_eq!(names(&copies.join("keys")).len(), 1);
 }

@@ -6,7 +6,7 @@ use super::look::Look;
 use super::press::Status;
 use iced::widget::canvas::path::{Arc, Builder};
 use iced::widget::canvas::{Fill, Frame, LineCap, LineDash, LineJoin, Path, Stroke};
-use iced::{Color, Point, Radians, Rectangle, Size, Vector, border};
+use iced::{Color, Padding, Point, Radians, Rectangle, Size, Vector, border};
 
 /// What the shield says, for eyes that do not tell the colours apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,8 +19,10 @@ pub enum Sign {
     /// A plus: nothing is protected yet.
     Plus,
     Cross,
-    /// A copy or a check is under way.
+    /// A copy is under way.
     Arrow,
+    /// A magnifier: the copies are being checked.
+    Glass,
 }
 
 /// The size the shield is drawn for.
@@ -64,6 +66,10 @@ pub fn shield(frame: &mut Frame, sign: Sign, fill: Color, ink: Color) {
             line(&[(24.0, 36.0), (34.0, 46.0), (44.0, 36.0)]),
             line(&[(24.0, 56.0), (44.0, 56.0)]),
         ],
+        Sign::Glass => vec![
+            Path::circle(Point::new(31.0, 32.0), 11.0),
+            line(&[(39.5, 40.5), (48.0, 50.0)]),
+        ],
     };
     for sign in &signs {
         frame.stroke(sign, round_stroke(ink, 6.0 * scale));
@@ -89,8 +95,9 @@ pub enum Kind {
     Disk,
 }
 
-/// The background of a card, with the tick of a chosen one. `crowded` when the
-/// name takes two lines and leaves only the top corner to the tick.
+/// The background of a card, with the tick of a chosen one in its right corner.
+/// `crowded` when the name takes two lines: the tick is then smaller, above
+/// them.
 pub fn card(frame: &mut Frame, look: &Look, kind: Kind, card: Card, crowded: bool, status: Status) {
     let scale = look.typo.scale;
     let size = Size::new(frame.width() / scale, frame.height() / scale);
@@ -169,16 +176,8 @@ pub fn card(frame: &mut Frame, look: &Look, kind: Kind, card: Card, crowded: boo
     }
 
     if card == Card::Chosen {
-        let right = match kind {
-            Kind::File => size.width - 24.0,
-            _ => size.width - 8.0,
-        };
-        let (y, part) = match (crowded, kind) {
-            (false, _) => (22.0, 1.0),
-            (true, Kind::File) => (6.0, 0.6),
-            (true, _) => (15.5, 0.6),
-        };
-        let x = right - 20.0 * part;
+        let (y, part) = if crowded { (21.0, 0.6) } else { (22.0, 1.0) };
+        let x = size.width - 8.0 - 20.0 * part;
         let tick = polyline(&[
             (x, y + 8.0 * part),
             (x + 7.0 * part, y + 16.0 * part),
@@ -246,6 +245,25 @@ fn outline(kind: Kind, size: Size, inset: f32) -> Path {
             border::radius(radius + 2.0),
         ),
     }
+}
+
+/// A line under the words of a control, from 0 to 1, to say that they can be
+/// pressed.
+pub fn underline(frame: &mut Frame, around: Padding, color: Color, strength: f32) {
+    if strength <= 0.0 {
+        return;
+    }
+    let size = Size::new(frame.width() - around.left - around.right, 1.0);
+    let at = Point::new(around.left, frame.height() - around.bottom);
+    let color = Color {
+        a: strength,
+        ..color
+    };
+    frame.fill_rectangle(at, size, color);
+}
+
+pub fn disc(frame: &mut Frame, center: Point, radius: f32, color: Color) {
+    frame.fill(&Path::circle(center, radius), color);
 }
 
 /// A plain rounded box, for the buttons.

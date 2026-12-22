@@ -1,6 +1,7 @@
 //! The monthly proof that files come back: a few of them, drawn at random, are
 //! restored into a temporary folder and compared with those on this computer.
 
+use super::disk;
 use super::failure::Failure;
 use super::files;
 use super::history::RestoreTest;
@@ -22,31 +23,32 @@ pub fn run(
     folder: &Path,
     cancel: &Cancel,
 ) -> Result<RestoreTest, Failure> {
-    let sample = pick(repository, snapshot, cancel)?;
+    let room = folder.ancestors().find_map(disk::free_space);
+    let sample = pick(repository, snapshot, room, cancel)?;
     if sample.is_empty() {
         return Ok(RestoreTest::default());
     }
 
-    clear(folder)?;
+    files::remove_tree(folder)?;
     if let Some(parent) = folder.parent() {
         fs::create_dir_all(parent)?;
     }
     files::create_private_folder(folder)?;
     let result = compare(repository, snapshot, &sample, folder, cancel);
-    clear(folder)?;
+    files::remove_tree(folder)?;
     result
 }
 
-fn clear(folder: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(folder) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
-}
-
 /// Up to [`FILES`] files, [`BYTES`] in all, each file as likely as another.
-fn pick(repository: &Repository, snapshot: &str, cancel: &Cancel) -> Result<Vec<Node>, Failure> {
+/// When all are larger, the smallest one, if it fits in half of `room`.
+fn pick(
+    repository: &Repository,
+    snapshot: &str,
+    room: Option<u64>,
+    cancel: &Cancel,
+) -> Result<Vec<Node>, Failure> {
     let mut drawn: Vec<Node> = Vec::new();
+    let mut smallest: Option<Node> = None;
     let mut seen = 0;
     let mut no_luck = Ok(());
 
@@ -55,7 +57,13 @@ fn pick(repository: &Repository, snapshot: &str, cancel: &Cancel) -> Result<Vec<
         // restic replaces what is not UTF-8 in a name, so such a file cannot
         // be asked for.
         let named = !node.path.contains(char::REPLACEMENT_CHARACTER);
-        if node.kind != NodeKind::File || node.size > BYTES || !named || no_luck.is_err() {
+        if node.kind != NodeKind::File || !named || no_luck.is_err() {
+            return;
+        }
+        if node.size > BYTES {
+            if smallest.as_ref().is_none_or(|least| node.size < least.size) {
+                smallest = Some(node);
+            }
             return;
         }
         seen += 1;
@@ -70,6 +78,10 @@ fn pick(repository: &Repository, snapshot: &str, cancel: &Cancel) -> Result<Vec<
         }
     })?;
     no_luck?;
+    if drawn.is_empty() {
+        let fits = |node: &Node| room.is_some_and(|room| node.size < room / 2);
+        return Ok(smallest.filter(fits).into_iter().collect());
+    }
 
     let mut total = 0;
     drawn.retain(|node| {
@@ -122,6 +134,7 @@ fn compare(
                 && metadata
                     .modified()
                     .is_ok_and(|time| Timestamp::try_from(time).ok() == node.modified)
+                && changed(&metadata).is_none_or(|time| Some(time) == node.changed)
         };
         // Changed, moved or deleted since the copy: nothing to compare with.
         if !fs::metadata(&original).is_ok_and(unchanged) {
@@ -141,6 +154,20 @@ fn compare(
     } else {
         Err(Failure::Different { files: different })
     }
+}
+
+/// Some files keep their size and their date when they change, such as the
+/// container of an encrypted disk. This date moves all the same.
+#[cfg(unix)]
+fn changed(metadata: &Metadata) -> Option<Timestamp> {
+    use std::os::unix::fs::MetadataExt;
+    let nanoseconds = i32::try_from(metadata.ctime_nsec()).ok()?;
+    Timestamp::new(metadata.ctime(), nanoseconds).ok()
+}
+
+#[cfg(not(unix))]
+fn changed(_metadata: &Metadata) -> Option<Timestamp> {
+    None
 }
 
 fn same_content(a: &Path, b: &Path) -> io::Result<bool> {

@@ -1,7 +1,7 @@
 //! What the user leaves out of the copies.
 
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
 /// A path, which leaves out that file or folder, or a name such as `*.iso` or
 /// `node_modules`, which leaves out everything called that. In a name, `*`
@@ -16,7 +16,7 @@ impl Exclusion {
     pub fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
         let is_path = Path::new(text).is_absolute();
-        let has_separator = text.contains(['/', std::path::MAIN_SEPARATOR]);
+        let has_separator = text.contains(['/', MAIN_SEPARATOR]);
         let covers_everything = text.chars().all(|c| "*?./\\".contains(c));
 
         (!text.is_empty() && !covers_everything && (is_path || !has_separator))
@@ -41,18 +41,36 @@ impl Exclusion {
             .is_some_and(|name| matches(&self.0, &name.to_string_lossy()))
     }
 
-    /// The same rule in restic's pattern language.
-    pub fn pattern(&self) -> String {
+    /// Is this the address of `folder`, or of a folder around it?
+    pub fn holds(&self, folder: &Path) -> bool {
+        self.is_path() && folder.starts_with(&self.0)
+    }
+
+    /// The same rule in restic's pattern language, for a copy of `folders`.
+    ///
+    /// restic also looks for a bare name in the parents of a folder it copies,
+    /// and then leaves out all of it. So a name is looked for below each folder
+    /// only, and an address never covers a folder that was chosen.
+    pub fn patterns(&self, folders: &[PathBuf]) -> Vec<String> {
         if self.is_path() {
-            return literal(&self.0);
+            let covers = folders.iter().any(|folder| self.holds(folder));
+            return if covers {
+                Vec::new()
+            } else {
+                vec![literal(&self.0)]
+            };
         }
-        // restic reads `[` as a set, `\` as an escape and a leading `!` as
-        // "put it back". Here they are characters like any other.
-        let escaped = escape(&self.0, &['[', '\\']);
-        match escaped.strip_prefix('!') {
-            Some(rest) => format!("[!]{rest}"),
-            None => escaped,
-        }
+        // restic reads `[` as a set and `\` as an escape. Here they are
+        // characters like any other.
+        let name = escape(&self.0, &['[', '\\']);
+        folders
+            .iter()
+            .filter_map(|folder| folder.to_str())
+            .map(|folder| {
+                let folder = literal(folder.trim_end_matches(MAIN_SEPARATOR));
+                format!("{folder}{MAIN_SEPARATOR}**{MAIN_SEPARATOR}{name}")
+            })
+            .collect()
     }
 }
 
@@ -131,12 +149,21 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn restic_gets_the_same_rule() {
-        let pattern = |text| Exclusion::parse(text).unwrap().pattern();
+        let folders = ["/home/a/build".into(), "/mnt/[1]".into()];
+        let patterns = |text| Exclusion::parse(text).unwrap().patterns(&folders);
 
-        assert_eq!(pattern("*.iso"), "*.iso");
-        assert_eq!(pattern("[draft] *"), "\\[draft] *");
-        assert_eq!(pattern("!important"), "[!]important");
-        assert_eq!(pattern("/home/a/[x] *"), "/home/a/\\[x] \\*");
+        assert_eq!(
+            patterns("*.iso"),
+            ["/home/a/build/**/*.iso", "/mnt/\\[1]/**/*.iso"]
+        );
+        assert_eq!(patterns("[draft] *")[0], "/home/a/build/**/\\[draft] *");
+        assert_eq!(patterns("/home/a/[x] *"), ["/home/a/\\[x] \\*"]);
+        // What was chosen is copied, whatever the rules say.
+        assert_eq!(patterns("/home/a"), Vec::<String>::new());
+        assert_eq!(patterns("/home/a/build"), Vec::<String>::new());
+        assert_eq!(patterns("/home/a/build/x"), ["/home/a/build/x"]);
+        let everything = Exclusion::parse("x").unwrap().patterns(&["/".into()]);
+        assert_eq!(everything, ["/**/x"]);
 
         let folder = Exclusion::parse("/home/a").unwrap();
         assert!(folder.covers(Path::new("/home/a")));

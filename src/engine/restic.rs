@@ -1,10 +1,11 @@
 //! Finding restic, starting it, stopping it, and understanding how it ended.
 
+use super::disk;
 use super::failure::Failure;
 use super::messages::ErrorLine;
 use super::password::Password;
 use std::env;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, Command, Stdio};
@@ -72,8 +73,7 @@ impl Restic {
             .arg("--json")
             .arg("--repo")
             .arg(address)
-            .arg("--cache-dir")
-            .arg(cache)
+            .args(cache_arguments(cache))
             .args(arguments)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -107,6 +107,20 @@ impl Restic {
             stopped: cancel.is_stopped(),
         })
     }
+}
+
+/// The cache makes reading faster, and a full disk under it makes restic fail.
+/// The copies on another disk must not end there, so restic then does without.
+fn cache_arguments(cache: &Path) -> Vec<OsString> {
+    const LEAST: u64 = 100_000_000;
+    let place = cache.ancestors().find(|folder| folder.is_dir());
+    if place
+        .and_then(disk::free_space)
+        .is_some_and(|free| free < LEAST)
+    {
+        return vec!["--no-cache".into()];
+    }
+    vec!["--cache-dir".into(), cache.into()]
 }
 
 fn send_password(mut stdin: ChildStdin, password: &Password) -> io::Result<()> {
@@ -158,7 +172,8 @@ fn read_errors(stderr: ChildStderr) -> Errors {
 impl Errors {
     fn add(&mut self, line: &str) {
         let text = match serde_json::from_str(line) {
-            Ok(ErrorLine::Error { error, item }) if !item.is_empty() => {
+            Ok(ErrorLine::Error { during, .. }) if during == "scan" => return,
+            Ok(ErrorLine::Error { error, item, .. }) if !item.is_empty() => {
                 self.file_count += 1;
                 if self.files.len() < NAMED_FILES {
                     self.files.push(item);
@@ -483,6 +498,8 @@ mod tests {
                 r#"{{"message_type":"error","error":{{"message":"open: permission denied"}},"during":"archival","item":"/f{number}"}}"#
             ));
         }
+        // Met a first time while restic counted.
+        errors.add(r#"{"message_type":"error","error":{"message":"open: permission denied"},"during":"scan","item":"/f1"}"#);
         errors.add("a truncated {\"line");
 
         assert_eq!(errors.files.len(), NAMED_FILES);

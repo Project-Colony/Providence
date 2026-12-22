@@ -1,6 +1,6 @@
 //! The past, day by day, for the bars of the timeline.
 
-use super::history::{History, Outcome};
+use super::history::{Drop, History, Outcome};
 use super::messages::Snapshot;
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -20,12 +20,18 @@ pub struct Day {
 pub struct DayCopy {
     pub snapshot: String,
     pub at: Timestamp,
+    /// The day of `at` where the user is.
+    pub date: Date,
     pub changed_files: u64,
     pub added_bytes: u64,
     /// Files that could not be read.
     pub unread: u64,
     /// Chosen folders that were not found.
     pub missing: u64,
+    /// Chosen folders of which nothing was copied.
+    pub nothing_from: u64,
+    /// The folders that had just lost most of their files.
+    pub drops: Vec<Drop>,
 }
 
 impl Day {
@@ -35,6 +41,26 @@ impl Day {
 
     pub fn missing(&self) -> u64 {
         self.most(|copy| copy.missing)
+    }
+
+    pub fn nothing_from(&self) -> u64 {
+        self.most(|copy| copy.nothing_from)
+    }
+
+    pub fn drop(&self) -> Option<&Drop> {
+        self.copies.iter().find_map(|copy| copy.drops.first())
+    }
+
+    /// A copy was made, and something about it calls for a look.
+    pub fn needs_a_look(&self) -> bool {
+        self.unread() + self.missing() + self.nothing_from() > 0 || self.drop().is_some()
+    }
+
+    /// Two days seen as one.
+    pub fn and(mut self, other: Self) -> Self {
+        self.copies.extend(other.copies);
+        self.failed |= other.failed;
+        self
     }
 
     fn most(&self, number: impl Fn(&DayCopy) -> u64) -> u64 {
@@ -67,10 +93,19 @@ pub fn days(
                     .push(DayCopy {
                         snapshot: copy.snapshot.clone(),
                         at: entry.started,
+                        date: date(entry.started),
                         changed_files: copy.changed_files,
                         added_bytes: copy.added_bytes,
                         unread: copy.unread_count,
                         missing: copy.missing.len() as u64,
+                        nothing_from: copy.nothing_from.len() as u64,
+                        // The next copies carry it too, and it happened once.
+                        drops: copy
+                            .drops
+                            .iter()
+                            .filter(|drop| drop.since == entry.started)
+                            .cloned()
+                            .collect(),
                     })
             }
             Outcome::Failed(failure) if !failure.is_wait() => {
@@ -96,10 +131,13 @@ pub fn days(
             .push(DayCopy {
                 snapshot: snapshot.id.clone(),
                 at: snapshot.time,
+                date: date(snapshot.time),
                 changed_files: summary.files_new + summary.files_changed,
                 added_bytes: summary.data_added,
                 unread: 0,
                 missing: 0,
+                nothing_from: 0,
+                drops: Vec::new(),
             });
     }
 

@@ -9,14 +9,14 @@ use crate::engine::Failure;
 use crate::engine::sheet::Sheet;
 use crate::i18n::{t, t_with};
 use crate::ui::Look;
-use crate::wording::explain;
+use crate::wording::{explain, explain_here};
 use iced::alignment::Vertical;
 use iced::widget::text::Wrapping;
 use iced::widget::{Column, column, container, row, scrollable};
 use iced::{Color, Element, Length, Padding};
 
 /// The sheet of a destination that is already in use.
-pub fn panel<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
+pub fn panel<'a>(app: &'a App, look: &Look, side: f32) -> Element<'a, Message> {
     let heading = look.text_in(look.heading, look.ground);
     let name = app
         .sheet
@@ -41,16 +41,16 @@ pub fn panel<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
     .align_y(Vertical::Center);
     let sheet = app.sheet.as_ref().map(|view| match &view.sheet {
         Some(Err(failure)) => lost(look, view, failure),
-        _ => body(app, look, view),
+        _ => body(app, look, view, Some(t("sheet_intro"))),
     });
     let content = column![title]
         .push(sheet)
         .spacing(look.gap(16.0))
         .padding(Padding {
             top: look.gap(24.0),
-            right: look.gap(60.0),
+            right: side,
             bottom: look.gap(24.0),
-            left: look.gap(60.0),
+            left: side,
         });
     pieces::page(
         look,
@@ -60,8 +60,13 @@ pub fn panel<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
     )
 }
 
-/// The sheet itself, with what can be done with it on its right.
-pub fn body<'a>(app: &'a App, look: &Look, view: &'a SheetView) -> Element<'a, Message> {
+/// The sheet itself, with what can be done with it, under `intro`.
+pub fn body<'a>(
+    app: &'a App,
+    look: &Look,
+    view: &'a SheetView,
+    intro: Option<&'static str>,
+) -> Element<'a, Message> {
     let Some(sheet) = view.ready() else {
         return row![
             pieces::dots(look, look.safe, app.now.second()),
@@ -77,12 +82,17 @@ pub fn body<'a>(app: &'a App, look: &Look, view: &'a SheetView) -> Element<'a, M
         .align_y(Vertical::Center)
         .into();
     };
-    pieces::paper(look, paper(look, view, sheet))
+    pieces::paper(look, paper(look, view, sheet, intro))
         .width(Length::Fill)
         .into()
 }
 
-fn paper<'a>(look: &Look, view: &'a SheetView, sheet: &'a Sheet) -> Element<'a, Message> {
+fn paper<'a>(
+    look: &Look,
+    view: &'a SheetView,
+    sheet: &'a Sheet,
+    intro: Option<&'static str>,
+) -> Element<'a, Message> {
     let color = look.text_in(look.heading, look.surface);
     let muted = look.text_in(look.muted, look.surface);
     let label = |key: &str| words(look, t(key), 11, Weight::Plain, muted);
@@ -102,27 +112,27 @@ fn paper<'a>(look: &Look, view: &'a SheetView, sheet: &'a Sheet) -> Element<'a, 
             Weight::Plain,
             color,
         );
-        let command = step.command.as_ref().map(|command| code(look, command));
+        let command = step
+            .command
+            .as_ref()
+            .map(|command| code(look, command, look.surface));
         column![what].push(command).spacing(look.gap(4.0)).into()
     });
-    column![
-        words(look, t("sheet_intro"), 13, Weight::Plain, color),
-        column![
+    Column::new()
+        .push(intro.map(|intro| words(look, intro, 13, Weight::Plain, color)))
+        .push(column![
             label("sheet_password"),
             words(look, password, 20, Weight::Bold, color).wrapping(Wrapping::WordOrGlyph),
-        ]
-        .spacing(look.gap(2.0)),
-        buttons(look, view),
-        column![
+        ])
+        .push(buttons(look, view))
+        .push(column![
             label("sheet_address"),
             words(look, sheet.address.as_str(), 13, Weight::Plain, color)
                 .wrapping(Wrapping::WordOrGlyph),
-        ]
-        .spacing(look.gap(2.0)),
-        Column::with_children(steps).spacing(look.gap(8.0)),
-    ]
-    .spacing(look.gap(14.0))
-    .into()
+        ])
+        .push(Column::with_children(steps).spacing(look.gap(8.0)))
+        .spacing(look.gap(12.0))
+        .into()
 }
 
 fn buttons<'a>(look: &Look, view: &SheetView) -> Element<'a, Message> {
@@ -174,22 +184,28 @@ fn buttons<'a>(look: &Look, view: &SheetView) -> Element<'a, Message> {
     column![line].push(result).spacing(look.gap(8.0)).into()
 }
 
-/// A command to type, which can be taken by hand from the screen.
-pub fn code<'a>(look: &Look, command: &str) -> Element<'a, Message> {
+/// A command to type, which can be taken by hand from the screen, in a box of
+/// another colour than the `background`.
+pub fn code<'a>(look: &Look, command: &str, background: Color) -> Element<'a, Message> {
     let look = *look;
+    let fill = if background == look.surface {
+        look.ground
+    } else {
+        look.surface
+    };
     container(
         words(
             &look,
             command,
             12,
             Weight::Plain,
-            look.text_in(look.heading, look.ground),
+            look.text_in(look.heading, fill),
         )
         .wrapping(Wrapping::WordOrGlyph),
     )
     .padding(Padding::from([look.gap(5.0), look.gap(10.0)]))
     .style(move |_theme: &iced::Theme| iced::widget::container::Style {
-        background: Some(look.ground.into()),
+        background: Some(fill.into()),
         border: iced::border::rounded(6.0 * look.zoom()),
         ..iced::widget::container::Style::default()
     })
@@ -199,7 +215,7 @@ pub fn code<'a>(look: &Look, command: &str) -> Element<'a, Message> {
 /// The keyring has no password for these copies any more. The one on paper
 /// gives it back.
 fn lost<'a>(look: &Look, view: &'a SheetView, failure: &Failure) -> Element<'a, Message> {
-    let explanation = explain(failure);
+    let explanation = explain_here(failure);
     let ready = !view.typed.trim().is_empty();
     let message = ready.then(|| SheetMessage::GiveBack.into());
     let field = pieces::field(look, t("sheet_typed"), &view.typed, |text| {

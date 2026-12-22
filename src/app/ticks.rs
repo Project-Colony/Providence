@@ -110,6 +110,7 @@ mod tests {
             kind,
             size: 1,
             modified: None,
+            changed: None,
         }
     }
 

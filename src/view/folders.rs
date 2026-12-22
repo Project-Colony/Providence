@@ -6,30 +6,39 @@ use crate::app::home::{HomeMessage, Listing, Panel, Rescue, Root};
 use crate::app::ticks::Tick;
 use crate::app::{App, Message};
 use crate::engine::Failure;
+use crate::engine::history::Task as Job;
+use crate::engine::progress::Activity;
 use crate::engine::repository::{Node, NodeKind};
 use crate::i18n::{t, t_with};
 use crate::ui::fit::{fit, measure};
 use crate::ui::look::mix;
 use crate::ui::shape::{self, Card, Kind};
 use crate::ui::{Look, Press};
-use crate::wording::amount::{count, number, percent, size as size_of};
-use crate::wording::date;
-use crate::wording::explain;
+use crate::wording::amount::{count, files_in_short, percent, size as size_of};
 use crate::wording::state::last_name;
+use crate::wording::{date, explain, explain_here};
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{Row, column, container, row, scrollable, space, tooltip};
-use iced::{Color, Element, Length, Padding, Size, Theme, border};
+use iced::widget::{Row, column, container, row, scrollable, space};
+use iced::{Color, Element, Length, Padding, Size, Theme};
+use std::path::Path;
 
 /// The control the keyboard goes to when a folder opens.
 pub const FIRST_CARD: &str = "first-card";
 
+/// The cards, when they scroll on their own.
+pub const CARDS: &str = "cards";
+
 const GAP: f32 = 20.0;
-const BUTTON: f32 = 270.0;
+
+/// The width of the main button, wider for a wider font.
+fn button_width(look: &Look) -> f32 {
+    look.px(270.0) * look.card().width / look.px(120.0)
+}
 
 /// Is there room for the button beside the folders?
-fn is_narrow(look: &Look, size: Size) -> bool {
+pub fn is_narrow(look: &Look, size: Size) -> bool {
     let cards = 3.0 * (look.card().width + look.px(GAP));
-    let least = look.gap(60.0) + cards + look.px(BUTTON);
+    let least = look.gap(60.0) + cards + button_width(look);
     size.width < least + look.gap(60.0)
 }
 
@@ -38,90 +47,283 @@ pub fn side(look: &Look, size: Size) -> f32 {
     look.gap(if is_narrow(look, size) { 24.0 } else { 60.0 })
 }
 
-/// The least height this part needs: the title and a row of cards, or two.
-pub fn height(app: &App, look: &Look, size: Size) -> f32 {
-    // The title takes a second line in a narrow window.
-    let lines = if is_narrow(look, size) { 2.0 } else { 1.0 };
-    let title = look.gap(28.8) + lines * look.px(24.7) + look.gap(22.5);
-    // A narrow window scrolls as a whole, so a second row costs nothing.
-    let pitch = look.card().width + look.px(GAP);
-    let columns = ((size.width - look.gap(48.0)) / pitch).max(1.0) as usize;
-    let count = app.settings().map_or(0, |settings| settings.folders.len());
-    let rows = if is_narrow(look, size) && count > columns {
-        2.0
-    } else {
-        1.0
-    };
-    let cards = rows * look.card().height + (rows - 1.0) * look.px(GAP) + look.gap(50.0);
-    let button = if is_narrow(look, size) {
-        look.px(80.0) + look.gap(14.0)
-    } else {
-        0.0
-    };
-    title + cards + button
+/// How the cards share the room they are given: whole rows only, since a row
+/// cut in half looks like a mistake.
+#[derive(Debug, Clone, Copy)]
+pub struct Plan {
+    narrow: bool,
+    side: f32,
+    /// The rows on the screen.
+    rows: usize,
+    /// The cards that are in none of them.
+    hidden: usize,
+    /// Room left over, above the title and below the cards.
+    spare: f32,
+    /// The cards do not scroll, because everything does.
+    is_long: bool,
 }
 
-pub fn view<'a>(app: &'a App, look: &Look, size: Size) -> Element<'a, Message> {
-    let narrow = is_narrow(look, size);
-    let side = side(look, size);
+/// The parts of [`Plan`] and the height they need.
+struct Needs {
+    cards: usize,
+    columns: usize,
+    /// Everything but the cards.
+    around: f32,
+    /// A row and the space under it.
+    row: f32,
+}
+
+impl Needs {
+    fn new(app: &App, look: &Look, size: Size) -> Self {
+        let narrow = is_narrow(look, size);
+        let side = side(look, size);
+        let beside = if narrow {
+            0.0
+        } else {
+            button_width(look) + look.gap(20.0)
+        };
+        let gap = look.px(GAP);
+        let room = size.width - 2.0 * side - beside - SCROLLBAR;
+        // The title may take two lines, and the names of the disks one more.
+        let line = look.px(24.7);
+        let title = if app.home.folder.is_some() {
+            line
+        } else {
+            let (text, room) = (plain_heading(app), size.width - 2.0 * side);
+            measure(&text, look.typo.bold, look.typo.sz(19), room).height
+        };
+        let several = app.status().is_some_and(|one| one.destinations.len() > 1);
+        let disks = if narrow && several {
+            look.px(34.0)
+        } else {
+            0.0
+        };
+        let below = look.gap(50.0).max(look.px(24.0) + look.gap(16.0));
+        let button = if narrow {
+            look.px(92.0) + look.gap(14.0)
+        } else {
+            0.0
+        };
+        Self {
+            cards: count_of_cards(app),
+            columns: ((room + gap) / (look.card().width + gap)).max(1.0) as usize,
+            around: look.gap(28.8) + title + disks + look.gap(22.5) - gap + below + button,
+            row: look.card().height + gap,
+        }
+    }
+
+    fn rows(&self) -> usize {
+        self.cards.div_ceil(self.columns).max(1)
+    }
+
+    fn height(&self, rows: usize) -> f32 {
+        self.around + rows as f32 * self.row
+    }
+}
+
+/// The least height this part needs: its title and a row of cards.
+pub fn least(app: &App, look: &Look, size: Size) -> f32 {
+    Needs::new(app, look, size).height(1)
+}
+
+/// Shares `height` between the rows and the empty space. The plan, and the
+/// height of the rows with what is around them.
+pub fn plan(app: &App, look: &Look, size: Size, height: Option<f32>) -> (Plan, f32) {
+    let needs = Needs::new(app, look, size);
+    let rows = match height {
+        Some(height) => ((height - needs.around) / needs.row).max(1.0) as usize,
+        None => app.home.rows,
+    };
+    let rows = rows.min(needs.rows());
+    let plan = Plan {
+        narrow: is_narrow(look, size),
+        side: side(look, size),
+        rows,
+        hidden: needs.cards.saturating_sub(rows * needs.columns),
+        spare: 0.0,
+        is_long: height.is_none(),
+    };
+    (plan, needs.height(rows))
+}
+
+fn count_of_cards(app: &App) -> usize {
+    if app.home.folder.is_some() {
+        return match app.home.listing() {
+            Some(Listing::Ready(nodes)) if nodes.len() > app.home.limit => app.home.limit + 1,
+            Some(Listing::Ready(nodes)) => nodes.len(),
+            _ => 1,
+        };
+    }
+    match app.settings() {
+        _ if app.home.past.copy().is_some() => app.roots().len(),
+        Some(settings) => settings.folders.len(),
+        None => 1,
+    }
+}
+
+/// The space around a link whose first letter stands under something.
+const FLUSH: Padding = Padding { left: 0.0, ..LINK };
+
+/// The room the cards leave on their right for the bar that scrolls them.
+const SCROLLBAR: f32 = 14.0;
+
+impl Plan {
+    pub fn with_spare(self, spare: f32) -> Self {
+        Self { spare, ..self }
+    }
+
+    pub fn side(&self) -> f32 {
+        self.side
+    }
+}
+
+pub fn view<'a>(app: &'a App, look: &Look, size: Size, plan: Plan) -> Element<'a, Message> {
+    let Plan { narrow, side, .. } = plan;
     let room = size.width - 2.0 * side;
 
-    let cards = scrollable(
-        container(cards(app, look))
-            .width(Length::Fill)
-            // Room for the ring of the last row and for the bar.
-            .padding(Padding::ZERO.bottom(look.gap(24.0)).right(14.0)),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .style(pieces::scroll_style(look));
     let button = rescue(app, look, narrow);
+    // Words instead of cards keep the height they need.
+    let has_cards = match app.home.listing() {
+        Some(Listing::Ready(nodes)) => !nodes.is_empty(),
+        Some(_) => false,
+        None => app.home.folder.is_none() && !matches!(app.status, Some(Err(_))),
+    };
+    let row = look.card().height + look.px(GAP);
+    let shown = plan.rows as f32 * row - look.px(GAP);
+    let grid = container(cards(app, look))
+        .width(Length::Fill)
+        .padding(Padding::ZERO.right(SCROLLBAR));
+    let grid: Element<'a, Message> = if plan.is_long {
+        container(grid)
+            .max_height(if has_cards { shown } else { f32::INFINITY })
+            .clip(true)
+            .into()
+    } else {
+        let height = if has_cards {
+            Length::Fixed(shown)
+        } else {
+            Length::Fill
+        };
+        scrollable(grid)
+            .id(CARDS)
+            .on_scroll(|view| HomeMessage::AtEnd(view.relative_offset().y >= 0.99).into())
+            .width(Length::Fill)
+            .height(height)
+            .style(pieces::scroll_style(look))
+            .into()
+    };
+    let more = (plan.hidden > 0 && !app.home.at_end).then(|| {
+        let key = if app.home.folder.is_some() {
+            "items_more"
+        } else {
+            "folders_more"
+        };
+        let label = count(key, plan.hidden as u64);
+        let message = HomeMessage::MoreRows(plan.rows as f32 * row);
+        let color = look.text_in(look.heading, look.ground);
+        // The first letter stands under the cards.
+        pieces::link(look, label, 12, color, Some(message.into())).padding(FLUSH)
+    });
+    let below = row![]
+        .push(more)
+        .push(left_out(app, look))
+        .spacing(look.gap(10.0));
+    let cards = column![grid, below].spacing(look.gap(8.0));
 
     let content: Element<'a, Message> = if narrow {
         column![cards, button].spacing(look.gap(4.0)).into()
     } else {
         row![
-            cards,
+            cards.width(Length::Fill),
             container(button).padding(Padding::ZERO.top(look.px(4.0)))
         ]
         .spacing(look.gap(20.0))
         .into()
     };
     let ground = look.ground;
-    container(column![title(app, look, room), content].spacing(look.gap(22.5) - LINK.bottom))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding(Padding {
-            top: look.gap(28.8) - LINK.top,
-            right: side,
-            bottom: if narrow { look.gap(12.0) } else { 0.0 },
-            left: side,
-        })
-        .style(move |_theme: &Theme| container::background(ground))
+    container(
+        column![title(app, look, room, narrow), content].spacing(look.gap(22.5) - LINK.bottom),
+    )
+    .width(Length::Fill)
+    .height(if plan.is_long {
+        Length::Shrink
+    } else {
+        Length::Fill
+    })
+    .padding(Padding {
+        top: look.gap(28.8) - LINK.top + plan.spare / 2.0,
+        right: side,
+        bottom: if narrow { look.gap(12.0) } else { 0.0 },
+        left: side,
+    })
+    .style(move |_theme: &Theme| container::background(ground))
+    .into()
+}
+
+/// The title, and the disks to choose from when there are several: the window
+/// shows the past of one at a time.
+fn title<'a>(app: &'a App, look: &Look, room: f32, narrow: bool) -> Element<'a, Message> {
+    let disks = app
+        .status()
+        .filter(|status| status.destinations.len() > 1)
+        .map(|status| {
+            let count = status.destinations.len() as f32;
+            let share = room * if narrow { 1.0 } else { 0.4 } / count - look.px(24.0 + 8.0);
+            row(status.destinations.iter().map(|one| {
+                let one = &one.destination;
+                let name = fit(
+                    &one.name,
+                    look.typo.regular,
+                    look.typo.sz(13),
+                    share.max(look.px(20.0)),
+                    1,
+                );
+                let chosen = app.home.destination.as_ref() == Some(&one.id);
+                let message = HomeMessage::Show(one.id.clone()).into();
+                pieces::choice(look, &name, chosen, message, look.ground).into()
+            }))
+            .spacing(look.gap(8.0))
+        });
+    let words = heading(app, look, room);
+    if narrow {
+        return column![words].push(disks).into();
+    }
+    row![container(words).width(Length::Fill)]
+        .push(disks)
+        .align_y(Vertical::Center)
         .into()
 }
 
+/// `le 12 décembre`, for the copy the handle is on.
+fn when(app: &App) -> Option<String> {
+    let date = app.home.past.date()?;
+    Some(date::on_day(date, app.now.date()))
+}
+
+/// The title of the first level.
+fn plain_heading(app: &App) -> String {
+    let key = match (when(app), app.status()) {
+        (Some(when), _) => return t_with("folders_title", &[("when", &when)]),
+        (None, Some(_)) if is_copying(app) => "folders_copying",
+        (None, Some(_)) => "folders_first",
+        (None, None) => "folders_reading",
+    };
+    t(key).to_string()
+}
+
 /// "Your folders, as they were on 12 December", or the way to the open folder.
-fn title<'a>(app: &'a App, look: &Look, room: f32) -> Element<'a, Message> {
-    let heading = look.text_in(look.heading, look.ground);
+fn heading<'a>(app: &'a App, look: &Look, room: f32) -> Element<'a, Message> {
+    let color = look.text_in(look.heading, look.ground);
     // The links of a path have a margin of their own. Plain titles get the
     // same height, so opening a folder moves nothing.
     let plain = |text: String| {
-        container(words(look, text, 19, Weight::Bold, heading))
+        container(words(look, text, 19, Weight::Bold, color))
             .padding(Padding::ZERO.top(LINK.top).bottom(LINK.bottom))
             .into()
     };
-    let Some(date) = app.home.past.date() else {
-        let key = match app.status() {
-            Some(_) => "folders_first",
-            None => "folders_reading",
-        };
-        return plain(t(key).to_string());
-    };
-    let when = date::on_day(date, app.now.date());
     let trail = app.trail();
-    let Some(((name, _), parents)) = trail.split_last() else {
-        return plain(t_with("folders_title", &[("when", &when)]));
+    let (Some(when), Some(((name, _), parents))) = (when(app), trail.split_last()) else {
+        return plain(plain_heading(app));
     };
 
     let size = look.typo.sz(19);
@@ -146,7 +348,7 @@ fn title<'a>(app: &'a App, look: &Look, room: f32) -> Element<'a, Message> {
         )
     };
     // The first letter stands where the title was.
-    let all = link(t("folders_all"), None).padding(Padding { left: 0.0, ..LINK });
+    let all = link(t("folders_all"), None).padding(FLUSH);
     line = line.push(all).push(slash());
     // A deep path keeps its end, which is where the user is.
     let hidden = parents.len().saturating_sub(2);
@@ -164,7 +366,7 @@ fn title<'a>(app: &'a App, look: &Look, room: f32) -> Element<'a, Message> {
             t_with("folders_inside", &[("name", &name), ("when", &when)]),
             19,
             Weight::Bold,
-            heading,
+            color,
         ))
         .padding(LINK),
     );
@@ -205,20 +407,36 @@ fn cards<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
                 kind: Kind::Folder,
                 card: Card::Plain,
                 name: name.to_string_lossy().into_owned(),
-                below: t("card_not_yet").to_string(),
+                below: t(if is_copying(app) {
+                    "card_copying"
+                } else {
+                    "card_not_yet"
+                })
+                .to_string(),
                 below_color: None,
             };
             card.show(look, None, |press| press)
         }));
     }
-    cards.extend(left_out(app, look));
     grid(look, cards)
+}
+
+fn is_copying(app: &App) -> bool {
+    matches!(&app.activity, Activity::Running(Some(running)) if running.task == Job::Copy)
 }
 
 /// The settings or the history cannot be read: what the system says, for
 /// whoever wants to repair the file. Nothing is written over it.
 fn unreadable<'a>(look: &Look, failure: &Failure) -> Element<'a, Message> {
     let detail = explain(failure).detail.unwrap_or_default();
+    let folder = match failure {
+        Failure::Unreadable { path, .. } => Path::new(path).parent(),
+        _ => None,
+    };
+    let show = folder.map(|folder| {
+        let message = Message::ShowFile(folder.to_path_buf());
+        pieces::button_on(look, t("open_its_folder"), Some(message), look.ground)
+    });
     column![
         words(
             look,
@@ -234,12 +452,14 @@ fn unreadable<'a>(look: &Look, failure: &Failure) -> Element<'a, Message> {
             Weight::Plain,
             look.text_in(look.heading, look.ground)
         ),
-        pieces::button_on(
+        row![pieces::button_on(
             look,
             t("copy_details"),
             Some(Message::CopyText(detail.clone())),
             look.ground
-        ),
+        )]
+        .push(show)
+        .spacing(look.gap(8.0)),
     ]
     .spacing(look.gap(10.0))
     .into()
@@ -267,20 +487,22 @@ fn root_card<'a>(app: &App, look: &Look, root: &Root, first: bool) -> Element<'a
             press
         });
     }
-    let below = root
-        .files
-        .map_or_else(|| "…".to_string(), |files| files_on_card(look, files));
+    let below = match root.files {
+        Some(files) => files_on_card(look, files),
+        None if root.counting => "…".to_string(),
+        None => t("card_unknown").to_string(),
+    };
     folder_card(app, look, &root.path, name, below, first)
 }
 
-/// `2 104 fichiers`, or the number alone when there is no room for the word.
+/// `2 104 fichiers`, or `3,4 M fichiers` when there is no room for that.
 pub(super) fn files_on_card(look: &Look, files: u64) -> String {
     let words = count("files", files);
     let (font, size) = (look.typo.regular, look.typo.sz(11));
     if measure(&words, font, size, f32::INFINITY).width <= card_room(look) {
         words
     } else {
-        number(files)
+        files_in_short(files)
     }
 }
 
@@ -336,7 +558,7 @@ fn inside<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
         .align_y(Vertical::Center)
         .into(),
         Some(Listing::Failed(failure)) => {
-            let explanation = explain(failure);
+            let explanation = explain_here(failure);
             let again = app.home.folder.clone().map(|folder| {
                 pieces::button_on(
                     look,
@@ -420,27 +642,68 @@ fn node_card<'a>(app: &App, look: &Look, node: &Node, first: bool) -> Element<'a
 fn left_out<'a>(app: &App, look: &Look) -> Option<Element<'a, Message>> {
     let settings = app.settings()?;
     let scan = &app.around.scan;
-    if !settings.skip_caches || scan.caches.is_empty() {
+    if app.home.folder.is_some() || !settings.skip_caches || scan.caches.is_empty() {
         return None;
     }
     let new = scan.unseen(settings).count() as u64;
     let bytes = scan.caches.iter().map(|cache| cache.bytes).sum();
-    let card = CardFace {
-        kind: Kind::Folder,
-        card: Card::Apart,
-        name: t("card_left_out").to_string(),
-        below: if new > 0 {
-            count("caches_new", new)
-        } else {
-            size_of(bytes)
-        },
-        below_color: (new > 0).then_some(look.warning),
+    let (label, color) = if new > 0 {
+        (count("left_out_link_new", new), look.warning)
+    } else {
+        let size = size_of(bytes);
+        (t_with("left_out_link", &[("size", &size)]), look.muted)
     };
-    Some(
-        card.show(look, Some(t("card_left_out_what").to_string()), |press| {
-            press.on_press(HomeMessage::Panel(Panel::LeftOut).into())
-        }),
+    let link = pieces::link(
+        look,
+        label,
+        12,
+        look.text_in(color, look.ground),
+        Some(HomeMessage::Panel(Panel::LeftOut).into()),
     )
+    .padding(FLUSH);
+    Some(pieces::with_tip(
+        look,
+        link,
+        t("card_left_out_what").to_string(),
+    ))
+}
+
+/// The height of a line in a name of two lines, so that it stays clear of the
+/// tick in the corner.
+const CLOSE: f32 = 1.12;
+
+/// A name as a card shows it.
+struct NameOnCard {
+    name: String,
+    size: u16,
+    lines: u8,
+}
+
+/// The largest size at which no word is cut: `Téléchargements` is one of the
+/// most common names there are. A name of two lines is smaller.
+fn name_on_card(look: &Look, name: &str) -> NameOnCard {
+    let room = card_room(look);
+    let bold = look.typo.bold;
+    let width =
+        |word: &str, size: u16| measure(word, bold, look.typo.sz(size), f32::INFINITY).width;
+    let whole = |size: &u16| {
+        name.split_whitespace()
+            .all(|word| width(word, *size) <= room)
+    };
+    let size = [13, 12, 11, 10].into_iter().find(whole).unwrap_or(11);
+    if width(name, size) <= room {
+        return NameOnCard {
+            name: name.to_string(),
+            size,
+            lines: 1,
+        };
+    }
+    let size = size.min(11);
+    NameOnCard {
+        name: fit(name, bold, look.typo.sz(size), room, 2),
+        size,
+        lines: 2,
+    }
 }
 
 /// The words of a card and its drawing.
@@ -475,14 +738,14 @@ impl CardFace {
             )
         };
         let room = card_room(&look);
-        let size = look.typo.sz(13);
-        let name = fit(&self.name, look.typo.bold, size, room, 2);
-        let crowded = measure(&name, look.typo.bold, size, room).height > 2.0 * size;
+        let text = name_on_card(&look, &self.name);
+        let crowded = text.lines > 1;
         let below = fit(&self.below, look.typo.regular, look.typo.sz(11), room, 1);
-        let whole = (name != self.name).then_some(self.name);
+        let whole = (text.name != self.name).then_some(self.name);
 
         let texts = column![
-            words(&look, name, 13, Weight::Bold, name_color)
+            words(&look, text.name, text.size, Weight::Bold, name_color)
+                .line_height(if crowded { CLOSE } else { 1.3 })
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
             words(&look, below, 11, Weight::Plain, below_color),
         ]
@@ -506,30 +769,8 @@ impl CardFace {
         if bubble.is_empty() {
             return control(press).into();
         }
-        tooltip(
-            control(press),
-            tip(&look, bubble.join("\n")),
-            tooltip::Position::Bottom,
-        )
-        .gap(6)
-        .delay(std::time::Duration::from_millis(500))
-        .into()
+        pieces::with_tip(&look, control(press), bubble.join("\n"))
     }
-}
-
-/// A word that appears next to the pointer.
-pub(super) fn tip<'a>(look: &Look, text: String) -> Element<'a, Message> {
-    let fill = look.ink;
-    let zoom = look.zoom();
-    container(words(look, text, 11, Weight::Plain, look.on(fill)))
-        .padding(Padding::from([look.gap(6.0), look.gap(10.0)]))
-        .max_width(look.px(320.0))
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(fill.into()),
-            border: border::rounded(6.0 * zoom),
-            ..container::Style::default()
-        })
-        .into()
 }
 
 /// The button on the right, which is also the progress of the restore and the
@@ -539,7 +780,7 @@ fn rescue<'a>(app: &App, look: &Look, narrow: bool) -> Element<'a, Message> {
     let width = if narrow {
         Length::Fill
     } else {
-        Length::Fixed(look.px(BUTTON))
+        Length::Fixed(button_width(look))
     };
     let link =
         |label: String, message: Option<Message>| pieces::link(look, label, 12, muted, message);
@@ -601,9 +842,11 @@ fn rescue<'a>(app: &App, look: &Look, narrow: bool) -> Element<'a, Message> {
                 place(app, look, link)
             };
             (
-                pieces::main_button(look, label, message)
-                    .width(width)
-                    .into(),
+                pieces::with_tip(
+                    look,
+                    pieces::main_button(look, label, message).width(width),
+                    "Ctrl+R".to_string(),
+                ),
                 below,
             )
         }
@@ -613,8 +856,8 @@ fn rescue<'a>(app: &App, look: &Look, narrow: bool) -> Element<'a, Message> {
         button,
         container(below)
             .center_x(width)
-            .height(look.px(24.0))
-            .align_y(Vertical::Center),
+            .height(look.px(34.0))
+            .align_y(Vertical::Top),
     ]
     .spacing(look.gap(6.5))
     .into()
@@ -645,12 +888,11 @@ fn place<'a>(
     match folder {
         Some(folder) => {
             let folder = folder.display().to_string();
-            tooltip(
+            pieces::with_tip(
+                look,
                 link,
-                tip(look, t_with("rescue_into_what", &[("folder", &folder)])),
-                tooltip::Position::Bottom,
+                t_with("rescue_into_what", &[("folder", &folder)]),
             )
-            .into()
         }
         None => link.into(),
     }

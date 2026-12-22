@@ -53,6 +53,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("hours_left_many", "encore {n} h"),
     ("files_one", "{n} fichier"),
     ("files_many", "{n} fichiers"),
+    ("files_short", "{n} fichiers"),
+    ("thousands", "{n}\u{a0}k"),
+    ("millions", "{n}\u{a0}M"),
     ("files_more_one", "{n} autre fichier"),
     ("files_more_many", "{n} autres fichiers"),
     ("files_counted_one", "{n} fichier compté"),
@@ -61,8 +64,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("files_changed_many", "{n} fichiers modifiés"),
     ("files_unread_one", "{n} fichier non lu"),
     ("files_unread_many", "{n} fichiers non lus"),
-    ("folders_missing_one", "{n} dossier introuvable"),
-    ("folders_missing_many", "{n} dossiers introuvables"),
+    ("folders_missing_one", "{n} dossier non copié"),
+    ("folders_missing_many", "{n} dossiers non copiés"),
     ("files_of", "{done} fichiers sur {total}"),
     ("size_of", "{done} sur {total}"),
     // The banner
@@ -71,7 +74,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("state_unreadable", "L’état des copies est illisible"),
     (
         "state_unreadable_what",
-        "Providence ne touche pas à un fichier qu’il ne sait pas lire, et ne copie rien d’ici là. Le système dit\u{a0}:",
+        "Rien n’est écrit par-dessus ce fichier. Le système dit\u{a0}:",
     ),
     ("state_safe", "Tes fichiers sont à l’abri"),
     ("state_safe_on", "Tes fichiers sont à l’abri sur {name}"),
@@ -88,10 +91,14 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("state_missing_one", "{n} dossier est introuvable"),
     ("state_missing_many", "{n} dossiers sont introuvables"),
+    ("state_nothing_from", "Rien n’a été copié de {name}"),
     (
         "state_drop",
         "{name} est passé de {before} fichiers à {after}",
     ),
+    ("more_to_look_at_one", "Et {n} autre chose à regarder."),
+    ("more_to_look_at_many", "Et {n} autres choses à regarder."),
+    ("state_not_copied", "{name} n’est pas encore copié"),
     (
         "state_first_waits",
         "Tes fichiers ne sont pas encore copiés",
@@ -107,7 +114,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("state_failed", "Tes fichiers ne sont pas à l’abri"),
     (
         "state_timer_dead",
-        "Les copies automatiques ne tournent pas. Ouvre ceci pour les réparer.",
+        "Les copies automatiques ne tournent pas.",
+    ),
+    (
+        "state_timer_none",
+        "Rien ne peut lancer les copies tout seul ici. Seul «\u{a0}Copier maintenant\u{a0}» fait une copie.",
     ),
     ("state_nothing", "Aucun disque ne reçoit tes copies"),
     (
@@ -117,7 +128,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("running_starts", "La copie va démarrer"),
     (
         "running_starts_what",
-        "Tu peux fermer cette fenêtre, elle continue sans elle.",
+        "Tu peux fermer cette fenêtre, la copie continue.",
     ),
     ("running_closing", "Préparation de l’étape suivante."),
     ("running_copy", "Copie en cours"),
@@ -139,17 +150,29 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("back", "Retour"),
     ("close", "Fermer"),
     ("copy", "Copier"),
-    ("look", "Voir"),
+    ("open_folder", "Ouvrir"),
     ("copy_details", "Copier les détails"),
     ("copy_names", "Copier les noms"),
     ("cannot_show", "Impossible d’ouvrir {folder}."),
+    ("list_unread", "La liste des copies n’a pas pu être lue."),
+    (
+        "facts_open",
+        "Les dates, les contrôles et les erreurs ({key})",
+    ),
     // The folders of a date
     ("folders_title", "Tes dossiers, tels qu’ils étaient {when}"),
     ("folders_inside", "{name}, {when}"),
     ("folders_all", "Dossiers"),
     ("folders_first", "Tes dossiers, avant la première copie"),
+    ("folders_copying", "Tes dossiers, pendant la première copie"),
     ("folders_reading", "Tes dossiers"),
+    ("folders_more_one", "{n} autre dossier"),
+    ("folders_more_many", "{n} autres dossiers"),
+    ("items_more_one", "{n} de plus"),
+    ("items_more_many", "{n} de plus"),
     ("card_not_yet", "à copier"),
+    ("card_copying", "copie en cours"),
+    ("card_unknown", "nombre inconnu"),
     ("card_missing", "introuvable"),
     (
         "card_missing_what",
@@ -160,15 +183,21 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("card_link", "lien"),
     ("card_modified", "Modifié le {day}"),
     ("card_more", "Afficher la suite"),
-    ("card_left_out", "Laissés de côté"),
+    ("left_out_link", "Laissés de côté\u{a0}: {size}"),
+    (
+        "left_out_link_new_one",
+        "Laissés de côté\u{a0}: {n} nouveau",
+    ),
+    (
+        "left_out_link_new_many",
+        "Laissés de côté\u{a0}: {n} nouveaux",
+    ),
     (
         "card_left_out_what",
         "Les dossiers de cache qui ne sont pas dans les copies",
     ),
-    ("caches_new_one", "{n} nouveau"),
-    ("caches_new_many", "{n} nouveaux"),
-    ("ticked_inside_one", "{n} choisi dedans"),
-    ("ticked_inside_many", "{n} choisis dedans"),
+    ("ticked_inside_one", "{n} dedans"),
+    ("ticked_inside_many", "{n} dedans"),
     ("listing_reads", "Ouverture du dossier"),
     ("listing_empty", "Rien ici à cette date."),
     (
@@ -183,7 +212,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("rescue_files_many", "Récupérer {n} fichiers"),
     ("rescue_items_one", "Récupérer {n} élément"),
     ("rescue_items_many", "Récupérer {n} éléments"),
-    ("rescue_choose", "clique sur un dossier pour le choisir"),
+    (
+        "rescue_choose",
+        "clique sur un dossier pour le choisir, double-clique pour l’ouvrir",
+    ),
     ("rescue_nothing_yet", "après la première copie"),
     ("rescue_into_new", "dans un nouveau dossier"),
     ("rescue_into", "dans un nouveau dossier de {name}"),
@@ -210,6 +242,14 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "rescue_kept",
         "Ce qui est revenu est dans {folder}. Ce dossier n’est pas complet.",
+    ),
+    (
+        "rescue_elsewhere",
+        "Fais de la place, ou choisis un autre endroit sous le bouton.",
+    ),
+    (
+        "rescue_other_place",
+        "Choisis un autre endroit sous le bouton.",
     ),
     ("pick_into", "Où mettre le dossier avec tes fichiers"),
     // The timeline
@@ -244,11 +284,21 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("missing_folder", "{path} est introuvable"),
     (
         "missing_folder_todo",
-        "S’il est sur un disque, branche-le. Si tu l’as supprimé, retire-le de la liste dans les Préférences. Les copies précédentes l’ont encore.",
+        "S’il est sur un disque, branche-le. Si tu l’as supprimé, retire-le de la liste. Les copies précédentes l’ont encore.",
     ),
+    ("missing_folder_remove", "Retirer de la liste"),
     (
         "drop_todo",
         "Si tu n’as pas retiré ces fichiers toi-même, reviens à une date plus ancienne pour les retrouver.",
+    ),
+    ("drop_accept", "C’est voulu"),
+    (
+        "nothing_from_todo",
+        "Ce dossier contient des fichiers, et la dernière copie n’en a aucun. Vérifie que tu as le droit de le lire, et ce que les Préférences laissent de côté.",
+    ),
+    (
+        "not_copied_todo",
+        "Il est dans la liste depuis la dernière copie. La prochaine le prendra.",
     ),
     (
         "unread_todo",
@@ -284,7 +334,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("left_out_title", "Laissés de côté"),
     (
         "left_out_what",
-        "Ces dossiers se déclarent comme des caches\u{a0}: un programme peut les refaire. Certains le disent par erreur, alors parcours la liste.",
+        "Ces dossiers se déclarent comme des caches\u{a0}: un programme peut les refaire. Certains le disent par erreur, alors parcours la liste. Pour en copier un, il faut les copier tous\u{a0}: désactive ce réglage.",
     ),
     ("left_out_none", "Rien n’est laissé de côté."),
     ("skip_caches", "Laisser les caches de côté"),
@@ -304,7 +354,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("setup_first", "Rien n’est encore protégé"),
     (
         "setup_first_what",
-        "Trois questions, puis les copies se font sans toi.",
+        "Trois étapes, puis les copies se font sans toi.",
     ),
     ("setup_more", "Un endroit de plus pour tes copies"),
     (
@@ -315,6 +365,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("step_disk", "Le disque"),
     ("step_sheet", "La fiche de secours"),
     ("step_first_copy", "Première copie"),
+    ("step_folders_short", "Dossiers"),
+    ("step_disk_short", "Disque"),
+    ("step_sheet_short", "Fiche"),
+    ("step_first_copy_short", "Copie"),
     ("ask_folders", "Que veux-tu protéger\u{a0}?"),
     (
         "ask_folders_what",
@@ -331,6 +385,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "ask_disk_what",
         "Sur un autre disque que tes fichiers\u{a0}: un disque qui lâche ne doit pas emporter les deux.",
     ),
+    ("no_disk", "Branche un disque externe, il apparaîtra ici."),
     ("card_other_disk", "Un autre endroit"),
     ("card_other_disk_what", "parcourir"),
     ("card_free", "{size} libres"),
@@ -338,9 +393,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("copies_go", "Les copies iront dans {path}"),
     (
         "copies_there",
-        "Il y a déjà des copies ici. Tape le mot de passe de leur fiche de secours.",
+        "Il y a déjà des copies ici. Tape le mot de passe de leur fiche de secours, ou choisis un autre endroit pour repartir de zéro.",
     ),
     ("disk_name", "Nom de ce disque"),
+    ("disk_kind", "Ce disque est"),
     (
         "disk_same",
         "C’est le disque où sont tes fichiers. S’il lâche, les copies partent avec eux.",
@@ -373,7 +429,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("sheet_right", "C’est le bon. La fiche est lisible."),
     (
         "sheet_wrong",
-        "Ce n’est pas le même mot de passe. Compare avec la fiche.",
+        "Le groupe {n} est différent. Compare avec la fiche.",
     ),
     ("continue", "Continuer"),
     ("start_first_copy", "Lancer la première copie"),
@@ -397,8 +453,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "restic_version",
         "Providence a besoin de la version {version} ou d’une plus récente.",
     ),
-    ("restic_again", "Regarder encore"),
-    ("restic_pick", "Choisir son fichier"),
+    ("restic_again", "Vérifier à nouveau"),
+    ("restic_pick", "Indiquer où est restic"),
     // The recovery sheet on the screen
     ("sheet_open", "Fiche de secours"),
     ("sheet_panel", "Fiche de secours pour {name}"),
@@ -442,10 +498,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "folder_gone",
         "Introuvable. Les copies déjà faites l’ont encore.",
     ),
-    ("section_left_out", "Laissé de côté"),
+    ("section_left_out", "Laissés de côté"),
     (
         "left_out_desc",
-        "Un dossier, ou un nom comme *.iso ou node_modules, laissé alors de côté partout.",
+        "Ajoute un dossier, ou un nom comme *.iso\u{a0}: il ne sera copié nulle part.",
     ),
     ("type_exclusion", "une adresse, ou un nom comme *.iso"),
     (
@@ -542,9 +598,23 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "preferences_about_settings",
         "Réglages des copies\u{a0}: {path}",
     ),
+    ("preferences_about_keys", "Touches"),
+    ("keys_tab", "contrôle suivant ou précédent"),
+    ("keys_space", "choisir un dossier ou un fichier"),
+    ("keys_enter", "ouvrir un dossier, ou appuyer sur un bouton"),
+    ("keys_up", "remonter d’un dossier"),
+    ("keys_step", "copie précédente ou suivante"),
+    ("keys_month", "un mois en arrière ou en avant"),
+    ("keys_ends", "première ou dernière copie"),
+    ("keys_copy", "copier maintenant"),
+    ("keys_rescue", "récupérer ce qui est choisi"),
+    ("keys_facts", "dates, contrôles et erreurs"),
+    ("keys_preferences", "cette page"),
+    ("keys_again", "tout relire"),
+    ("keys_close", "fermer ce qui est devant"),
     (
-        "preferences_about_keys",
-        "Touches\u{a0}: flèches pour remonter le temps, Espace pour choisir, Entrée pour ouvrir, Retour arrière pour remonter, Ctrl+B pour copier, Ctrl+R pour récupérer, Ctrl+I pour le détail, Ctrl+virgule pour cette page.",
+        "key_names",
+        "Tab, Maj+Tab|Espace|Entrée|Retour arrière|Gauche, Droite|Page précédente, suivante|Début, Fin|Ctrl+B|Ctrl+R|Ctrl+I|Ctrl+,|F5|Échap",
     ),
     // What went wrong, and what to do about it
     (
@@ -555,6 +625,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "failure_absent_todo",
         "Branche-le. La copie démarre dans l’heure.",
     ),
+    ("here_absent", "Branche-le, puis réessaie."),
     (
         "failure_keyring_locked",
         "Le trousseau du système est verrouillé, le mot de passe des copies ne peut pas être lu.",
@@ -563,6 +634,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "failure_keyring_locked_todo",
         "Déverrouille-le, ou ouvre ta session. Nouvel essai dans l’heure.",
     ),
+    ("here_keyring", "Déverrouille-le, puis réessaie."),
     (
         "failure_keyring_none",
         "Aucun trousseau du système ne répond.",
@@ -576,6 +648,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "failure_busy_todo",
         "Rien à faire. Nouvel essai dans l’heure.",
     ),
+    ("here_busy", "Attends qu’il ait fini, puis réessaie."),
     ("failure_stopped", "Tu l’as arrêté."),
     (
         "failure_stopped_todo",
@@ -616,8 +689,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "failure_wrong_password_todo",
-        "Tape celui de la fiche de secours.",
+        "Tape celui de la fiche de secours. Si un autre disque est branché au même endroit, remets le bon.",
     ),
+    ("here_password", "Tape celui de la fiche de secours."),
     (
         "failure_wrong_disk",
         "Les copies à cette adresse ne sont pas celles faites d’ici.",
@@ -630,6 +704,18 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "failure_full_todo",
         "Fais de la place, ou choisis un disque plus grand. Les copies déjà faites sont intactes.",
+    ),
+    (
+        "here_full",
+        "Fais de la place, ou choisis un autre endroit.",
+    ),
+    (
+        "failure_home_full",
+        "Le disque de cet ordinateur est plein.",
+    ),
+    (
+        "failure_home_full_todo",
+        "Fais-y de la place\u{a0}: Providence et restic en ont besoin pour travailler. Les copies déjà faites sont intactes.",
     ),
     ("failure_read_only", "Impossible d’écrire sur le disque."),
     (
@@ -650,7 +736,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "failure_different_todo",
-        "Ne compte pas sur ce seul disque. Ajoute une autre destination et lance une copie.",
+        "Ne compte pas sur ce seul disque. Ajoute un autre disque et lance une copie.",
     ),
     (
         "failure_incomplete",
@@ -663,18 +749,29 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("failure_damaged", "Une partie des copies est abîmée."),
     (
         "failure_damaged_todo",
-        "Le disque est peut-être en train de lâcher. Ajoute une autre destination et lance une copie.",
+        "Le disque est peut-être en train de lâcher. Ajoute un autre disque et lance une copie.",
     ),
     ("failure_restic", "restic a échoué avec le code {code}."),
     (
         "failure_restic_todo",
         "Son message est dans les détails. Nouvel essai dans l’heure.",
     ),
+    ("here_details", "Son message est dans les détails."),
     (
         "failure_file",
         "Un fichier ou un programme de cet ordinateur n’a pas pu être utilisé.",
     ),
     ("failure_file_todo", "Les détails disent lequel."),
+    ("failure_unreadable", "{path} est illisible."),
+    (
+        "failure_unreadable_todo",
+        "Remets-le depuis une copie, ou déplace-le pour repartir de zéro.",
+    ),
+    (
+        "failure_unreadable_stops",
+        "Tant qu’il est illisible, rien n’est copié.",
+    ),
+    ("open_its_folder", "Ouvrir son dossier"),
     // A folder that was not accepted
     ("refusal_not_a_folder", "Ce n’est pas un dossier."),
     (
@@ -685,6 +782,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "refusal_copied",
         "Ce dossier est déjà dans la liste, ou en recouvre un qui y est.",
+    ),
+    (
+        "refusal_chosen_inside",
+        "Ce dossier est à copier, ou en contient un qui l’est. Retire d’abord celui-là de la liste des dossiers.",
     ),
     // Notifications
     (
@@ -708,6 +809,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Branche le disque pour faire une nouvelle copie.",
     ),
     ("notice_open", "Ouvre Providence pour savoir pourquoi."),
+    ("notice_trouble", "Providence ne peut pas faire son travail"),
     // The recovery sheet
     (
         "sheet_title",

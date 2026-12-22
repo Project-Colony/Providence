@@ -6,7 +6,9 @@
 //! mount point.
 
 use super::disk;
+use super::exclusion::Exclusion;
 use super::failure::Failure;
+use super::files;
 use super::keyring;
 use super::password::Password;
 use super::places::Places;
@@ -45,6 +47,10 @@ pub enum Refusal {
     AlreadyUsed,
     /// A chosen folder contains the other, or is the same.
     AlreadyCopied,
+    /// Not something that can be left out: neither an address nor a name.
+    NotARule,
+    /// A folder to leave out, with a chosen folder in it.
+    HoldsAChosenFolder,
 }
 
 /// Looks at a folder for the copies. Writes nothing.
@@ -94,18 +100,39 @@ pub fn folder_to_copy(folder: &Path, settings: &Settings) -> Result<PathBuf, Ref
     if settings.folders.iter().any(overlaps) {
         return Err(Refusal::AlreadyCopied);
     }
+    let of_copies = |other: &Destination| folder.starts_with(&other.path);
+    if settings.destinations.iter().any(of_copies) {
+        return Err(Refusal::AlreadyUsed);
+    }
     Ok(folder)
 }
 
-/// A folder that exists, with its real path: restic copies a symbolic link and
-/// not what is behind it.
+/// Checks something to leave out, and gives back the rule to keep.
+pub fn rule_to_leave_out(text: &str, settings: &Settings) -> Result<Exclusion, Refusal> {
+    let path = Path::new(text.trim());
+    // The folders are kept under their real address, so this one must be too.
+    // Not further than its parent: a link is left out, not what it leads to.
+    let real = path
+        .parent()
+        .filter(|_| path.is_absolute())
+        .and_then(|parent| files::real_path(parent).ok())
+        .zip(path.file_name())
+        .map(|(parent, name)| parent.join(name).to_string_lossy().into_owned());
+    let rule = Exclusion::parse(real.as_deref().unwrap_or(text)).ok_or(Refusal::NotARule)?;
+    if settings.folders.iter().any(|folder| rule.holds(folder)) {
+        return Err(Refusal::HoldsAChosenFolder);
+    }
+    Ok(rule)
+}
+
+/// A folder that exists, under its real address: restic copies a symbolic link
+/// and not what is behind it.
 fn plain_folder(folder: &Path) -> Result<PathBuf, Refusal> {
-    let folder = if folder.is_symlink() {
-        folder.canonicalize().map_err(|_| Refusal::NotAFolder)?
-    } else {
-        folder.to_path_buf()
-    };
-    if !folder.is_absolute() || !folder.is_dir() {
+    if !folder.is_absolute() {
+        return Err(Refusal::NotAFolder);
+    }
+    let folder = files::real_path(folder).map_err(|_| Refusal::NotAFolder)?;
+    if !folder.is_dir() {
         return Err(Refusal::NotAFolder);
     }
     if folder.to_str().is_none_or(|text| text.contains('\n')) {
@@ -135,7 +162,8 @@ pub fn destination(name: String, path: PathBuf, disk: DiskKind) -> io::Result<De
 ///
 /// The password is in the keyring, and read back, before the repository
 /// exists: there is never a repository that nobody can open. Called again
-/// after an interruption, it picks up where it was.
+/// after an interruption, it picks up where it was: with the same password,
+/// and with a new repository if the first one never got further than its key.
 pub fn create_repository(
     places: &Places,
     settings: &Settings,
@@ -143,7 +171,7 @@ pub fn create_repository(
     cancel: &Cancel,
 ) -> Result<String, Failure> {
     let restic = Restic::find(settings.restic.as_deref())?;
-    let password = match keyring::load(&destination.id) {
+    let password = match keyring::load(&destination.id, cancel) {
         Err(Failure::PasswordMissing) => {
             let password = Password::generate()?;
             keyring::store(&destination.id, &password)?;
@@ -158,6 +186,7 @@ pub fn create_repository(
         cache: places.restic_cache(),
     };
     if !repository::is_present(&destination.path) {
+        repository::clear_unborn(&destination.path)?;
         repository.create(cancel)?;
     }
     repository.id(cancel)
@@ -259,5 +288,76 @@ mod tests {
         assert_eq!(chosen("a/b"), Err(Refusal::AlreadyCopied));
         assert_eq!(chosen(""), Err(Refusal::AlreadyCopied));
         assert_eq!(chosen("ab"), Ok(root.join("ab")));
+    }
+
+    /// `is_symlink` follows a link whose name ends with a slash, and restic then
+    /// copied the link alone.
+    #[cfg(unix)]
+    #[test]
+    fn one_folder_has_one_address_however_it_is_typed() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join("files/a")).unwrap();
+        std::os::unix::fs::symlink(root.join("files"), root.join("link")).unwrap();
+        let settings = Settings::default();
+
+        for typed in [
+            "files",
+            "files/",
+            "files/a/..",
+            "link",
+            "link/",
+            "./files//",
+        ] {
+            let typed = format!("{}/{typed}", root.display());
+            let folder = folder_to_copy(Path::new(&typed), &settings).unwrap();
+            assert_eq!(
+                folder.as_os_str(),
+                root.join("files").as_os_str(),
+                "{typed}"
+            );
+            let spot = inspect(Path::new(&typed), &settings).unwrap();
+            assert_eq!(spot.path, root.join("files").join(NAME), "{typed}");
+        }
+        assert_eq!(
+            folder_to_copy(Path::new("files"), &settings),
+            Err(Refusal::NotAFolder)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rule_never_covers_a_chosen_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join("files/build/docs")).unwrap();
+        std::os::unix::fs::symlink(root.join("files"), root.join("link")).unwrap();
+        let mut settings = Settings {
+            folders: vec![root.join("files/build")],
+            ..Settings::default()
+        };
+        let rule = |path: &str, settings: &Settings| {
+            let text = format!("{}/{path}", root.display());
+            rule_to_leave_out(&text, settings).map(|rule| rule.as_str().to_string())
+        };
+
+        for around in ["files/build", "files/build/", "files", "link/build"] {
+            assert_eq!(rule(around, &settings), Err(Refusal::HoldsAChosenFolder));
+        }
+        let docs = root.join("files/build/docs").display().to_string();
+        assert_eq!(rule("link/build/docs/", &settings), Ok(docs));
+        assert_eq!(
+            rule_to_leave_out("build", &settings).unwrap().as_str(),
+            "build"
+        );
+        assert_eq!(rule_to_leave_out("a/b", &settings), Err(Refusal::NotARule));
+
+        let copies = destination("d".into(), root.join("files"), DiskKind::Removable);
+        settings.folders.clear();
+        settings.destinations = vec![copies.unwrap()];
+        assert_eq!(
+            folder_to_copy(&root.join("files/build"), &settings),
+            Err(Refusal::AlreadyUsed)
+        );
     }
 }

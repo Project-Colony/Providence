@@ -62,9 +62,12 @@ pub enum RestoreLine {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "message_type", rename_all = "snake_case")]
 pub enum ErrorLine {
-    /// One file could not be read or written; `item` is its path.
+    /// One file could not be read or written; `item` is its path. A copy meets
+    /// it twice, `during` its count and the copy itself.
     Error {
         error: ErrorDetail,
+        #[serde(default)]
+        during: String,
         #[serde(default)]
         item: String,
     },
@@ -121,4 +124,6 @@ pub struct ListLine<'a> {
     pub size: u64,
     #[serde(default)]
     pub mtime: Option<Timestamp>,
+    #[serde(default)]
+    pub ctime: Option<Timestamp>,
 }

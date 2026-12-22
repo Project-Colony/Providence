@@ -2,6 +2,8 @@
 //! all the time ends up ignored.
 
 use super::due::{State, Verdict, days_since};
+use super::failure::Failure;
+use super::history::Copy;
 use super::settings::{Destination, DiskKind};
 use crate::i18n::{t, t_with};
 use crate::wording;
@@ -60,9 +62,54 @@ pub fn for_verdict(
     })
 }
 
-/// Shows a notification.
+/// What to tell about a copy that was made and misses most of a folder. As soon
+/// as it happens, then every week until the files are back or the user accepts
+/// it: nobody opens the window every day.
+pub fn for_losses(copy: &Copy, last: Option<Timestamp>, now: &ZonedDateTime) -> Option<Notice> {
+    const AGAIN: i32 = 7;
+    let is_new = copy
+        .drops
+        .iter()
+        .any(|drop| last.is_none_or(|last| drop.since > last));
+    let too_soon = |last| (0..AGAIN).contains(&days_since(last, now));
+    if !is_new && last.is_some_and(too_soon) {
+        return None;
+    }
+    let (title, body) = if let Some(drop) = copy.drops.first() {
+        (wording::state::drop(drop), "drop_todo")
+    } else {
+        let folder = copy.nothing_from.first()?;
+        (wording::state::nothing_from(folder), "nothing_from_todo")
+    };
+    Some(Notice {
+        title,
+        body: t(body).to_string(),
+        urgent: false,
+    })
+}
+
+/// What to tell when a pass cannot do its work at all.
+pub fn for_trouble(failure: &Failure) -> Notice {
+    Notice {
+        title: t("notice_trouble").to_string(),
+        body: wording::sentence(failure),
+        urgent: true,
+    }
+}
+
+/// Shows a notification. A service that does not answer is given up: the pass
+/// that waits for it holds the lock, and no copy would be made any more.
 #[cfg(target_os = "linux")]
 pub fn show(notice: &Notice) -> Result<(), String> {
+    use super::{patience, restic::Cancel};
+    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+    let notice = notice.clone();
+    patience::within(PATIENCE, &Cancel::default(), move || send(&notice))
+        .unwrap_or_else(|| Err("the notification service does not answer".into()))
+}
+
+#[cfg(target_os = "linux")]
+fn send(notice: &Notice) -> Result<(), String> {
     use notify_rust::{Notification, Urgency};
     Notification::new()
         .appname(crate::NAME)
@@ -88,7 +135,7 @@ pub fn show(notice: &Notice) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::failure::Failure;
+    use crate::engine::history::Drop;
 
     fn told(disk: DiskKind, state: State, days: i32, last: Option<&str>) -> Option<Notice> {
         let destination = Destination {
@@ -104,6 +151,7 @@ mod tests {
             state,
             days,
             reason: Some(Failure::DestinationAbsent),
+            not_copied: Vec::new(),
         };
         let last = last.map(|at| at.parse().unwrap());
         let now = "2026-12-20T18:00[UTC]".parse().unwrap();
@@ -128,6 +176,27 @@ mod tests {
             assert!(told(fixed, state, 4, yesterday).is_some());
             assert!(told(fixed, state, 4, future).is_some());
         }
+    }
+
+    #[test]
+    fn lost_files_are_told_at_once_then_every_week() {
+        let mut copy = Copy::default();
+        let now = "2026-12-20T18:00[UTC]".parse().unwrap();
+        let told =
+            |copy: &Copy, last: &str| for_losses(copy, Some(last.parse().unwrap()), &now).is_some();
+        assert_eq!(for_losses(&copy, None, &now), None);
+
+        copy.drops.push(Drop {
+            path: "/home/lin/Photos".into(),
+            before: 8911,
+            after: 12,
+            since: "2026-12-15T03:00:00Z".parse().unwrap(),
+        });
+        let first = for_losses(&copy, None, &now).unwrap();
+        assert!(first.title.contains("Photos") && first.title.contains("12"));
+        assert!(told(&copy, "2026-12-15T02:00:00Z"), "a new loss");
+        assert!(!told(&copy, "2026-12-15T03:01:00Z"));
+        assert!(told(&copy, "2026-12-13T03:01:00Z"));
     }
 
     #[test]

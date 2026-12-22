@@ -1,7 +1,7 @@
 //! The Copies category of Preferences: folders, what is left out, the disks,
 //! the schedule and restic.
 
-use super::{App, Message, Notice, pick};
+use super::{App, Message, Notice, Page, pick};
 use crate::background;
 use crate::engine::exclusion::Exclusion;
 use crate::engine::restic::Restic;
@@ -36,8 +36,10 @@ pub enum CopiesMessage {
     AddExclusion,
     PickExclusion,
     ExcludeFolder(Option<PathBuf>),
-    RemoveExclusion(usize),
+    RemoveExclusion(Exclusion),
     SkipCaches(bool),
+    /// The files a folder has lost were meant to go.
+    AcceptDrop(String),
     Kind(String, DiskKind),
     Remove(String),
     Keep,
@@ -70,7 +72,7 @@ impl App {
                 folder.map_or_else(Task::none, |folder| self.protect(&folder))
             }
             CopiesMessage::RemoveFolder(folder) => {
-                self.change(|settings| settings.folders.retain(|one| *one != folder))
+                self.change(move |settings| settings.folders.retain(|one| *one != folder))
             }
             CopiesMessage::TypedExclusion(text) => {
                 self.copies.exclusion = text;
@@ -78,25 +80,27 @@ impl App {
                 Task::none()
             }
             CopiesMessage::AddExclusion => {
-                let Some(exclusion) = Exclusion::parse(&self.copies.exclusion) else {
-                    self.copies.refusal = Some(t("exclusion_refused"));
-                    return Task::none();
-                };
-                self.copies.exclusion.clear();
-                self.exclude(exclusion)
+                let typed = pick::typed(&self.copies.exclusion);
+                self.exclude(&typed.to_string_lossy())
             }
             CopiesMessage::PickExclusion => pick::folder(t("pick_exclusion"))
                 .map(|path| CopiesMessage::ExcludeFolder(path).into()),
-            CopiesMessage::ExcludeFolder(folder) => folder
-                .and_then(|folder| Exclusion::parse(&folder.to_string_lossy()))
-                .map_or_else(Task::none, |exclusion| self.exclude(exclusion)),
-            CopiesMessage::RemoveExclusion(index) => self.change(|settings| {
-                if index < settings.exclusions.len() {
-                    settings.exclusions.remove(index);
-                }
-            }),
-            CopiesMessage::SkipCaches(skip) => self.change(|settings| settings.skip_caches = skip),
-            CopiesMessage::Kind(id, disk) => self.change(|settings| {
+            CopiesMessage::ExcludeFolder(folder) => {
+                folder.map_or_else(Task::none, |folder| self.exclude(&folder.to_string_lossy()))
+            }
+            CopiesMessage::RemoveExclusion(rule) => {
+                self.change(move |settings| settings.exclusions.retain(|one| *one != rule))
+            }
+            CopiesMessage::SkipCaches(skip) => {
+                self.change(move |settings| settings.skip_caches = skip)
+            }
+            CopiesMessage::AcceptDrop(folder) => {
+                let now = self.now.timestamp();
+                self.change(move |settings| {
+                    settings.accepted_drops.insert(folder.clone(), now);
+                })
+            }
+            CopiesMessage::Kind(id, disk) => self.change(move |settings| {
                 for one in &mut settings.destinations {
                     if one.id == id {
                         one.disk = disk;
@@ -115,14 +119,14 @@ impl App {
                 self.copies.removing = None;
                 // The password stays in the keyring: the copies stay on the
                 // disk, and nothing else on this computer opens them.
-                self.change(|settings| settings.destinations.retain(|one| one.id != id))
+                self.change(move |settings| settings.destinations.retain(|one| one.id != id))
             }
             CopiesMessage::AddDestination => match self.settings().cloned() {
                 Some(settings) => self.begin_setup(settings),
                 None => Task::none(),
             },
             CopiesMessage::Automatic(automatic) => {
-                let saved = self.change(|settings| settings.automatic = automatic);
+                let saved = self.change(move |settings| settings.automatic = automatic);
                 Task::batch([saved, self.follow_schedule()])
             }
             CopiesMessage::Repair => self.follow_schedule(),
@@ -136,7 +140,7 @@ impl App {
                 pick::file(t("pick_restic")).map(|path| CopiesMessage::Restic(path).into())
             }
             CopiesMessage::Restic(path) => {
-                let saved = self.change(|settings| settings.restic = path);
+                let saved = self.change(move |settings| settings.restic.clone_from(&path));
                 Task::batch([saved, self.look_at_restic()])
             }
             CopiesMessage::FoundRestic(found) => {
@@ -154,7 +158,7 @@ impl App {
             Ok(folder) => {
                 self.copies.folder.clear();
                 self.copies.refusal = None;
-                self.change(|settings| settings.folders.push(folder))
+                self.change(move |settings| settings.folders.push(folder.clone()))
             }
             Err(refusal) => {
                 self.copies.refusal = Some(wording::refusal(&refusal));
@@ -163,21 +167,42 @@ impl App {
         }
     }
 
-    fn exclude(&mut self, exclusion: Exclusion) -> Task<Message> {
-        self.change(|settings| {
-            if !settings.exclusions.contains(&exclusion) {
-                settings.exclusions.push(exclusion);
+    fn exclude(&mut self, text: &str) -> Task<Message> {
+        let Some(settings) = self.settings() else {
+            return Task::none();
+        };
+        let rule = match setup::rule_to_leave_out(text, settings) {
+            Ok(rule) => rule,
+            Err(refusal) => {
+                self.copies.refusal = Some(wording::refusal(&refusal));
+                return Task::none();
+            }
+        };
+        self.copies.exclusion.clear();
+        self.copies.refusal = None;
+        self.change(move |settings| {
+            if !settings.exclusions.contains(&rule) {
+                settings.exclusions.push(rule.clone());
             }
         })
     }
 
     /// Changes the settings, saves them, and reads the state again. They change
     /// on the screen only if they were saved.
-    pub(super) fn change(&mut self, change: impl FnOnce(&mut Settings)) -> Task<Message> {
-        let (Some(places), Some(settings)) = (&self.places, self.settings()) else {
+    ///
+    /// The change is made to what the file holds now, not to what this window
+    /// read earlier: whatever else was written since stays.
+    pub(super) fn change(&mut self, change: impl Fn(&mut Settings)) -> Task<Message> {
+        let Some(places) = &self.places else {
             return Task::none();
         };
-        let mut settings = settings.clone();
+        let mut settings = match Settings::load(places) {
+            Ok(settings) => settings,
+            Err(failure) => {
+                self.notice = Some(Notice::failure(&failure));
+                return Task::none();
+            }
+        };
         change(&mut settings);
         if let Err(error) = settings.save(places) {
             tracing::warn!("cannot save the settings: {error}");
@@ -186,6 +211,11 @@ impl App {
         }
         if let Some(Ok(status)) = &mut self.status {
             status.settings = settings;
+        }
+        // Preferences can be opened from the setup, which saves its own copy
+        // of the settings later.
+        if let Page::Setup(setup) = &mut self.page {
+            change(&mut setup.draft);
         }
         self.read_status()
     }
@@ -218,7 +248,7 @@ impl App {
             .collect();
         if !new.is_empty() {
             // Nothing the state depends on: no need to read it again.
-            let _ = self.change(|settings| settings.seen_caches.extend(new));
+            let _ = self.change(move |settings| settings.seen_caches.extend(new.iter().cloned()));
         }
     }
 

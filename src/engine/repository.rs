@@ -3,8 +3,10 @@
 //! Nothing here deletes a copy, repairs a repository or creates one during a
 //! scheduled pass.
 
+use super::caches;
 use super::exclusion::{escape, literal};
 use super::failure::Failure;
+use super::files;
 use super::history::{Copy, FolderCount};
 use super::messages::{BackupLine, Config, ListLine, RestoreLine, Snapshot};
 use super::password::Password;
@@ -14,6 +16,8 @@ use super::settings::Settings;
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 /// The weekly read check covers one part in this many, so all of it is read
@@ -40,6 +44,9 @@ pub struct Node {
     pub kind: NodeKind,
     pub size: u64,
     pub modified: Option<Timestamp>,
+    /// When its content, its name or its rights last changed. No program can
+    /// set this one back.
+    pub changed: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,12 +84,11 @@ impl Repository {
         cancel: &Cancel,
         mut on_progress: impl FnMut(Amount),
     ) -> Result<Copy, Failure> {
-        let (present, missing): (Vec<_>, Vec<_>) =
-            settings.folders.iter().partition(|folder| folder.is_dir());
+        let present = present_folders(settings);
         if present.is_empty() {
             return Err(Failure::NothingToCopy);
         }
-        let present: Vec<_> = present.into_iter().map(|folder| resolve(folder)).collect();
+        let missing = settings.folders.iter().filter(|folder| !folder.is_dir());
 
         // Without this, a change in the list of folders makes restic compare
         // with nothing and read every file again.
@@ -93,12 +99,13 @@ impl Repository {
             arguments.push("--exclude-caches".into());
         }
         // The copies themselves are never copied, wherever they are.
-        let own = settings
-            .destinations
+        let own = caches::own_folders(settings)
+            .into_iter()
+            .filter_map(|folder| folder.to_str().map(literal));
+        let chosen = settings
+            .exclusions
             .iter()
-            .filter_map(|destination| destination.path.to_str())
-            .map(literal);
-        let chosen = settings.exclusions.iter().map(|rule| rule.pattern());
+            .flat_map(|rule| rule.patterns(&present));
         for pattern in own.chain(chosen) {
             arguments.push("--exclude".into());
             arguments.push(pattern.into());
@@ -154,6 +161,17 @@ impl Repository {
                 tracing::warn!("cannot count the copied files: {failure:?}");
                 Vec::new()
             });
+        let unread = ending.errors.files;
+        let nothing_from = folders
+            .iter()
+            .zip(&present)
+            .filter(|(count, folder)| {
+                count.files == 0
+                    && (unread.contains(&count.path)
+                        || caches::holds_a_file(folder, settings, cancel))
+            })
+            .map(|(count, _)| count.path.clone())
+            .collect();
 
         Ok(Copy {
             snapshot: snapshot_id,
@@ -164,11 +182,9 @@ impl Repository {
             // A folder that does not exist gives code 3 too, and is reported
             // on its own line below.
             unread_count: ending.errors.file_count,
-            unread: ending.errors.files,
-            missing: missing
-                .iter()
-                .map(|folder| folder.display().to_string())
-                .collect(),
+            unread,
+            missing: missing.map(|folder| folder.display().to_string()).collect(),
+            nothing_from,
             folders,
             drops: Vec::new(),
         })
@@ -189,7 +205,10 @@ impl Repository {
         cancel: &Cancel,
     ) -> Result<Vec<Node>, Failure> {
         let mut nodes = Vec::new();
-        self.for_each_node(&[snapshot, folder], cancel, |node| {
+        let asked = askable(folder);
+        let deep = (asked != folder).then_some("--recursive");
+        let arguments: Vec<_> = deep.into_iter().chain([snapshot, asked]).collect();
+        self.for_each_node(&arguments, cancel, |node| {
             // restic lists the folder itself, and its parents, too.
             if parent(&node.path) == Some(folder) {
                 nodes.push(node);
@@ -206,11 +225,15 @@ impl Repository {
         snapshot: &str,
         items: &[String],
         cancel: &Cancel,
-        on_node: impl FnMut(Node),
+        mut on_node: impl FnMut(Node),
     ) -> Result<(), Failure> {
         let mut arguments = vec!["--recursive", snapshot];
-        arguments.extend(items.iter().map(String::as_str));
-        self.for_each_node(&arguments, cancel, on_node)
+        arguments.extend(items.iter().map(|item| askable(item)));
+        self.for_each_node(&arguments, cancel, |node| {
+            if items.is_empty() || items.iter().any(|item| is_inside(&node.path, item)) {
+                on_node(node);
+            }
+        })
     }
 
     /// How many files, and how many bytes, a copy holds in each of `folders`.
@@ -339,6 +362,7 @@ impl Repository {
                     kind,
                     size,
                     mtime,
+                    ctime,
                 }) => on_node(Node {
                     path: path.into_owned(),
                     kind: match &*kind {
@@ -348,6 +372,7 @@ impl Repository {
                     },
                     size,
                     modified: mtime,
+                    changed: ctime,
                 }),
                 // The line that describes the copy itself.
                 Ok(ListLine { path: None, .. }) => {}
@@ -393,14 +418,58 @@ impl Repository {
     }
 }
 
-/// A chosen folder that is a symbolic link: restic would copy the link and
-/// nothing behind it.
-fn resolve(folder: &Path) -> PathBuf {
-    if folder.is_symlink() {
-        folder.canonicalize().unwrap_or_else(|_| folder.into())
-    } else {
-        folder.into()
+/// The chosen folders that exist, under their real address: restic would copy a
+/// symbolic link and nothing behind it.
+fn present_folders(settings: &Settings) -> Vec<PathBuf> {
+    settings
+        .folders
+        .iter()
+        .filter(|folder| folder.is_dir())
+        .map(|folder| files::real_path(folder).unwrap_or_else(|_| folder.clone()))
+        .collect()
+}
+
+/// What a copy made now would hold, as paths inside it.
+pub fn expected(settings: &Settings) -> Vec<String> {
+    present_folders(settings)
+        .iter()
+        .map(|folder| path_in_copy(folder))
+        .collect()
+}
+
+/// restic replaces what is not UTF-8 in a name, and then does not know the name
+/// it gave. This is the closest folder around it that can be asked for.
+pub fn askable(path: &str) -> &str {
+    let mut path = path;
+    while path.contains(char::REPLACEMENT_CHARACTER) {
+        path = parent(path).unwrap_or("/");
     }
+    path
+}
+
+/// Removes what an interrupted creation left at `address`: a key and no
+/// repository, which restic refuses to create again. Only when nothing but keys
+/// is there, so that no copy can ever be lost here.
+pub fn clear_unborn(address: &Path) -> io::Result<()> {
+    if is_present(address) || !address.join("keys").is_dir() {
+        return Ok(());
+    }
+    let keys = address.join("keys");
+    let mut folders = vec![address.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                folders.push(entry.path());
+            } else if folder != keys {
+                return Ok(());
+            }
+        }
+    }
+    for key in fs::read_dir(keys)? {
+        fs::remove_file(key?.path())?;
+    }
+    Ok(())
 }
 
 /// The exit code of restic for a repository locked by another process.
@@ -419,9 +488,11 @@ fn unreadable(error: serde_json::Error) -> Failure {
 }
 
 /// The restic pattern that matches exactly `path`, a path inside a copy: `/`
-/// between folders on every system, so a `\` is part of a name.
+/// between folders on every system, so a `\` is part of a name. Where restic
+/// put a replacement character, a set of that one character matches what the
+/// name really holds; the character alone does not.
 fn pattern_in_copy(path: &str) -> String {
-    escape(path, &['*', '?', '[', '\\'])
+    escape(path, &['*', '?', '[', '\\']).replace(char::REPLACEMENT_CHARACTER, "[\u{fffd}]")
 }
 
 /// The folder that holds `path`, inside a copy.
@@ -474,6 +545,33 @@ mod tests {
         assert!(is_inside("/home/a", "/home/a"));
         assert!(is_inside("/home", "/"));
         assert!(!is_inside("/home/ab", "/home/a"));
+
+        assert_eq!(askable("/home/a"), "/home/a");
+        assert_eq!(askable("/home/b\u{fffd}/c"), "/home");
+        assert_eq!(askable("/\u{fffd}"), "/");
+    }
+
+    #[test]
+    fn only_a_repository_that_was_never_born_is_cleared() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        for folder in ["keys", "data/00", "snapshots"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        fs::write(root.join("keys/one"), "key").unwrap();
+        fs::write(root.join("data/00/pack"), "files").unwrap();
+
+        clear_unborn(root).unwrap();
+        assert!(root.join("keys/one").exists(), "there is data to save");
+
+        fs::remove_file(root.join("data/00/pack")).unwrap();
+        fs::write(root.join("config"), "x").unwrap();
+        clear_unborn(root).unwrap();
+        assert!(root.join("keys/one").exists(), "it is a repository");
+
+        fs::remove_file(root.join("config")).unwrap();
+        clear_unborn(root).unwrap();
+        assert!(!root.join("keys/one").exists());
     }
 
     #[test]

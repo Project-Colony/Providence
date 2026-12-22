@@ -51,6 +51,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("hours_left_many", "{n} h left"),
     ("files_one", "{n} file"),
     ("files_many", "{n} files"),
+    ("files_short", "{n} files"),
+    ("thousands", "{n}k"),
+    ("millions", "{n}M"),
     ("files_more_one", "{n} more file"),
     ("files_more_many", "{n} more files"),
     ("files_counted_one", "{n} file counted"),
@@ -59,8 +62,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("files_changed_many", "{n} files changed"),
     ("files_unread_one", "{n} file not read"),
     ("files_unread_many", "{n} files not read"),
-    ("folders_missing_one", "{n} folder not found"),
-    ("folders_missing_many", "{n} folders not found"),
+    ("folders_missing_one", "{n} folder not copied"),
+    ("folders_missing_many", "{n} folders not copied"),
     ("files_of", "{done} of {total} files"),
     ("size_of", "{done} of {total}"),
     // The banner
@@ -69,7 +72,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("state_unreadable", "The state of the copies cannot be read"),
     (
         "state_unreadable_what",
-        "Providence changes nothing in a file it cannot read, and makes no copy until it can. The system says:",
+        "Nothing is written over this file. The system says:",
     ),
     ("state_safe", "Your files are safe"),
     ("state_safe_on", "Your files are safe on {name}"),
@@ -83,7 +86,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("state_missing_one", "{n} folder was not found"),
     ("state_missing_many", "{n} folders were not found"),
+    ("state_nothing_from", "Nothing was copied from {name}"),
     ("state_drop", "{name} went from {before} files to {after}"),
+    ("more_to_look_at_one", "And {n} more thing to look at."),
+    ("more_to_look_at_many", "And {n} more things to look at."),
+    ("state_not_copied", "{name} is not copied yet"),
     ("state_first_waits", "Your files are not copied yet"),
     (
         "state_first_soon",
@@ -94,9 +101,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("state_late_many", "No copy for {n} days"),
     ("state_clock", "The last copy has a date in the future"),
     ("state_failed", "Your files are not safe"),
+    ("state_timer_dead", "Automatic copies are not running."),
     (
-        "state_timer_dead",
-        "Automatic copies are not running. Open this to repair them.",
+        "state_timer_none",
+        "Nothing can start the copies on its own here. Only “Copy now” makes a copy.",
     ),
     ("state_nothing", "No disk receives your copies"),
     (
@@ -106,7 +114,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("running_starts", "The copy is about to start"),
     (
         "running_starts_what",
-        "You can close this window, it goes on without it.",
+        "You can close this window, the copy goes on.",
     ),
     ("running_closing", "Preparing the next step."),
     ("running_copy", "Copy under way"),
@@ -128,17 +136,26 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("back", "Back"),
     ("close", "Close"),
     ("copy", "Copy"),
-    ("look", "Look"),
+    ("open_folder", "Open"),
     ("copy_details", "Copy the details"),
     ("copy_names", "Copy the names"),
     ("cannot_show", "{folder} could not be opened."),
+    ("list_unread", "The list of copies could not be read."),
+    ("facts_open", "The dates, the checks and the errors ({key})"),
     // The folders of a date
     ("folders_title", "Your folders, as they were {when}"),
     ("folders_inside", "{name}, {when}"),
     ("folders_all", "Folders"),
     ("folders_first", "Your folders, before the first copy"),
+    ("folders_copying", "Your folders, during the first copy"),
     ("folders_reading", "Your folders"),
+    ("folders_more_one", "{n} more folder"),
+    ("folders_more_many", "{n} more folders"),
+    ("items_more_one", "{n} more"),
+    ("items_more_many", "{n} more"),
     ("card_not_yet", "not copied yet"),
+    ("card_copying", "being copied"),
+    ("card_unknown", "number unknown"),
     ("card_missing", "not found"),
     (
         "card_missing_what",
@@ -149,15 +166,15 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("card_link", "link"),
     ("card_modified", "Changed on {day}"),
     ("card_more", "Show more"),
-    ("card_left_out", "Left out"),
+    ("left_out_link", "Left out: {size}"),
+    ("left_out_link_new_one", "Left out: {n} new"),
+    ("left_out_link_new_many", "Left out: {n} new"),
     (
         "card_left_out_what",
         "The cache folders that are not in the copies",
     ),
-    ("caches_new_one", "{n} new"),
-    ("caches_new_many", "{n} new"),
-    ("ticked_inside_one", "{n} chosen inside"),
-    ("ticked_inside_many", "{n} chosen inside"),
+    ("ticked_inside_one", "{n} inside"),
+    ("ticked_inside_many", "{n} inside"),
     ("listing_reads", "Opening the folder"),
     ("listing_empty", "Nothing here on this date."),
     (
@@ -165,14 +182,17 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "The date changed, so what was chosen inside the folders is no longer chosen.",
     ),
     // Taking files back
-    ("rescue", "Take back"),
-    ("rescue_folders_one", "Take back {n} folder"),
-    ("rescue_folders_many", "Take back {n} folders"),
-    ("rescue_files_one", "Take back {n} file"),
-    ("rescue_files_many", "Take back {n} files"),
-    ("rescue_items_one", "Take back {n} item"),
-    ("rescue_items_many", "Take back {n} items"),
-    ("rescue_choose", "click a folder to choose it"),
+    ("rescue", "Restore"),
+    ("rescue_folders_one", "Restore {n} folder"),
+    ("rescue_folders_many", "Restore {n} folders"),
+    ("rescue_files_one", "Restore {n} file"),
+    ("rescue_files_many", "Restore {n} files"),
+    ("rescue_items_one", "Restore {n} item"),
+    ("rescue_items_many", "Restore {n} items"),
+    (
+        "rescue_choose",
+        "click a folder to choose it, double-click to open it",
+    ),
     ("rescue_nothing_yet", "after the first copy"),
     ("rescue_into_new", "into a new folder"),
     ("rescue_into", "into a new folder in {name}"),
@@ -183,7 +203,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("rescue_name", "Files of {day}"),
     ("rescue_unfinished", "(being restored)"),
     ("rescue_counts", "Counting the files"),
-    ("rescue_runs", "Taking back, {part}"),
+    ("rescue_runs", "Restoring, {part}"),
     ("rescue_checks", "Reading them again"),
     ("rescue_show", "Open the folder"),
     ("rescue_done_one", "{n} file back and read again"),
@@ -194,11 +214,19 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "rescue_first",
-        "Files are being taken back from this date. Wait for the end, or stop it.",
+        "Files of this date are being restored. Wait for the end, or stop it.",
     ),
     (
         "rescue_kept",
         "What did come back is in {folder}. That folder is not complete.",
+    ),
+    (
+        "rescue_elsewhere",
+        "Make room there, or choose another place under the button.",
+    ),
+    (
+        "rescue_other_place",
+        "Choose another place under the button.",
     ),
     ("pick_into", "Where to put the folder with your files"),
     // The timeline
@@ -222,7 +250,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("next_hour", "within the hour"),
     (
         "test_result",
-        "{files} taken back, {compared} compared with this computer",
+        "{files} restored, {compared} compared with this computer",
     ),
     ("check_result", "part {part} of {parts}"),
     ("word_up_to_date", "Up to date"),
@@ -233,11 +261,21 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("missing_folder", "{path} was not found"),
     (
         "missing_folder_todo",
-        "If it is on a disk, plug it in. If you deleted it, take it off the list in Preferences. The earlier copies still have it.",
+        "If it is on a disk, plug it in. If you deleted it, take it off the list. The earlier copies still have it.",
     ),
+    ("missing_folder_remove", "Take it off the list"),
     (
         "drop_todo",
         "If you did not remove these files yourself, go back to an earlier date to find them.",
+    ),
+    ("drop_accept", "They were meant to go"),
+    (
+        "nothing_from_todo",
+        "This folder holds files, and the last copy has none of them. Check that you may read it, and what Preferences leave out.",
+    ),
+    (
+        "not_copied_todo",
+        "It is in the list since the last copy. The next one takes it.",
     ),
     (
         "unread_todo",
@@ -273,7 +311,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("left_out_title", "Left out of the copies"),
     (
         "left_out_what",
-        "These folders say that they are caches: a program can make them again. Some programs say so by mistake, so look through the list.",
+        "These folders say that they are caches: a program can make them again. Some programs say so by mistake, so look through the list. To copy one of them, copy them all: switch this off.",
     ),
     ("left_out_none", "Nothing is left out."),
     ("skip_caches", "Leave out the caches"),
@@ -290,7 +328,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("setup_first", "Nothing is protected yet"),
     (
         "setup_first_what",
-        "Three questions, then the copies are made without you.",
+        "Three steps, then the copies are made without you.",
     ),
     ("setup_more", "One more place for your copies"),
     (
@@ -301,6 +339,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("step_disk", "The disk"),
     ("step_sheet", "The recovery sheet"),
     ("step_first_copy", "First copy"),
+    ("step_folders_short", "Folders"),
+    ("step_disk_short", "Disk"),
+    ("step_sheet_short", "Sheet"),
+    ("step_first_copy_short", "Copy"),
     ("ask_folders", "What do you want to protect?"),
     (
         "ask_folders_what",
@@ -309,24 +351,26 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("card_not_chosen", "not chosen"),
     ("card_add_folder", "Another folder"),
     ("card_add_folder_what", "browse"),
-    ("type_folder", "or type its address, such as ~/Projects"),
-    ("type_folder_here", "an address, such as ~/Projects"),
+    ("type_folder", "or type its path, such as ~/Projects"),
+    ("type_folder_here", "a folder path, such as ~/Projects"),
     ("use_address", "Use it"),
     ("ask_disk", "Where do the copies go?"),
     (
         "ask_disk_what",
         "Another disk than the one with your files: a disk that fails must not take both.",
     ),
+    ("no_disk", "Plug in an external disk, it will appear here."),
     ("card_other_disk", "Another place"),
     ("card_other_disk_what", "browse"),
     ("card_free", "{size} free"),
-    ("type_disk", "or type the address of a folder"),
+    ("type_disk", "or type the path of a folder"),
     ("copies_go", "The copies go into {path}"),
     (
         "copies_there",
-        "There are copies here already. Type the password of their recovery sheet.",
+        "There are copies here already. Type the password of their recovery sheet, or choose another place to start again from nothing.",
     ),
     ("disk_name", "Name of this disk"),
+    ("disk_kind", "This disk is"),
     (
         "disk_same",
         "This is the disk your files are on. If it fails, the copies are lost with them.",
@@ -356,7 +400,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("sheet_right", "That is the one. The sheet can be read."),
     (
         "sheet_wrong",
-        "This is not the same password. Compare it with the sheet.",
+        "Group {n} is not the same. Compare it with the sheet.",
     ),
     ("continue", "Continue"),
     ("start_first_copy", "Start the first copy"),
@@ -380,8 +424,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "restic_version",
         "Providence needs version {version} or newer.",
     ),
-    ("restic_again", "Look again"),
-    ("restic_pick", "Choose its file"),
+    ("restic_again", "Check again"),
+    ("restic_pick", "Show where restic is"),
     // The recovery sheet on the screen
     ("sheet_open", "Recovery sheet"),
     ("sheet_panel", "Recovery sheet for {name}"),
@@ -428,12 +472,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("section_left_out", "Left out"),
     (
         "left_out_desc",
-        "A folder, or a name such as *.iso or node_modules, which is then left out everywhere.",
+        "Add a folder, or a name such as *.iso: it is copied nowhere.",
     ),
-    ("type_exclusion", "an address, or a name such as *.iso"),
+    ("type_exclusion", "a path, or a name such as *.iso"),
     (
         "exclusion_refused",
-        "Type the full address of a folder, or a name without a slash.",
+        "Type the full path of a folder, or a name without a slash.",
     ),
     ("section_destinations", "Disks"),
     (
@@ -516,9 +560,23 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "preferences_about_settings",
         "Settings of the copies: {path}",
     ),
+    ("preferences_about_keys", "Keys"),
+    ("keys_tab", "next and previous control"),
+    ("keys_space", "choose a folder or a file"),
+    ("keys_enter", "open a folder, or press a button"),
+    ("keys_up", "go up one folder"),
+    ("keys_step", "previous and next copy"),
+    ("keys_month", "one month back or forward"),
+    ("keys_ends", "first and last copy"),
+    ("keys_copy", "copy now"),
+    ("keys_rescue", "restore what is chosen"),
+    ("keys_facts", "dates, checks and errors"),
+    ("keys_preferences", "this page"),
+    ("keys_again", "read everything again"),
+    ("keys_close", "close what is on top"),
     (
-        "preferences_about_keys",
-        "Keys: arrows to go back in time, Space to choose, Enter to open, Backspace to go up, Ctrl+B to copy now, Ctrl+R to take back, Ctrl+I for the facts, Ctrl+comma for this page.",
+        "key_names",
+        "Tab, Shift+Tab|Space|Enter|Backspace|Left, Right|Page Up, Page Down|Home, End|Ctrl+B|Ctrl+R|Ctrl+I|Ctrl+,|F5|Escape",
     ),
     // What went wrong, and what to do about it
     (
@@ -529,6 +587,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "failure_absent_todo",
         "Plug it in. The copy starts within the hour.",
     ),
+    ("here_absent", "Plug it in, then try again."),
     (
         "failure_keyring_locked",
         "The system keyring is locked, so the password of the copies cannot be read.",
@@ -537,6 +596,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "failure_keyring_locked_todo",
         "Unlock it, or open your session. The next try is within the hour.",
     ),
+    ("here_keyring", "Unlock it, then try again."),
     ("failure_keyring_none", "No system keyring answers."),
     (
         "failure_keyring_none_todo",
@@ -547,6 +607,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "failure_busy_todo",
         "Nothing to do. The next try is within the hour.",
     ),
+    ("here_busy", "Wait for it to end, then try again."),
     ("failure_stopped", "You stopped it."),
     (
         "failure_stopped_todo",
@@ -587,8 +648,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "failure_wrong_password_todo",
-        "Type the one on the recovery sheet.",
+        "Type the one on the recovery sheet. If another disk is plugged in at the same place, put the right one back.",
     ),
+    ("here_password", "Type the one on the recovery sheet."),
     (
         "failure_wrong_disk",
         "The copies at this address are not the ones made from here.",
@@ -601,6 +663,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "failure_full_todo",
         "Make room on it, or choose a larger disk. The copies already made are intact.",
+    ),
+    ("here_full", "Make room on it, or choose another place."),
+    ("failure_home_full", "The disk of this computer is full."),
+    (
+        "failure_home_full_todo",
+        "Make room on it: Providence and restic need a little to work. The copies already made are intact.",
     ),
     ("failure_read_only", "The disk cannot be written to."),
     (
@@ -621,7 +689,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "failure_different_todo",
-        "Do not rely on this disk alone. Add another destination and copy to it now.",
+        "Do not rely on this disk alone. Add another disk and copy to it now.",
     ),
     (
         "failure_incomplete",
@@ -634,18 +702,29 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("failure_damaged", "Some of the copies are damaged."),
     (
         "failure_damaged_todo",
-        "The disk may be failing. Add another destination and copy to it now.",
+        "The disk may be failing. Add another disk and copy to it now.",
     ),
     ("failure_restic", "restic failed with code {code}."),
     (
         "failure_restic_todo",
         "The details hold its message. The next try is within the hour.",
     ),
+    ("here_details", "The details hold its message."),
     (
         "failure_file",
         "A file or a program of this computer could not be used.",
     ),
     ("failure_file_todo", "The details say which one."),
+    ("failure_unreadable", "{path} cannot be read."),
+    (
+        "failure_unreadable_todo",
+        "Put it back from a copy, or move it elsewhere to start again.",
+    ),
+    (
+        "failure_unreadable_stops",
+        "As long as it cannot be read, no copy is made.",
+    ),
+    ("open_its_folder", "Open its folder"),
     // A folder that was not accepted
     ("refusal_not_a_folder", "This is not a folder."),
     (
@@ -657,6 +736,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "refusal_copied",
         "This folder is already in the list, or overlaps one that is.",
     ),
+    (
+        "refusal_chosen_inside",
+        "This folder is one you chose to copy, or holds one. Take that one off the list of folders first.",
+    ),
     // Notifications
     ("notice_late", "{name}: no copy for {days} days"),
     (
@@ -667,6 +750,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("notice_reminder", "{name}: last copy {days} days ago"),
     ("notice_plug_in", "Plug the disk in to make a new copy."),
     ("notice_open", "Open Providence to see why."),
+    ("notice_trouble", "Providence cannot do its work"),
     // The recovery sheet
     ("sheet_title", "Providence: recovery sheet for {name}"),
     (

@@ -13,8 +13,9 @@ use std::cmp::Ordering;
 
 pub struct Rail<'a> {
     pub look: Look,
-    /// The names of the steps, the last one being where they lead.
-    pub steps: Vec<&'a str>,
+    /// The names of the steps, the last one being where they lead: in full, and
+    /// for a narrow window.
+    pub steps: Vec<(&'a str, &'a str)>,
     pub current: usize,
 }
 
@@ -76,7 +77,13 @@ impl<Message> Widget<Message, Theme, Renderer> for Rail<'_> {
 
         pen.quad(line(bounds.x + bounds.width, 1.0), look.line, 0.0);
         pen.quad(line(x(self.current), 2.0), look.safe, 0.0);
-        for (step, name) in self.steps.iter().enumerate() {
+        let width = |name: &str| measure(name, look.typo.regular, size, f32::INFINITY).width;
+        let is_tight = self
+            .steps
+            .iter()
+            .any(|(full, _)| width(full) >= pace - look.gap(12.0));
+        for (step, (full, short)) in self.steps.iter().enumerate() {
+            let name = if is_tight { short } else { full }.to_string();
             let center = x(step);
             if step == self.current {
                 let stem = 2.0 * look.zoom();
@@ -99,7 +106,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Rail<'_> {
                     4.0 * look.zoom(),
                 );
 
-                let text = measure(name, look.typo.bold, size, f32::INFINITY);
+                let text = measure(&name, look.typo.bold, size, f32::INFINITY);
                 let width = text.width + look.px(38.0);
                 let left = (center - width / 2.0).max(bounds.x);
                 pen.quad(
@@ -108,7 +115,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Rail<'_> {
                     pill / 2.0,
                 );
                 pen.write(
-                    (*name).to_string(),
+                    name,
                     Point::new(
                         left + (width - text.width) / 2.0,
                         bounds.y + (pill - text.height) / 2.0,
@@ -136,14 +143,14 @@ impl<Message> Widget<Message, Theme, Renderer> for Rail<'_> {
                 }
                 _ => pen.quad(disc(center, radius), look.line, radius),
             }
-            // In a narrow window, a name that would touch the next one is left
-            // out. The current one is always there.
-            let text = measure(name, look.typo.regular, size, f32::INFINITY);
-            if text.width < pace - look.gap(12.0) {
-                let right = bounds.x + bounds.width - text.width;
-                let left = (center - text.width / 2.0).clamp(bounds.x, right.max(bounds.x));
+            // A name that would still touch the next one is left out. The
+            // current one is always there.
+            let taken = width(&name);
+            if taken < pace - look.gap(4.0) {
+                let right = bounds.x + bounds.width - taken;
+                let left = (center - taken / 2.0).clamp(bounds.x, right.max(bounds.x));
                 pen.write(
-                    (*name).to_string(),
+                    name,
                     Point::new(left, axis + look.gap(18.0)),
                     size,
                     look.typo.regular,

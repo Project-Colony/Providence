@@ -8,6 +8,7 @@ use super::failure::Failure;
 use super::history::{Copy, History, Task};
 use super::places::Places;
 use super::progress::{self, Activity};
+use super::repository;
 use super::run::Heartbeat;
 use super::schedule::{Schedule, TimerState};
 use super::settings::{Destination, Settings};
@@ -31,7 +32,8 @@ pub struct Status {
 pub struct DestinationStatus {
     pub destination: Destination,
     pub verdict: Verdict,
-    /// The last copy that was made, and when.
+    /// The last copy that was made, and when. Without the losses of files the
+    /// user accepted.
     pub last_copy: Option<(Timestamp, Copy)>,
     /// `None` for a removable disk.
     pub next_copy: Option<Date>,
@@ -40,13 +42,35 @@ pub struct DestinationStatus {
 }
 
 impl DestinationStatus {
-    fn new(destination: &Destination, history: &History, now: &ZonedDateTime) -> Self {
+    /// One for each destination that receives copies.
+    pub fn all(settings: &Settings, history: &History, now: &ZonedDateTime) -> Vec<Self> {
+        let folders = repository::expected(settings);
+        settings
+            .destinations
+            .iter()
+            .filter(|destination| destination.is_ready())
+            .map(|one| Self::new(one, history, settings, &folders, now))
+            .collect()
+    }
+
+    fn new(
+        destination: &Destination,
+        history: &History,
+        settings: &Settings,
+        folders: &[String],
+        now: &ZonedDateTime,
+    ) -> Self {
         let id = &destination.id;
         let last = |task| history.last_success(id, task).map(|entry| entry.ended);
         Self {
-            verdict: due::verdict(destination, history, now),
-            last_copy: history.last_copy(id).map(|(at, copy)| (at, copy.clone())),
-            next_copy: due::next_copy(destination, history, now),
+            verdict: due::verdict(destination, history, folders, now),
+            last_copy: history.last_copy(id).map(|(at, copy)| {
+                let mut copy = copy.clone();
+                copy.drops
+                    .retain(|drop| !drop.is_accepted(&settings.accepted_drops));
+                (at, copy)
+            }),
+            next_copy: due::next_copy(destination, history, folders, now),
             last_restore_test: last(Task::RestoreTest),
             last_read_check: last(Task::ReadCheck),
             destination: destination.clone(),
@@ -76,20 +100,16 @@ impl Status {
         timer: TimerState,
     ) -> Result<Self, Failure> {
         let settings = Settings::load(places)?;
-        let mut history: History = super::files::load(&places.history())?;
+        let mut history: History = super::files::read(&places.history())?;
         let activity = progress::activity(places);
         if let Activity::CutShort(running) = &activity {
             history.add(running.clone().cut_short());
         }
-        let destinations = settings
-            .destinations
-            .iter()
-            .filter(|destination| destination.is_ready())
-            .map(|destination| DestinationStatus::new(destination, &history, now))
-            .collect();
+        let destinations = DestinationStatus::all(&settings, &history, now);
 
         Ok(Self {
-            last_pass: Heartbeat::load(places)?.last_pass,
+            // The next pass writes a new one if this one is damaged.
+            last_pass: Heartbeat::load(places).unwrap_or_default().last_pass,
             settings,
             history,
             activity,
@@ -137,6 +157,12 @@ impl Status {
                         files: copy.map_or(0, |(_, copy)| copy.files),
                         unread_files: copy.map_or(0, |(_, copy)| copy.unread_count),
                         missing_folders: copy.map_or(&[], |(_, copy)| &copy.missing),
+                        folders_not_copied: copy
+                            .iter()
+                            .flat_map(|(_, copy)| &copy.nothing_from)
+                            .chain(&status.verdict.not_copied)
+                            .map(String::as_str)
+                            .collect(),
                         folders_that_shrank: copy
                             .iter()
                             .flat_map(|(_, copy)| &copy.drops)
@@ -183,6 +209,7 @@ struct ReportDestination<'a> {
     files: u64,
     unread_files: u64,
     missing_folders: &'a [String],
+    folders_not_copied: Vec<&'a str>,
     folders_that_shrank: Vec<&'a str>,
     last_restore_test: Option<Timestamp>,
     last_read_check: Option<Timestamp>,
@@ -232,6 +259,7 @@ mod tests {
                     path: "/home/lin/Docs".into(),
                     before: 10,
                     after: 1,
+                    since: "2026-12-10T08:00:00Z".parse().unwrap(),
                 }],
                 ..Copy::default()
             }),
@@ -250,6 +278,17 @@ mod tests {
             "/home/lin/Docs"
         );
         assert_eq!(json["destinations"][1]["state"], "late");
+
+        // What the user accepted is no news any more.
+        let drops = [("/home/lin/Docs".to_string(), now.timestamp())];
+        Settings {
+            accepted_drops: drops.into(),
+            ..settings
+        }
+        .save(&places)
+        .unwrap();
+        let shrank = report()["destinations"][0]["folders_that_shrank"].clone();
+        assert_eq!(shrank, serde_json::json!([]));
     }
 
     #[test]

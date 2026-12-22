@@ -143,11 +143,11 @@ pub fn status(settings: Settings, history: History) -> Status {
         .map(|one| {
             let last = |task| history.last_success(&one.id, task).map(|entry| entry.ended);
             DestinationStatus {
-                verdict: due::verdict(one, &history, &now),
+                verdict: due::verdict(one, &history, &[], &now),
                 last_copy: history
                     .last_copy(&one.id)
                     .map(|(at, copy)| (at, copy.clone())),
-                next_copy: due::next_copy(one, &history, &now),
+                next_copy: due::next_copy(one, &history, &[], &now),
                 last_restore_test: last(Task::RestoreTest),
                 last_read_check: last(Task::ReadCheck),
                 destination: one.clone(),
@@ -179,7 +179,6 @@ pub fn app(status: Status) -> App {
         app.home.past = Past::new(&status.history, id, &[], &app.now);
     }
     app.home.destination = id;
-    app.home.limit = 240;
     app.around.free.insert("games".into(), 145_000_000_000);
     app.status = Some(Ok(Box::new(status)));
     app
@@ -202,6 +201,7 @@ pub fn node(path: &str, kind: NodeKind, size: u64, day: &str) -> Node {
         kind,
         size,
         modified: Some(night(date(day))),
+        changed: None,
     }
 }
 

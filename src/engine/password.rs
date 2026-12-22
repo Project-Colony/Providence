@@ -55,14 +55,33 @@ impl Password {
     /// Did the user copy this password from the sheet? Capitals, spaces and
     /// dashes are forgiven: the point is that the sheet can be read.
     pub fn is_typed_back(&self, typed: &str) -> bool {
-        let essence = |text: &str| -> String {
-            text.chars()
-                .filter(|c| !c.is_whitespace() && *c != '-')
-                .flat_map(char::to_lowercase)
-                .collect()
-        };
         essence(&self.0) == essence(typed)
     }
+
+    /// The first group, counted from 1, that was typed in full and is not the
+    /// one on the sheet.
+    pub fn wrong_group(&self, typed: &str) -> Option<usize> {
+        let typed = essence(typed);
+        let mut rest = typed.as_str();
+        let mut last = 0;
+        for (number, group) in (1..).zip(self.0.split('-').map(essence)) {
+            let (start, end) = rest.split_at_checked(group.len())?;
+            if start != group {
+                return Some(number);
+            }
+            (rest, last) = (end, number);
+        }
+        // Everything is right, and something follows.
+        (!rest.is_empty()).then_some(last)
+    }
+}
+
+/// What must be the same for two passwords to count as one.
+fn essence(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 impl fmt::Debug for Password {
@@ -96,6 +115,20 @@ mod tests {
         assert!(!password.is_typed_back("ab2c-de3g"));
         assert!(!password.is_typed_back("ab2c-de3"));
         assert!(!password.is_typed_back(""));
+    }
+
+    #[test]
+    fn the_first_wrong_group_is_named() {
+        let password = Password("ab2c-de3f-gh4j".into());
+        let wrong = |typed| password.wrong_group(typed);
+
+        assert_eq!(wrong(""), None);
+        assert_eq!(wrong("ab2c de"), None, "not finished");
+        assert_eq!(wrong("AB2C-DE3F-GH4J"), None);
+        assert_eq!(wrong("ab2x"), Some(1));
+        assert_eq!(wrong("ab2c-dx3f-gh4j"), Some(2));
+        assert_eq!(wrong("ab2c-de3f-gh4jj"), Some(3));
+        assert_eq!(wrong("ab2é"), None, "a letter is not cut in half");
     }
 
     #[test]

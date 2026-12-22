@@ -12,6 +12,7 @@ pub mod engine;
 pub mod i18n;
 pub mod logging;
 pub mod preferences;
+pub mod single_instance;
 pub mod ui;
 pub mod view;
 pub mod wording;

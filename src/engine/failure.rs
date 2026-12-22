@@ -28,7 +28,10 @@ pub enum Failure {
     WrongPassword,
     /// The folder holds the copies of something else.
     WrongRepository,
+    /// The disk that receives the files.
     DiskFull,
+    /// The disk of this computer, where Providence and restic keep their notes.
+    HomeFull,
     ReadOnly,
     /// None of the chosen folders exists.
     NothingToCopy,
@@ -49,6 +52,11 @@ pub enum Failure {
     /// know lands here, never among the successes.
     Restic {
         code: Option<i32>,
+        detail: String,
+    },
+    /// A file of Providence that exists and cannot be read.
+    Unreadable {
+        path: String,
         detail: String,
     },
     /// A file or folder of this computer that could not be used.

@@ -46,7 +46,7 @@ fn a_click_ticks_and_a_double_click_opens_without_ticking() {
 
         driver.click_on("Photos");
         assert_eq!(driver.app.home.ticks.paths(), ["/home/lin/Photos"]);
-        assert!(driver.find("Take back 1 folder").is_some());
+        assert!(driver.find("Restore 1 folder").is_some());
 
         driver.click_on("Musique");
         driver.click_on("Musique");
@@ -177,7 +177,11 @@ fn the_name_opens_and_closes_preferences() {
         driver.click_on("Providence");
         assert!(!driver.app.preferences_open);
         driver.click_on("Providence");
-        assert_eq!(driver.app.category, 0, "the page reopens on General");
+        assert_eq!(
+            driver.app.category,
+            view::COPIES,
+            "it reopens on the copies"
+        );
         driver.key(Named::Escape);
         assert!(!driver.app.preferences_open);
     });
@@ -189,8 +193,8 @@ fn the_keyboard_works_in_the_parts_colony_ui_draws() {
         let mut driver = Driver::new(of_the_design(), Size::new(1160.0, 760.0));
         driver.send(Message::TogglePreferences);
 
-        // Three controls in the banner, five categories, one section.
-        assert_eq!(driver.stops().0.len(), 9);
+        // Three controls in the banner, five categories, five sections.
+        assert_eq!(driver.stops().0.len(), 13);
         tab_to(&mut driver, "Accessibility");
         driver.key(Named::Enter);
         assert_eq!(driver.app.category, 2);
@@ -273,6 +277,103 @@ fn a_preference_change_is_saved_at_once() {
         let saved = preferences::load(&path).unwrap();
         assert_eq!(saved, app.prefs);
         assert_eq!(saved.standard.font_size, FontSize::Large);
+    });
+}
+
+/// Another window, or a hand, may have written the file since it was read.
+#[test]
+fn a_change_keeps_what_the_file_has_learned_since() {
+    with_globals(|| {
+        let folder = tempfile::tempdir().unwrap();
+        let places = Places::inside(folder.path().into());
+        sample::settings().save(&places).unwrap();
+        let mut app = of_the_design();
+        app.places = Some(places.clone());
+
+        let mut newer = sample::settings();
+        newer.destinations.push(sample::destination(
+            "blue",
+            "Blue",
+            "/mnt/blue",
+            crate::engine::settings::DiskKind::Removable,
+        ));
+        newer.save(&places).unwrap();
+        let _ = app.update(CopiesMessage::SkipCaches(false).into());
+
+        let saved = Settings::load(&places).unwrap();
+        assert_eq!(saved.destinations.len(), 2);
+        assert!(!saved.skip_caches);
+    });
+}
+
+/// The answer to a click must be in sight: next to the button, whatever the
+/// size of the question on its left.
+#[test]
+fn the_setup_answers_next_to_its_button() {
+    use setup::{Setup, SetupMessage, Step};
+    with_globals(|| {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let file = root.join("file");
+        std::fs::write(&file, "x").unwrap();
+        let mut app = of_the_design();
+        let mut setup = Setup::new(Settings::default());
+        setup.restic = Some(Ok(()));
+        setup.step = Step::Disk;
+        app.page = Page::Setup(Box::new(setup));
+        let mut driver = Driver::new(app, DESIGN);
+        let seen = |driver: &mut Driver, words: &str| {
+            let bounds = driver.find(words).unwrap_or_else(|| panic!("no {words:?}"));
+            assert!(
+                bounds.y + bounds.height < DESIGN.height,
+                "{words}: {bounds:?}"
+            );
+        };
+
+        driver.send(SetupMessage::DiskPicked(Some(root.clone())));
+        driver.send(SetupMessage::DiskPicked(Some(file)));
+        seen(&mut driver, "This is not a folder.");
+        driver.send(SetupMessage::DiskPicked(Some(root)));
+        assert!(driver.find("This is not a folder.").is_none());
+        driver.send(SetupMessage::Repository(Err(Failure::ReadOnly)));
+        seen(&mut driver, "The disk cannot be written to.");
+        let Page::Setup(setup) = &mut driver.app.page else {
+            unreachable!()
+        };
+        setup.working = Some(Default::default());
+        seen(&mut driver, "Preparing the disk");
+    });
+}
+
+#[test]
+fn only_whole_rows_of_folders_are_shown() {
+    with_globals(|| {
+        let mut app = of_the_design();
+        sample::open_folder(&mut app);
+        let mut driver = Driver::new(app, DESIGN);
+        // Eight things, five to a row.
+        assert!(driver.find("3 more").is_some());
+        driver.click_on("3 more");
+        assert!(driver.app.home.at_end);
+        assert!(driver.find("3 more").is_none());
+
+        driver.resize(Size::new(1160.0, 700.0));
+        assert!(driver.find("3 more").is_none(), "both rows fit");
+    });
+}
+
+#[test]
+fn a_confirmation_leaves_and_an_error_stays() {
+    with_globals(|| {
+        let mut app = of_the_design();
+        let mut notice = Notice::information("done");
+        notice.until = Some(Instant::now());
+        app.notice = Some(notice);
+        let _ = app.update(Message::Look);
+        assert_eq!(app.notice, None);
+        app.notice = Some(Notice::failure(&Failure::DiskFull));
+        let _ = app.update(Message::Look);
+        assert!(app.notice.is_some());
     });
 }
 
@@ -382,7 +483,7 @@ mod with_restic {
             assert!(driver.find("list.txt").is_some());
             driver.click_on("list.txt");
             driver.send(HomeMessage::Into(Some(root.clone())));
-            driver.click_on("Take back 1 file");
+            driver.click_on("Restore 1 file");
             assert!(driver.find("1 file back and read again").is_some());
             let home::Rescue::Done(done) = &driver.app.home.rescue else {
                 panic!("the restore did not finish");

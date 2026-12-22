@@ -60,6 +60,7 @@ impl Scan {
 pub fn scan(settings: &Settings, cancel: &Cancel, mut on_files: impl FnMut(u64)) -> Option<Scan> {
     let mut scan = Scan::default();
     let mut folders: Vec<PathBuf> = settings.folders.clone();
+    let own = own_folders(settings);
 
     while let Some(folder) = folders.pop() {
         if cancel.is_stopped() {
@@ -70,9 +71,7 @@ pub fn scan(settings: &Settings, cancel: &Cancel, mut on_files: impl FnMut(u64))
             continue;
         }
         for (path, metadata) in entries(&folder) {
-            if settings.exclusions.iter().any(|rule| rule.covers(&path))
-                || settings.destinations.iter().any(|own| own.path == path)
-            {
+            if is_left_out(settings, &own, &path) {
                 continue;
             }
             if metadata.is_dir() {
@@ -90,6 +89,45 @@ pub fn scan(settings: &Settings, cancel: &Cancel, mut on_files: impl FnMut(u64))
     // Two chosen folders, one inside the other, find the same cache twice.
     scan.caches.dedup();
     Some(scan)
+}
+
+/// Is there a file to copy in `folder`? Stops at the first one.
+pub fn holds_a_file(folder: &Path, settings: &Settings, cancel: &Cancel) -> bool {
+    let own = own_folders(settings);
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        if cancel.is_stopped() {
+            return false;
+        }
+        if settings.skip_caches && is_cache(&folder) {
+            continue;
+        }
+        for (path, metadata) in entries(&folder) {
+            if is_left_out(settings, &own, &path) {
+                continue;
+            }
+            if metadata.is_file() {
+                return true;
+            }
+            if metadata.is_dir() {
+                folders.push(path);
+            }
+        }
+    }
+    false
+}
+
+/// The folders of the copies, which are never copied themselves.
+pub fn own_folders(settings: &Settings) -> Vec<PathBuf> {
+    settings
+        .destinations
+        .iter()
+        .map(|one| files::real_path(&one.path).unwrap_or_else(|_| one.path.clone()))
+        .collect()
+}
+
+fn is_left_out(settings: &Settings, own: &[PathBuf], path: &Path) -> bool {
+    settings.exclusions.iter().any(|rule| rule.covers(path)) || own.iter().any(|one| one == path)
 }
 
 /// The size of a skipped folder, without the tag itself, which restic keeps.

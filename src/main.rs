@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
-use providence::{NAME, app, cli, i18n, logging};
+use providence::engine::Places;
+use providence::{NAME, app, cli, i18n, logging, single_instance};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -11,6 +12,14 @@ fn main() -> ExitCode {
     // work without a display and leave nothing on the disk.
     if let Some(code) = cli::answer(std::env::args_os().skip(1)) {
         return code;
+    }
+
+    // Before the log, which belongs to the window that is open.
+    let claim = Places::of_user()
+        .ok()
+        .map(|places| single_instance::claim(&places));
+    if matches!(claim, Some(None)) {
+        return ExitCode::SUCCESS;
     }
 
     logging::init(logging::Log::Window);

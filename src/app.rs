@@ -29,13 +29,13 @@ use crate::i18n::{self, t, t_with};
 use crate::preferences::{self, Language, Prefs};
 use crate::ui::focus;
 use crate::wording::state::Mood;
-use crate::{view, wording};
+use crate::{single_instance, view, wording};
 use colony_ui::preferences::Change;
 use colony_ui::theme::{active_palette, effective_accent};
 use copies::{Copies, CopiesMessage};
 use home::{Home, HomeMessage, Panel};
 use iced::keyboard::{self, Key, key::Named};
-use iced::time::{self, Duration};
+use iced::time::{self, Duration, Instant};
 use iced::{Element, Subscription, Task, Theme, window};
 use jiff::ZonedDateTime;
 use setup::{Setup, SetupMessage};
@@ -125,25 +125,31 @@ pub struct Notice {
     pub todo: Option<String>,
     /// The words of the system, to copy into a report.
     pub detail: Option<String>,
+    /// When it leaves on its own. `None` for what must be read.
+    pub until: Option<Instant>,
 }
 
 impl Notice {
+    /// A confirmation, which leaves after a few seconds.
     pub fn information(what: &str) -> Self {
+        const LASTS: Duration = Duration::from_secs(7);
         Self {
             mood: Mood::Safe,
             what: what.to_string(),
             todo: None,
             detail: None,
+            until: Some(Instant::now() + LASTS),
         }
     }
 
     pub fn failure(failure: &Failure) -> Self {
-        let explanation = wording::explain(failure);
+        let explanation = wording::explain_here(failure);
         Self {
             mood: Mood::Danger,
             what: explanation.what,
             todo: Some(explanation.todo),
             detail: explanation.detail,
+            until: None,
         }
     }
 
@@ -153,12 +159,18 @@ impl Notice {
             what: t("change_not_saved").to_string(),
             todo: Some(t("change_not_saved_todo").to_string()),
             detail: Some(error.to_string()),
+            until: None,
         }
     }
 
     /// What is left of a restore that did not finish.
     fn rescue(unfinished: &Unfinished) -> Self {
         let mut notice = Self::failure(&unfinished.failure);
+        match unfinished.failure {
+            Failure::DiskFull => notice.todo = Some(t("rescue_elsewhere").to_string()),
+            Failure::ReadOnly => notice.todo = Some(t("rescue_other_place").to_string()),
+            _ => {}
+        }
         if let Some(kept) = &unfinished.kept {
             let folder = kept.display().to_string();
             notice.todo = Some(t_with("rescue_kept", &[("folder", &folder)]));
@@ -252,6 +264,7 @@ impl App {
                     what: t("preferences_load_failed").to_string(),
                     todo: None,
                     detail: Some(error),
+                    until: None,
                 }
             }),
             prefs,
@@ -335,7 +348,8 @@ impl App {
 
     fn toggle_preferences(&mut self) -> Task<Message> {
         self.preferences_open = !self.preferences_open;
-        self.category = 0;
+        // The copies are what this program is about.
+        self.category = view::COPIES;
         self.expanded.clear();
         self.copies = Copies::default();
         self.notice = None;
@@ -434,12 +448,19 @@ impl App {
     fn look(&mut self) -> Task<Message> {
         const PATIENCE: Duration = Duration::from_secs(20);
         self.now = ZonedDateTime::now();
-        if matches!(self.page, Page::Setup(_)) {
-            return Task::none();
-        }
+        let over = |notice: &Notice| notice.until.is_some_and(|until| until <= Instant::now());
+        self.notice.take_if(|notice| over(notice));
         let Some(places) = &self.places else {
             return Task::none();
         };
+        let come = if single_instance::is_called(places) {
+            come_forward()
+        } else {
+            Task::none()
+        };
+        if matches!(self.page, Page::Setup(_)) {
+            return Task::batch([come, self.look_for_disks()]);
+        }
         let before = std::mem::replace(&mut self.activity, progress::activity(places));
         let running = matches!(self.activity, Activity::Running(_));
         if running {
@@ -454,9 +475,9 @@ impl App {
         if ended || silent {
             self.home.asked = None;
             self.home.stale = true;
-            return self.read_status();
+            return Task::batch([come, self.read_status()]);
         }
-        Task::none()
+        come
     }
 
     /// Writes the preferences after a change; there is no Save button. A
@@ -479,6 +500,7 @@ impl App {
                 what: t_with("cannot_show", &[("folder", &folder)]),
                 todo: None,
                 detail: Some(error.to_string()),
+                until: None,
             });
         }
     }
@@ -521,6 +543,18 @@ impl App {
     pub fn view(&self) -> Element<'_, Message> {
         view::window(self)
     }
+}
+
+/// Shows the window to someone who started the program a second time. A desktop
+/// that lets no program put itself in front marks it instead.
+fn come_forward() -> Task<Message> {
+    window::latest().and_then(|id| {
+        Task::batch([
+            window::minimize(id, false),
+            window::gain_focus(id),
+            window::request_user_attention(id, Some(window::UserAttention::Informational)),
+        ])
+    })
 }
 
 /// The keys no control took for itself.

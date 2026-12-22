@@ -1,10 +1,12 @@
 //! What the user chose: the folders, what to leave out, where the copies go.
 
 use super::exclusion::Exclusion;
+use super::failure::Failure;
 use super::files;
 use super::places::Places;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
 
@@ -17,6 +19,9 @@ pub struct Settings {
     pub skip_caches: bool,
     /// The skipped caches the user has already been told about.
     pub seen_caches: Vec<PathBuf>,
+    /// The folders whose loss of files the user knows about, by path inside a
+    /// copy, and when they said so.
+    pub accepted_drops: BTreeMap<String, Timestamp>,
     pub destinations: Vec<Destination>,
     /// The restic program, when it is not the one Providence finds.
     pub restic: Option<PathBuf>,
@@ -31,6 +36,7 @@ impl Default for Settings {
             exclusions: Vec::new(),
             skip_caches: true,
             seen_caches: Vec::new(),
+            accepted_drops: BTreeMap::new(),
             destinations: Vec::new(),
             restic: None,
             automatic: true,
@@ -72,8 +78,8 @@ impl Destination {
 }
 
 impl Settings {
-    pub fn load(places: &Places) -> io::Result<Self> {
-        files::load(&places.settings())
+    pub fn load(places: &Places) -> Result<Self, Failure> {
+        files::read(&places.settings())
     }
 
     pub fn save(&self, places: &Places) -> io::Result<()> {

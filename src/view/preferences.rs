@@ -17,8 +17,8 @@ use crate::wording::amount::{count, size as size_of};
 use crate::wording::{date, explain, timer};
 use colony_ui::widgets::{self, ABOUT_CATEGORY, PreferencesView, STANDARD_CATEGORIES};
 use iced::alignment::Vertical;
-use iced::widget::{Column, column, row};
-use iced::{Element, Length, Padding};
+use iced::widget::{Column, TextInput, column, row};
+use iced::{Element, Length, Padding, Size};
 
 /// The keys of the sections that are the program's own.
 const LANGUAGE: &str = "language";
@@ -31,7 +31,8 @@ const RESTIC: &str = "restic";
 /// The rank of the Copies category.
 pub const COPIES: usize = STANDARD_CATEGORIES.len();
 
-pub fn page<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
+pub fn page<'a>(app: &'a App, look: &Look, size: Size) -> Element<'a, Message> {
+    let narrow = size.width < look.px(760.0);
     // The kit draws on the plain background, in its own sizes.
     let typo = &look.typo;
     let kit = PreferencesView::new(
@@ -45,7 +46,7 @@ pub fn page<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
         0 => Reach::new(kit.general().push(language(app, look)), look).into(),
         1 => Reach::new(kit.appearance(), look).into(),
         2 => Reach::new(kit.accessibility(), look).into(),
-        COPIES => copies(app, look),
+        COPIES => copies(app, look, narrow),
         _ => about(app, look),
     };
 
@@ -109,7 +110,7 @@ fn language<'a>(app: &App, look: &Look) -> Element<'a, Message> {
 }
 
 /// What to copy, where, and when.
-fn copies<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
+fn copies<'a>(app: &'a App, look: &Look, narrow: bool) -> Element<'a, Message> {
     let heading = widgets::category_heading(
         &look.typo,
         t("preferences_cat_copies"),
@@ -122,10 +123,10 @@ fn copies<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
     };
     heading
         .push(section(app, look, FOLDERS, t("section_folders"), || {
-            folders(app, look, settings)
+            folders(app, look, settings, narrow)
         }))
         .push(section(app, look, LEFT_OUT, t("section_left_out"), || {
-            left_out(app, look, settings)
+            left_out(app, look, settings, narrow)
         }))
         .push(section(
             app,
@@ -143,7 +144,12 @@ fn copies<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
         .into()
 }
 
-fn folders<'a>(app: &'a App, look: &Look, settings: &'a Settings) -> Element<'a, Message> {
+fn folders<'a>(
+    app: &'a App,
+    look: &Look,
+    settings: &'a Settings,
+    narrow: bool,
+) -> Element<'a, Message> {
     let lines = settings.folders.iter().map(|folder| {
         let gone = app.around.gone.contains(folder);
         let below = gone.then(|| t("folder_gone").to_string());
@@ -166,37 +172,21 @@ fn folders<'a>(app: &'a App, look: &Look, settings: &'a Settings) -> Element<'a,
     .on_submit_maybe(message.clone());
     body(look, t("folders_desc"))
         .extend(lines)
-        .push(
-            row![
-                field,
-                pieces::button_on(look, t("add"), message, look.ground),
-                pieces::button_on(
-                    look,
-                    t("browse"),
-                    Some(CopiesMessage::PickFolder.into()),
-                    look.ground
-                ),
-            ]
-            .spacing(look.gap(8.0))
-            .align_y(Vertical::Center),
-        )
+        .push(add(look, narrow, field, message, CopiesMessage::PickFolder))
         .push(refusal(app, look))
         .push(line(look, t("folders_removed_desc")))
         .into()
 }
 
-fn left_out<'a>(app: &'a App, look: &Look, settings: &'a Settings) -> Element<'a, Message> {
+fn left_out<'a>(
+    app: &'a App,
+    look: &Look,
+    settings: &'a Settings,
+    narrow: bool,
+) -> Element<'a, Message> {
     let skip = settings.skip_caches;
-    let toggle = Reach::new(
-        widgets::functional_toggle(
-            &look.typo,
-            t("skip_caches"),
-            t("skip_caches_what"),
-            skip,
-            CopiesMessage::SkipCaches(!skip).into(),
-        ),
-        look,
-    );
+    let message = CopiesMessage::SkipCaches(!skip).into();
+    let toggle = pieces::switch(look, "skip_caches", skip, message);
     let caches = (skip && !app.around.scan.caches.is_empty()).then(|| {
         let list = app.around.scan.caches.iter().map(|cache| {
             entry(
@@ -207,17 +197,20 @@ fn left_out<'a>(app: &'a App, look: &Look, settings: &'a Settings) -> Element<'a
                     count("files", cache.files),
                     size_of(cache.bytes)
                 )),
-                Some((t("look"), Message::ShowFile(cache.path.clone()))),
+                Some((t("open_folder"), Message::ShowFile(cache.path.clone()))),
             )
         });
         Column::with_children(list).spacing(look.gap(6.0))
     });
-    let rules = settings.exclusions.iter().enumerate().map(|(index, rule)| {
+    let rules = settings.exclusions.iter().map(|rule| {
         entry(
             look,
             rule.as_str(),
             None,
-            Some((t("remove"), CopiesMessage::RemoveExclusion(index).into())),
+            Some((
+                t("remove"),
+                CopiesMessage::RemoveExclusion(rule.clone()).into(),
+            )),
         )
     });
     let typed = &app.copies.exclusion;
@@ -231,20 +224,13 @@ fn left_out<'a>(app: &'a App, look: &Look, settings: &'a Settings) -> Element<'a
         .push(toggle)
         .push(caches)
         .extend(rules)
-        .push(
-            row![
-                field,
-                pieces::button_on(look, t("add"), message, look.ground),
-                pieces::button_on(
-                    look,
-                    t("browse"),
-                    Some(CopiesMessage::PickExclusion.into()),
-                    look.ground
-                ),
-            ]
-            .spacing(look.gap(8.0))
-            .align_y(Vertical::Center),
-        )
+        .push(add(
+            look,
+            narrow,
+            field,
+            message,
+            CopiesMessage::PickExclusion,
+        ))
         .push(refusal(app, look))
         .into()
 }
@@ -373,16 +359,8 @@ fn destination<'a>(app: &'a App, look: &Look, one: &'a Destination) -> Element<'
 
 fn schedule<'a>(app: &App, look: &Look, settings: &Settings) -> Element<'a, Message> {
     let automatic = settings.automatic;
-    let toggle = Reach::new(
-        widgets::functional_toggle(
-            &look.typo,
-            t("automatic"),
-            t("automatic_what"),
-            automatic,
-            CopiesMessage::Automatic(!automatic).into(),
-        ),
-        look,
-    );
+    let message = CopiesMessage::Automatic(!automatic).into();
+    let toggle = pieces::switch(look, "automatic", automatic, message);
     let last = app
         .status()
         .and_then(|status| status.last_pass)
@@ -440,7 +418,8 @@ fn restic<'a>(app: &'a App, look: &Look, settings: &Settings) -> Element<'a, Mes
         ),
         Some(Err(failure)) => {
             let explanation = explain(failure);
-            let command = install_command().map(|command| super::sheet::code(look, command));
+            let command =
+                install_command().map(|command| super::sheet::code(look, command, look.ground));
             column![words(
                 look,
                 format!("{} {}", explanation.what, explanation.todo),
@@ -516,8 +495,69 @@ fn about<'a>(app: &App, look: &Look) -> Element<'a, Message> {
             "preferences_about_log",
             logging::file_path().map(|path| path.display().to_string()),
         ))
-        .push(line(look, t("preferences_about_keys")))
+        .push(keys(look))
         .into()
+}
+
+/// Every key, in two columns.
+fn keys<'a>(look: &Look) -> Element<'a, Message> {
+    const DO: [&str; 13] = [
+        "keys_tab",
+        "keys_space",
+        "keys_enter",
+        "keys_up",
+        "keys_step",
+        "keys_month",
+        "keys_ends",
+        "keys_copy",
+        "keys_rescue",
+        "keys_facts",
+        "keys_preferences",
+        "keys_again",
+        "keys_close",
+    ];
+    let color = look.text_in(look.heading, look.ground);
+    let lines = t("key_names").split('|').zip(DO).map(|(key, what)| {
+        row![
+            words(look, key, 12, Weight::Plain, color).width(look.px(210.0)),
+            line(look, t(what)),
+        ]
+        .into()
+    });
+    column![words(
+        look,
+        t("preferences_about_keys"),
+        13,
+        Weight::Bold,
+        color
+    )]
+    .extend(lines)
+    .spacing(look.gap(4.0))
+    .into()
+}
+
+/// The field that adds to a list, and the button that opens a window for it. On
+/// two lines when the page is narrow, or the field would hold three letters.
+fn add<'a>(
+    look: &Look,
+    narrow: bool,
+    field: TextInput<'a, Message>,
+    message: Option<Message>,
+    browse: CopiesMessage,
+) -> Element<'a, Message> {
+    let buttons = row![
+        pieces::button_on(look, t("add"), message, look.ground),
+        pieces::button_on(look, t("browse"), Some(browse.into()), look.ground),
+    ]
+    .spacing(look.gap(8.0));
+    if narrow {
+        column![field, buttons].spacing(look.gap(8.0)).into()
+    } else {
+        row![field, buttons]
+            .spacing(look.gap(8.0))
+            .align_y(Vertical::Center)
+            .into()
+    }
 }
 
 /// The content of a section, under its description.

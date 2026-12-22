@@ -30,6 +30,19 @@ pub fn count(key: &str, value: u64) -> String {
     t_with(&key, &[("n", &number(value))])
 }
 
+/// A number of files in few letters: `3,4 M fichiers`.
+pub fn files_in_short(value: u64) -> String {
+    let (key, unit) = match value {
+        0..10_000 => return count("files", value),
+        10_000..999_500 => ("thousands", 1e3),
+        _ => ("millions", 1e6),
+    };
+    let value = value as f64 / unit;
+    let decimals = usize::from(value < 9.95);
+    let number = decimal(format!("{value:.decimals$}"));
+    t_with("files_short", &[("n", &t_with(key, &[("n", &number)]))])
+}
+
 /// The same with the first ten numbers in letters, inside a sentence.
 pub fn count_in_words(key: &str, value: u64) -> String {
     let words = usize::try_from(value)
@@ -54,11 +67,15 @@ pub fn size(bytes: u64) -> String {
     }
     let decimals = usize::from(value < 9.95 && bytes >= 1000);
     let text = format!("{value:.decimals$}");
-    let text = match locale() {
-        Locale::Fr => text.replace('.', ","),
-        Locale::En => text,
-    };
-    format!("{text}\u{a0}{unit}")
+    format!("{}\u{a0}{unit}", decimal(text))
+}
+
+/// Writes the decimal point of the language.
+fn decimal(number: String) -> String {
+    match locale() {
+        Locale::Fr => number.replace('.', ","),
+        Locale::En => number,
+    }
 }
 
 /// A part from 0 to 1. Never 100 before the end.
@@ -88,6 +105,9 @@ mod tests {
             assert_eq!(size(2_140_000_000), "2,1\u{a0}Go");
             assert_eq!(size(999_999), "1,0\u{a0}Mo");
             assert_eq!(size(512), "512\u{a0}o");
+            assert_eq!(files_in_short(3_428_919), "3,4\u{a0}M fichiers");
+            assert_eq!(files_in_short(999_600), "1,0\u{a0}M fichiers");
+            assert_eq!(files_in_short(120_400), "120\u{a0}k fichiers");
 
             set_locale(Locale::En);
             assert_eq!(number(999), "999");

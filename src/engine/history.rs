@@ -5,7 +5,9 @@ use super::failure::Failure;
 use super::files;
 use super::places::Places;
 use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::mem::discriminant;
@@ -57,6 +59,7 @@ pub enum Outcome {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Copy {
     /// The number of the copy in the repository.
     pub snapshot: String,
@@ -66,12 +69,16 @@ pub struct Copy {
     /// What the copy added on the disk.
     pub added_bytes: u64,
     pub folders: Vec<FolderCount>,
-    /// The files that could not be read, the first thousand.
+    /// The files that could not be read, the first thousand. Only the last copy
+    /// of a destination keeps their names.
     pub unread: Vec<String>,
     pub unread_count: u64,
     /// The chosen folders that no longer exist.
     pub missing: Vec<String>,
-    /// The folders that lost more than half of their files since the last copy.
+    /// The chosen folders that hold files, none of which is in this copy.
+    pub nothing_from: Vec<String>,
+    /// The folders that lost more than half of their files. A loss stays here,
+    /// copy after copy, until the files are back or the user accepts it.
     pub drops: Vec<Drop>,
 }
 
@@ -88,6 +95,8 @@ pub struct Drop {
     pub path: String,
     pub before: u64,
     pub after: u64,
+    /// The copy that saw it first.
+    pub since: Timestamp,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -99,27 +108,27 @@ pub struct RestoreTest {
     pub compared: u64,
 }
 
+impl Outcome {
+    pub fn is_success(&self) -> bool {
+        match self {
+            Self::Copied(_) | Self::Checked { .. } => true,
+            Self::Tested(test) => test.files > 0,
+            Self::Failed(_) => false,
+        }
+    }
+}
+
 impl Copy {
     /// Made, but something is missing from it.
     pub fn is_partial(&self) -> bool {
-        self.unread_count > 0 || !self.missing.is_empty()
+        self.unread_count > 0 || !self.missing.is_empty() || !self.nothing_from.is_empty()
     }
+}
 
-    /// The folders in both copies that lost more than half of their files. A
-    /// folder is compared with itself, so a disk that is not mounted shows
-    /// even when the other folders are ten times larger.
-    pub fn drops_since(&self, previous: &Self) -> Vec<Drop> {
-        self.folders
-            .iter()
-            .filter_map(|now| {
-                let before = previous.folders.iter().find(|old| old.path == now.path)?;
-                (now.files < before.files.div_ceil(2)).then(|| Drop {
-                    path: now.path.clone(),
-                    before: before.files,
-                    after: now.files,
-                })
-            })
-            .collect()
+impl Drop {
+    /// The user said that these files were meant to go.
+    pub fn is_accepted(&self, accepted: &BTreeMap<String, Timestamp>) -> bool {
+        accepted.get(&self.path).is_some_and(|at| self.since <= *at)
     }
 }
 
@@ -150,14 +159,29 @@ impl History {
                 .iter_mut()
                 .rev()
                 .find(|old| old.destination == entry.destination && old.task == entry.task);
+            // A real failure gets an entry for each day: the timeline shows on
+            // which days no copy was made.
+            let zone = TimeZone::system();
+            let day = |at: Timestamp| at.to_zoned_datetime(zone.clone()).date();
             if let Some(last) = last
                 && matches!(&last.outcome, Outcome::Failed(old) if discriminant(old) == discriminant(failure))
+                && (failure.is_wait() || day(last.ended) == day(entry.ended))
             {
                 // The newest text wins: it may name another file.
                 last.outcome = entry.outcome;
                 last.ended = entry.ended;
                 last.attempts += entry.attempts;
                 return;
+            }
+        }
+        if let Outcome::Copied(_) = entry.outcome {
+            // A year of a thousand names a day is a file of 24 MB.
+            for old in &mut self.entries {
+                if let Outcome::Copied(copy) = &mut old.outcome
+                    && old.destination == entry.destination
+                {
+                    copy.unread = Vec::new();
+                }
             }
         }
         self.entries.push(entry);
@@ -178,10 +202,11 @@ impl History {
         self.of(destination).find(|entry| entry.task == task)
     }
 
-    /// The last time a task succeeded.
+    /// The last time a task succeeded. A restore test that found no file to
+    /// restore proves nothing.
     pub fn last_success<'a>(&'a self, destination: &'a str, task: Task) -> Option<&'a Entry> {
         self.of(destination)
-            .find(|entry| entry.task == task && !matches!(entry.outcome, Outcome::Failed(_)))
+            .find(|entry| entry.task == task && entry.outcome.is_success())
     }
 
     /// The last copy made to a destination, and when it started.
@@ -190,6 +215,45 @@ impl History {
             Outcome::Copied(copy) => Some((entry.started, copy)),
             _ => None,
         })
+    }
+
+    /// The folders of a new copy, started at `now`, that lost more than half of
+    /// their files. A folder is compared with itself, so a disk that is not
+    /// mounted shows even when the other folders are ten times larger, and with
+    /// the last copy that counted it.
+    pub fn drops(
+        &self,
+        destination: &str,
+        copy: &Copy,
+        accepted: &BTreeMap<String, Timestamp>,
+        now: Timestamp,
+    ) -> Vec<Drop> {
+        let find = |folder: &FolderCount| {
+            let (files, old) = self
+                .of(destination)
+                .find_map(|entry| match &entry.outcome {
+                    Outcome::Copied(copy) => copy
+                        .folders
+                        .iter()
+                        .find(|old| old.path == folder.path)
+                        .map(|old| (old.files, copy)),
+                    _ => None,
+                })?;
+            // Measured from before the first loss, or the next copy would find
+            // everything normal.
+            let open = old
+                .drops
+                .iter()
+                .find(|drop| drop.path == folder.path && !drop.is_accepted(accepted));
+            let (before, since) = open.map_or((files, now), |drop| (drop.before, drop.since));
+            (folder.files < before.div_ceil(2)).then(|| Drop {
+                path: folder.path.clone(),
+                before,
+                after: folder.files,
+                since,
+            })
+        };
+        copy.folders.iter().filter_map(find).collect()
     }
 }
 
@@ -242,23 +306,103 @@ pub mod tests {
         assert_eq!(history.entries.len(), 5, "a success is never merged");
     }
 
+    /// The days before the last one of a failure used to look as if nothing had
+    /// happened.
+    #[test]
+    fn a_failure_that_lasts_marks_each_day() {
+        let mut history = History::default();
+        for day in 10..15 {
+            let at = format!("2026-12-{day}T12:00:00Z");
+            let full = Outcome::Failed(Failure::DiskFull);
+            history.add(entry(&at, Task::Copy, full.clone()));
+            history.add(entry(&at, Task::Copy, full));
+        }
+        assert_eq!(history.entries.len(), 5);
+        assert_eq!(history.entries[4].attempts, 2);
+    }
+
+    #[test]
+    fn only_the_last_copy_keeps_the_names_of_unread_files() {
+        let mut history = History::default();
+        for day in 1..=2 {
+            let copy = Copy {
+                unread: vec!["/a/locked".into()],
+                unread_count: 1,
+                ..Copy::default()
+            };
+            let at = format!("2026-12-0{day}T12:00:00Z");
+            history.add(entry(&at, Task::Copy, Outcome::Copied(copy)));
+        }
+        let names = history.entries.iter().map(|entry| match &entry.outcome {
+            Outcome::Copied(copy) => (copy.unread.len(), copy.unread_count),
+            _ => unreachable!(),
+        });
+        assert_eq!(names.collect::<Vec<_>>(), [(0, 1), (1, 1)]);
+    }
+
+    /// One copy a day, each compared with the ones before, as a pass does it.
+    struct Days {
+        history: History,
+        accepted: BTreeMap<String, Timestamp>,
+        day: u8,
+    }
+
+    impl Days {
+        fn next(&mut self, folders: &[(&str, u64)]) -> Vec<(String, u64, u64)> {
+            self.day += 1;
+            let at = format!("2026-12-{:02}T12:00:00Z", self.day);
+            let mut copy = copy_of(folders);
+            let now = at.parse().unwrap();
+            copy.drops = self.history.drops("d", &copy, &self.accepted, now);
+            let drops = copy.drops.clone();
+            self.history
+                .add(entry(&at, Task::Copy, Outcome::Copied(copy)));
+            drops
+                .into_iter()
+                .map(|drop| (drop.path, drop.before, drop.after))
+                .collect()
+        }
+    }
+
     #[test]
     fn a_folder_that_lost_more_than_half_is_a_drop() {
-        let before = copy_of(&[("/a", 100), ("/b", 100), ("/c", 0), ("/gone", 50)]);
-        let after = copy_of(&[("/a", 49), ("/b", 50), ("/c", 0), ("/new", 1)]);
-
+        let mut days = Days {
+            history: History::default(),
+            accepted: BTreeMap::new(),
+            day: 0,
+        };
         assert_eq!(
-            after.drops_since(&before),
-            [Drop {
-                path: "/a".into(),
-                before: 100,
-                after: 49
-            }]
+            days.next(&[("/a", 100), ("/b", 100), ("/c", 0), ("/one", 3)]),
+            []
         );
-        let one_left = copy_of(&[("/a", 1)]).drops_since(&copy_of(&[("/a", 3)]));
-        assert_eq!(one_left.len(), 1);
-        let half_left = copy_of(&[("/a", 1)]).drops_since(&copy_of(&[("/a", 2)]));
-        assert_eq!(half_left, []);
+        // The folders could not be counted that day.
+        assert_eq!(days.next(&[]), []);
+        assert_eq!(
+            days.next(&[("/a", 49), ("/b", 50), ("/c", 0), ("/one", 1), ("/new", 1)]),
+            [("/a".into(), 100, 49), ("/one".into(), 3, 1)]
+        );
+    }
+
+    /// Nobody opens the window every day: the loss must still be there later.
+    #[test]
+    fn a_drop_lasts_until_the_files_are_back_or_the_user_accepts_it() {
+        let mut days = Days {
+            history: History::default(),
+            accepted: BTreeMap::new(),
+            day: 0,
+        };
+        days.next(&[("/a", 100)]);
+        let lost = [("/a".to_string(), 100, 2)];
+        assert_eq!(days.next(&[("/a", 2)]), lost);
+        assert_eq!(days.next(&[("/a", 2)]), lost);
+        assert_eq!(days.next(&[("/a", 90)]), [], "they are back");
+
+        assert_eq!(days.next(&[("/a", 2)]), [("/a".to_string(), 90, 2)]);
+        let accepted = "2026-12-05T18:00:00Z".parse().unwrap();
+        days.accepted.insert("/a".into(), accepted);
+        assert_eq!(days.next(&[("/a", 2)]), [], "they were meant to go");
+        days.next(&[("/a", 90)]);
+        assert_eq!(days.next(&[("/a", 2)]).len(), 1, "and it happens again");
     }
 
     #[test]

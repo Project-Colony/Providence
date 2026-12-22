@@ -8,8 +8,9 @@ use super::disk;
 use super::failure::Failure;
 use super::files;
 use super::progress::Amount;
-use super::repository::{Node, NodeKind, Repository, is_inside, parent};
+use super::repository::{Node, NodeKind, Repository, askable, is_inside, parent};
 use super::restic::Cancel;
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -56,7 +57,8 @@ impl From<Failure> for Unfinished {
     }
 }
 
-/// How much `items` hold, with everything inside them.
+/// How much `items` hold, with everything inside them. Fails when one of them
+/// is not in the copy: what was asked for must not come back as nothing.
 pub fn measure(
     repository: &Repository,
     snapshot: &str,
@@ -64,12 +66,22 @@ pub fn measure(
     cancel: &Cancel,
 ) -> Result<(u64, u64), Failure> {
     let (mut files, mut bytes) = (0, 0);
+    let mut found = HashSet::new();
     repository.walk(snapshot, items, cancel, |node: Node| {
-        if node.kind == NodeKind::File && items.iter().any(|item| is_inside(&node.path, item)) {
+        if node.kind == NodeKind::File {
             files += 1;
             bytes += node.size;
         }
+        if items.contains(&node.path) {
+            found.insert(node.path);
+        }
     })?;
+    if found.len() < items.len() {
+        return Err(Failure::Incomplete {
+            expected: items.len() as u64,
+            found: found.len() as u64,
+        });
+    }
     Ok((files, bytes))
 }
 
@@ -128,7 +140,7 @@ pub fn restore(
     // not wanted. The folder was created above: it holds restored files only.
     let empty = fs::read_dir(&unfinished).is_ok_and(|mut entries| entries.next().is_none());
     let removed = (failure == Failure::Stopped || empty)
-        && fs::remove_dir_all(&unfinished)
+        && files::remove_tree(&unfinished)
             .inspect_err(|error| tracing::warn!("cannot remove {}: {error}", unfinished.display()))
             .is_ok();
     Err(Unfinished {
@@ -151,7 +163,7 @@ fn common_folder(items: &[String]) -> &str {
             break;
         }
     }
-    folder
+    askable(folder)
 }
 
 /// Creates `name` in `into`, or `name 2`, `name 3`... when it exists. Closed to
@@ -263,6 +275,7 @@ mod tests {
         assert_eq!(common(&["/home/lin", "/home/lin/Docs"]), "/home");
         assert_eq!(common(&["/home"]), "/");
         assert_eq!(common(&["/home/ab/x", "/home/a/y"]), "/home");
+        assert_eq!(common(&["/home/b\u{fffd}/x"]), "/home");
     }
 
     #[test]

@@ -5,6 +5,9 @@ use colony_ui::paths::locate;
 use std::io;
 use std::path::PathBuf;
 
+/// The name of the file with [`crate::engine::settings::Settings`].
+pub const SETTINGS_FILE: &str = "backup.json";
+
 /// The folders of the engine. The tests point it at a temporary folder.
 #[derive(Debug, Clone)]
 pub struct Places {
@@ -34,7 +37,7 @@ impl Places {
 
     /// What to copy and where: [`crate::engine::settings::Settings`].
     pub fn settings(&self) -> PathBuf {
-        self.config.join("backup.json")
+        self.config.join(SETTINGS_FILE)
     }
 
     /// Every past pass: [`crate::engine::history::History`].
@@ -52,6 +55,11 @@ impl Places {
         self.data.join("skipped-caches.json")
     }
 
+    /// Its date is the last time the user heard that a pass cannot work.
+    pub fn trouble(&self) -> PathBuf {
+        self.data.join("trouble")
+    }
+
     /// The work under way: [`crate::engine::progress::Running`].
     pub fn running(&self) -> PathBuf {
         self.data.join("running.json")
@@ -60,6 +68,16 @@ impl Places {
     /// Held by the one process that copies.
     pub fn lock(&self) -> PathBuf {
         self.data.join("run.lock")
+    }
+
+    /// Held by the one window.
+    pub fn window_lock(&self) -> PathBuf {
+        self.data.join("window.lock")
+    }
+
+    /// Present while a second launch asks the window to come forward.
+    pub fn show(&self) -> PathBuf {
+        self.data.join("show")
     }
 
     /// What the window asked for: [`crate::engine::request::Request`].

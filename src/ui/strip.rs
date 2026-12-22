@@ -33,6 +33,8 @@ pub struct Day {
 pub trait Words {
     /// The month, or the date when the month would say little.
     fn start(&self, day: usize) -> String;
+    /// The name of the month that begins on this day.
+    fn month(&self, day: usize) -> Option<String>;
     /// Under the last bar.
     fn end(&self, day: usize) -> String;
     /// On the handle.
@@ -53,6 +55,8 @@ pub struct Strip<'a, Message> {
     on_choose: Box<dyn Fn(usize) -> Message + 'a>,
     /// Beyond the height of the design.
     extra: f32,
+    /// How far the date on the handle may go beyond the ends.
+    margin: f32,
 }
 
 /// The height the design gives to the timeline.
@@ -78,6 +82,7 @@ impl<'a, Message> Strip<'a, Message> {
             words: Box::new(words),
             on_choose: Box::new(on_choose),
             extra: 0.0,
+            margin: 0.0,
         }
     }
 
@@ -89,6 +94,11 @@ impl<'a, Message> Strip<'a, Message> {
     /// Room beyond the height of the design. Taller bars take most of it.
     pub fn extra(mut self, extra: f32) -> Self {
         self.extra = extra;
+        self
+    }
+
+    pub fn margin(mut self, margin: f32) -> Self {
+        self.margin = margin;
         self
     }
 
@@ -402,14 +412,21 @@ impl<Message> Widget<Message, Theme, Renderer> for Strip<'_, Message> {
             state.part(state.born, RISE),
             handle.is_some(),
         );
+        // The line starts with the first copy: before it there is no past.
+        let from = if self.days.iter().all(|day| day.tone == Tone::Nothing) {
+            places.left
+        } else {
+            places.x(self.first_shown(&places) as f32)
+        };
         pen.quad(
             Rectangle::new(
-                Point::new(places.left, places.axis),
-                Size::new(bounds.width, 1.0),
+                Point::new(from, places.axis),
+                Size::new(places.right - from, 1.0),
             ),
             self.look.line,
             0.0,
         );
+        self.draw_arrows(&mut pen, &places);
         self.draw_labels(&mut pen, &places);
         if let Some(day) = state
             .hovered
@@ -540,41 +557,65 @@ impl<Message> Strip<'_, Message> {
             }
         };
 
+        let visible = |day: &usize| places.shows(*day);
         let note = |day: usize| {
             let words = self.words.note(day)?;
             let color = look.text_in(self.color(self.days[day].tone), look.surface);
             let half = width(&words) / 2.0;
             Some((words, places.center(day as f32) - half, color))
         };
-        // What the handle is on comes first, then the two ends, then the other
-        // days, the last ones before the first.
-        let visible = |day: &usize| places.shows(*day);
-        if let Some((words, x, color)) = self.chosen.filter(visible).and_then(note) {
-            place(words, x, color, pen);
+        // What went wrong comes first: where the handle is, then the last days
+        // before the first. The names of the days take the room that is left.
+        let others = (0..self.days.len()).rev();
+        for day in self.chosen.into_iter().chain(others).filter(visible) {
+            if let Some((words, x, color)) = note(day) {
+                place(words, x, color, pen);
+            }
         }
         let Some(last) = usize::try_from(places.last()).ok() else {
             return;
         };
-        if !self.days.is_empty() {
-            let words = self.words.end(last.min(self.days.len() - 1));
-            let x = places.right - width(&words);
-            place(words, x, look.muted, pen);
-            let first = self
-                .days
-                .iter()
-                .position(|day| day.tone != Tone::Nothing)
-                .map_or(0, |first| first.max(places.first.max(0) as usize));
-            if places.shows(first) {
-                let x = places.x(first as f32);
-                place(self.words.start(first), x, look.muted, pen);
+        if self.days.is_empty() {
+            return;
+        }
+        let words = self.words.end(last.min(self.days.len() - 1));
+        let x = places.right - width(&words);
+        place(words, x, look.muted, pen);
+        let first = self.first_shown(places);
+        if places.shows(first) {
+            let x = places.x(first as f32);
+            place(self.words.start(first), x, look.muted, pen);
+        }
+        for day in (first + 1..self.days.len()).filter(visible) {
+            if let Some(month) = self.words.month(day) {
+                place(month, places.x(day as f32), look.muted, pen);
             }
         }
-        for day in (0..self.days.len()).rev().filter(visible) {
-            if self.chosen != Some(day)
-                && let Some((words, x, color)) = note(day)
-            {
-                place(words, x, color, pen);
-            }
+    }
+
+    /// The first day on the screen that is not before the first copy.
+    fn first_shown(&self, places: &Places) -> usize {
+        let first = self.days.iter().position(|day| day.tone != Tone::Nothing);
+        first.unwrap_or(0).max(places.first.max(0) as usize)
+    }
+
+    /// Says that there are days out of sight, on the left or on the right.
+    fn draw_arrows(&self, pen: &mut Pen<'_>, places: &Places) {
+        let look = &self.look;
+        let size = look.typo.sz(20);
+        let font = look.typo.regular;
+        let y = places.bars_bottom - size * 1.3;
+        let last = places.last() + 1;
+        let arrows = [
+            (places.first > 0, "‹", places.left - look.gap(16.0)),
+            (
+                last < self.days.len() as i64,
+                "›",
+                places.right + look.gap(4.0),
+            ),
+        ];
+        for (_, arrow, x) in arrows.into_iter().filter(|(more, ..)| *more) {
+            pen.write(arrow.to_string(), Point::new(x, y), size, font, look.muted);
         }
     }
 
@@ -614,8 +655,8 @@ impl<Message> Strip<'_, Message> {
         let text = measure(&words, look.typo.bold, size, f32::INFINITY);
         let width = text.width + look.px(38.0);
         let left = (center - width / 2.0).clamp(
-            places.left - look.gap(20.0),
-            (places.right + look.gap(20.0) - width).max(places.left - look.gap(20.0)),
+            places.left - self.margin,
+            (places.right + self.margin - width).max(places.left - self.margin),
         );
         let stem = 2.0 * look.zoom();
         let radius = 11.0 * look.zoom();

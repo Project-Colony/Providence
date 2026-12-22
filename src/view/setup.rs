@@ -14,15 +14,16 @@ use crate::i18n::{t, t_with};
 use crate::ui::Look;
 use crate::ui::fit::fit;
 use crate::ui::rail::Rail;
-use crate::ui::reach::Reach;
 use crate::ui::shape::{Card, Kind};
 use crate::wording::amount::{count, number, size as size_of};
-use crate::wording::explain;
-use colony_ui::widgets;
+use crate::wording::{explain, explain_here};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{column, container, row, scrollable};
 use iced::{Color, Element, Length, Padding, Size, Theme};
 use std::path::Path;
+
+/// The room for the bar that scrolls the column of the button.
+const BAR: f32 = 14.0;
 
 /// The message of "cancel" in the banner.
 pub fn give_up() -> Message {
@@ -36,12 +37,15 @@ pub fn view<'a>(app: &'a App, setup: &'a Setup, look: &Look, size: Size) -> Elem
 
     // A low window keeps its room for the question.
     let low = size.height < look.px(480.0);
+    // The sheet is to be copied by hand: it gets the room of the steps too.
+    let is_sheet = ready && setup.step == Step::Sheet && !setup.caches_open;
+    let has_steps = ready && !low && !(is_sheet && size.height < look.px(760.0));
     let question = if ready && setup.caches_open {
         caches(look, setup)
     } else if ready {
         match setup.step {
             Step::Folders => folders(look, setup),
-            Step::Disk => disk(app, look, setup),
+            Step::Disk => disk(look, setup),
             Step::Sheet => sheet_step(app, look),
         }
     } else {
@@ -68,8 +72,8 @@ pub fn view<'a>(app: &'a App, setup: &'a Setup, look: &Look, size: Size) -> Elem
         // The column of the button scrolls on its own when a password and its
         // questions make it too tall.
         let next = next.map(|next| {
-            scrollable(container(next).padding(Padding::ZERO.bottom(look.gap(6.0))))
-                .style(pieces::scroll_style(look))
+            let room = Padding::ZERO.bottom(look.gap(6.0)).right(BAR);
+            scrollable(container(next).padding(room)).style(pieces::scroll_style(look))
         });
         row![question].push(next).spacing(look.gap(20.0)).into()
     };
@@ -79,14 +83,14 @@ pub fn view<'a>(app: &'a App, setup: &'a Setup, look: &Look, size: Size) -> Elem
         .height(Length::Fill)
         .padding(Padding {
             top: look.gap(26.0),
-            right: look.gap(side),
+            right: look.gap(side) - if narrow { 0.0 } else { BAR },
             bottom: look.gap(10.0),
             left: look.gap(side),
         })
         .style(move |_theme: &Theme| container::background(ground));
 
     column![middle]
-        .push((!low).then(|| steps(look, setup, side)))
+        .push(has_steps.then(|| steps(look, setup, side)))
         .into()
 }
 
@@ -95,10 +99,10 @@ fn steps<'a>(look: &Look, setup: &Setup, side: f32) -> Element<'a, Message> {
     let rail = Rail {
         look: *look,
         steps: vec![
-            t("step_folders"),
-            t("step_disk"),
-            t("step_sheet"),
-            t("step_first_copy"),
+            (t("step_folders"), t("step_folders_short")),
+            (t("step_disk"), t("step_disk_short")),
+            (t("step_sheet"), t("step_sheet_short")),
+            (t("step_first_copy"), t("step_first_copy_short")),
         ],
         current: setup.step as usize,
     };
@@ -155,8 +159,10 @@ fn folders<'a>(look: &Look, setup: &'a Setup) -> Element<'a, Message> {
         press.on_press(SetupMessage::PickFolder.into())
     }));
 
+    cards.push(typed(look, setup, "type_folder"));
+
     let title = heading(look, t("ask_folders"), t("ask_folders_what"));
-    column![title, grid(look, cards), typed(look, setup, "type_folder")]
+    column![title, grid(look, cards)]
         .spacing(look.gap(18.0))
         .into()
 }
@@ -187,7 +193,7 @@ fn folder_card<'a>(look: &Look, setup: &Setup, folder: &Path) -> Element<'a, Mes
 }
 
 /// A field for an address, for whoever prefers to type it, or has no window
-/// that picks a folder.
+/// that picks a folder. As tall as the cards it stands next to.
 fn typed<'a>(look: &Look, setup: &'a Setup, placeholder: &str) -> Element<'a, Message> {
     let ready = !setup.typed.trim().is_empty();
     let message = ready.then(|| SetupMessage::AddTyped.into());
@@ -195,37 +201,23 @@ fn typed<'a>(look: &Look, setup: &'a Setup, placeholder: &str) -> Element<'a, Me
         SetupMessage::Typed(text).into()
     })
     .on_submit_maybe(message.clone())
-    .width(look.px(420.0));
-    let refusal = setup.refusal.map(|refusal| {
-        words(
-            look,
-            refusal,
-            12,
-            Weight::Plain,
-            look.text_in(look.error, look.ground),
-        )
-    });
+    .width(look.px(310.0));
     let line = row![field]
         .push(ready.then(|| pieces::button_on(look, t("use_address"), message, look.ground)))
         .spacing(look.gap(8.0))
         .align_y(Vertical::Center);
-    column![line].push(refusal).spacing(look.gap(6.0)).into()
+    container(line)
+        .center_y(look.card().height)
+        .padding(Padding::ZERO.top(look.px(12.0)))
+        .into()
 }
 
 /// The caches restic will leave out, with their size, and the choice to keep
 /// them.
 fn caches<'a>(look: &Look, setup: &'a Setup) -> Element<'a, Message> {
     let skip = setup.draft.skip_caches;
-    let toggle = Reach::new(
-        widgets::functional_toggle(
-            &look.typo,
-            t("skip_caches"),
-            t("skip_caches_what"),
-            skip,
-            SetupMessage::SkipCaches(!skip).into(),
-        ),
-        look,
-    );
+    let message = SetupMessage::SkipCaches(!skip).into();
+    let toggle = pieces::switch(look, "skip_caches", skip, message);
     column![
         heading(look, t("left_out_title"), t("left_out_what")),
         toggle,
@@ -283,7 +275,7 @@ fn caches_line<'a>(look: &Look, setup: &Setup) -> Option<Element<'a, Message>> {
 }
 
 /// Where the copies go.
-fn disk<'a>(app: &'a App, look: &Look, setup: &'a Setup) -> Element<'a, Message> {
+fn disk<'a>(look: &Look, setup: &'a Setup) -> Element<'a, Message> {
     let picked = setup.place.as_ref();
     let mut cards: Vec<Element<'a, Message>> = setup
         .disks
@@ -310,25 +302,18 @@ fn disk<'a>(app: &'a App, look: &Look, setup: &'a Setup) -> Element<'a, Message>
         press.on_press(SetupMessage::PickDisk.into())
     }));
 
-    let title = heading(look, t("ask_disk"), t("ask_disk_what"));
+    if picked.is_none() {
+        cards.push(typed(look, setup, "type_disk"));
+    }
+
+    let what = if setup.disks.is_empty() {
+        format!("{} {}", t("ask_disk_what"), t("no_disk"))
+    } else {
+        t("ask_disk_what").to_string()
+    };
+    let title = heading(look, t("ask_disk"), &what);
     column![title, grid(look, cards)]
-        .push(picked.is_none().then(|| typed(look, setup, "type_disk")))
         .push(picked.map(|place| questions(look, setup, place)))
-        .push(setup.problem.as_ref().map(|failure| problem(look, failure)))
-        .push(setup.working.then(|| {
-            row![
-                pieces::dots(look, look.safe, app.now.second()),
-                words(
-                    look,
-                    t("preparing"),
-                    13,
-                    Weight::Plain,
-                    look.text_in(look.muted, look.ground)
-                ),
-            ]
-            .spacing(look.gap(14.0))
-            .align_y(Vertical::Center)
-        }))
         .spacing(look.gap(18.0))
         .into()
 }
@@ -392,26 +377,35 @@ fn questions<'a>(look: &Look, setup: &Setup, place: &'a Place) -> Element<'a, Me
         DiskKind::Removable => "disk_removable_what",
     });
     let warning = |key: &str| line(t(key).to_string(), look.text_in(look.warning, look.ground));
+    let titled = |title: &str, control: Element<'a, Message>| {
+        column![words(look, t(title), 11, Weight::Plain, muted), control].spacing(look.gap(3.0))
+    };
+    let kinds = row![
+        kind("disk_fixed", DiskKind::AlwaysPlugged),
+        kind("disk_removable", DiskKind::Removable),
+    ]
+    .spacing(look.gap(8.0))
+    .wrap()
+    .vertical_spacing(look.gap(8.0));
     column![where_to]
         .push(place.spot.same_disk.then(|| warning("disk_same")))
         .push((setup.has_room() == Some(false)).then(|| warning("disk_small")))
         .push(
             row![
-                name,
-                kind("disk_fixed", DiskKind::AlwaysPlugged),
-                kind("disk_removable", DiskKind::Removable),
+                titled("disk_name", name.into()),
+                titled("disk_kind", kinds.into()),
             ]
-            .spacing(look.gap(8.0))
+            .spacing(look.gap(16.0))
             .wrap()
             .vertical_spacing(look.gap(8.0)),
         )
-        .push(line(rhythm.to_string(), muted))
+        .push(words(look, rhythm, 12, Weight::Plain, muted))
         .spacing(look.gap(10.0))
         .into()
 }
 
 fn problem<'a>(look: &Look, failure: &Failure) -> Element<'a, Message> {
-    let explanation = explain(failure);
+    let explanation = explain_here(failure);
     let copy = explanation.detail.map(|detail| {
         pieces::button_on(
             look,
@@ -458,7 +452,7 @@ fn sheet_step<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
             .spacing(look.gap(16.0))
             .into();
     }
-    column![title, sheet::body(app, look, view)]
+    column![title, sheet::body(app, look, view, None)]
         .spacing(look.gap(16.0))
         .into()
 }
@@ -475,7 +469,11 @@ fn password<'a>(look: &Look, setup: &'a Setup, app: &'a App) -> Option<Element<'
                 Weight::Bold,
                 look.text_in(look.heading, look.ground)
             ),
-            pieces::field(look, t("sheet_typed"), value, on_input).on_submit(submit),
+            // The seven groups fit side by side.
+            pieces::field(look, t("sheet_typed"), value, on_input)
+                .size(look.typo.sz(11))
+                .padding(Padding::from([look.px(9.0), look.px(8.0)]))
+                .on_submit(submit),
         ]
         .spacing(look.gap(6.0))
     };
@@ -487,24 +485,26 @@ fn password<'a>(look: &Look, setup: &'a Setup, app: &'a App) -> Option<Element<'
             |text| SetupMessage::Password(text).into(),
             SetupMessage::Continue.into(),
         );
-        return Some(asked.into());
+        // Its error stands right under it.
+        let wrong = setup.problem.as_ref().filter(|one| is_about_password(one));
+        return Some(asked.push(wrong.map(|one| problem(look, one))).into());
     }
     let view = app
         .sheet
         .as_ref()
         .filter(|view| setup.step == Step::Sheet && view.ready().is_some())?;
     let said = if view.is_typed_back() {
-        Some(("sheet_right", look.safe))
-    } else if view.typed.trim().len() >= 34 {
-        // As long as the password, and different.
-        Some(("sheet_wrong", look.error))
+        Some((t("sheet_right").to_string(), look.safe))
     } else {
-        None
+        view.wrong_group().map(|number| {
+            let words = t_with("sheet_wrong", &[("n", &number.to_string())]);
+            (words, look.error)
+        })
     };
-    let said = said.map(|(key, color)| {
+    let said = said.map(|(said, color)| {
         words(
             look,
-            t(key),
+            said,
             12,
             Weight::Plain,
             look.text_in(color, look.ground),
@@ -517,6 +517,36 @@ fn password<'a>(look: &Look, setup: &'a Setup, app: &'a App) -> Option<Element<'
         SetupMessage::Finish.into(),
     );
     Some(asked.push(said).into())
+}
+
+fn is_about_password(failure: &Failure) -> bool {
+    matches!(failure, Failure::WrongPassword)
+}
+
+/// What the step has to say, next to the button it answers: why a folder was
+/// refused, what went wrong, or that work is under way.
+fn answer<'a>(look: &Look, setup: &Setup, app: &App) -> Option<Element<'a, Message>> {
+    if setup.working.is_some() {
+        let muted = look.text_in(look.muted, look.ground);
+        return Some(
+            row![
+                pieces::dots(look, look.safe, app.now.second()),
+                words(look, t("preparing"), 12, Weight::Plain, muted),
+            ]
+            .spacing(look.gap(10.0))
+            .align_y(Vertical::Center)
+            .into(),
+        );
+    }
+    if let Some(refusal) = setup.refusal {
+        let color = look.text_in(look.error, look.ground);
+        return Some(words(look, refusal, 13, Weight::Bold, color).into());
+    }
+    let shown = setup
+        .problem
+        .as_ref()
+        .filter(|one| setup.step == Step::Disk && !is_about_password(one));
+    shown.map(|failure| problem(look, failure))
 }
 
 /// The main button, with the size of what is chosen under it.
@@ -544,7 +574,7 @@ fn next<'a>(look: &Look, setup: &'a Setup, app: &'a App, narrow: bool) -> Elemen
         format!("{}…", count("files_counted", files))
     };
     let back = match setup.step {
-        Step::Disk if !setup.working && !setup.adding => Some(pieces::link(
+        Step::Disk if setup.working.is_none() && !setup.adding => Some(pieces::link(
             look,
             t("back"),
             12,
@@ -563,14 +593,15 @@ fn next<'a>(look: &Look, setup: &'a Setup, app: &'a App, narrow: bool) -> Elemen
             }),
         )
         .width(width),
-        words(
-            look,
-            below,
-            12,
-            Weight::Plain,
-            look.text_in(look.muted, look.ground)
-        ),
     ]
+    .push(answer(look, setup, app))
+    .push(words(
+        look,
+        below,
+        12,
+        Weight::Plain,
+        look.text_in(look.muted, look.ground),
+    ))
     .push(caches_line(look, setup))
     .push(back)
     .align_x(Horizontal::Center)
@@ -609,7 +640,7 @@ fn restic<'a>(app: &App, look: &Look, setup: &Setup) -> Element<'a, Message> {
         Some(command) => column![
             words(look, t("restic_install"), 13, Weight::Plain, muted),
             row![
-                sheet::code(look, command),
+                sheet::code(look, command, look.ground),
                 pieces::button_on(
                     look,
                     t("copy"),

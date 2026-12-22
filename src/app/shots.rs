@@ -5,7 +5,7 @@
 //! ```
 
 use super::driver::{Driver, with_globals};
-use super::home::{HomeMessage, Listing, Panel, Rescue};
+use super::home::{Listing, Panel, Rescue};
 use super::sample::{self, destination, entry, of_the_design, settings, status};
 use super::setup::{Counting, Setup, Step};
 use super::sheet::{SheetMessage, SheetView};
@@ -185,8 +185,9 @@ fn states(shots: &Shots) {
         "41-unreadable",
         App {
             now: sample::now(),
-            status: Some(Err(Failure::File {
-                detail: "history.json: expected value at line 1".into(),
+            status: Some(Err(Failure::Unreadable {
+                path: "/home/lin/.config/Colony/Providence/backup.json".into(),
+                detail: "expected value at line 1 column 1".into(),
             })),
             ..App::default()
         },
@@ -220,6 +221,7 @@ fn states(shots: &Shots) {
             path: "/home/lin/Photos".into(),
             before: 8911,
             after: 12,
+            since: sample::now().timestamp(),
         }],
         ..Copy::default()
     };
@@ -252,7 +254,19 @@ fn states(shots: &Shots) {
     );
     blue.added = "2026-12-01T00:00:00Z".parse().unwrap();
     two.destinations.push(blue);
-    shots.of("50-two-disks", after(two, []));
+    shots.of("50-two-disks", after(two.clone(), []));
+    shots.sized("50b-two-disks-520", after(two.clone(), []), 520.0, 760.0);
+    let mut app = after(two.clone(), []);
+    app.home.past.choose_first();
+    shots.of("50c-two-disks-first-day", app);
+    let mut app = after(two, []);
+    app.home.panel = Panel::Proof;
+    shots.sized("50d-two-disks-facts-520", app, 520.0, 760.0);
+    shots.of("61-long-history", long_history());
+    let mut driver = Driver::new(long_history(), DESIGN);
+    driver.point_at(Point::new(1079.0, 466.0));
+    shots.save("62-hover-failed-day", &mut driver);
+    shots.sized("63-half-screen", long_history(), 960.0, 1080.0);
 
     let mut alone = settings();
     alone.destinations[0].disk = DiskKind::AlwaysPlugged;
@@ -351,6 +365,39 @@ fn states(shots: &Shots) {
             .toggle(path, crate::engine::repository::NodeKind::Folder, |_| None);
     }
     shots.of("60-long-names", app);
+    let mut app = after(settings_with_new(), []);
+    app.home.asked = Some(iced::time::Instant::now());
+    shots.of("64-asked", app);
+}
+
+/// A folder that is on no disk yet.
+fn settings_with_new() -> Settings {
+    let mut settings = settings();
+    settings.folders.push("/home/lin/Vidéos".into());
+    settings
+}
+
+/// Ten months of copies, with bad days.
+fn long_history() -> App {
+    let first = sample::date("2026-02-20");
+    let mut history = History::default();
+    for day in 0i64..306 {
+        let date = first.saturating_add(jiff::ToSpan::days(day));
+        let at = date.at(12, 0, 0, 0).in_tz("Europe/Brussels").unwrap();
+        let outcome = match day {
+            240 | 303 | 304 => Outcome::Failed(Failure::DiskFull),
+            _ => Outcome::Copied(Copy {
+                snapshot: format!("day{day}"),
+                files: 100,
+                added_bytes: 1 << (day % 13 + 10),
+                changed_files: 20,
+                unread_count: u64::from(day % 41 == 11) * 3,
+                ..Copy::default()
+            }),
+        };
+        history.add(entry("games", Task::Copy, at.timestamp(), outcome));
+    }
+    sample::app(status(settings(), history))
 }
 
 fn scan() -> Scan {
@@ -501,6 +548,44 @@ fn first_run(shots: &Shots) {
             setup.problem = Some(Failure::WrongPassword);
         }),
     );
+    shots.of(
+        "85b-setup-disk-working",
+        setup(Step::Disk, |setup| {
+            choose(setup);
+            setup.place = Some(place(false));
+            setup.working = Some(Default::default());
+        }),
+    );
+    shots.of(
+        "85c-setup-disk-fails",
+        setup(Step::Disk, |setup| {
+            choose(setup);
+            setup.place = Some(place(false));
+            setup.problem = Some(Failure::ReadOnly);
+        }),
+    );
+    shots.of(
+        "85d-setup-disk-refused",
+        setup(Step::Disk, |setup| {
+            choose(setup);
+            setup.place = Some(place(false));
+            setup.refusal = Some(crate::i18n::t("refusal_used"));
+        }),
+    );
+    shots.of(
+        "85e-setup-no-disk",
+        setup(Step::Disk, |setup| {
+            choose(setup);
+            setup.disks.clear();
+        }),
+    );
+    shots.of(
+        "85f-setup-folder-refused",
+        setup(Step::Folders, |setup| {
+            choose(setup);
+            setup.refusal = Some(crate::i18n::t("refusal_copied"));
+        }),
+    );
     let mut app = setup(Step::Sheet, choose);
     app.sheet = Some(sheet());
     let mut driver = Driver::new(app, DESIGN);
@@ -509,6 +594,9 @@ fn first_run(shots: &Shots) {
     driver.send(SheetMessage::Typed(
         "7K2M XQZR 9BNA HW4T PC6E 3VUJ D8GF".into(),
     ));
+    shots.save("86b-setup-sheet-right", &mut driver);
+    driver.send(SheetMessage::Typed("7k2m-xqzr-9bmc-hw".into()));
+    shots.save("86c-setup-sheet-wrong", &mut driver);
     driver.resize(Size::new(1160.0, 1000.0));
     shots.save("87-setup-sheet-typed", &mut driver);
     for (name, failure) in [
@@ -578,10 +666,13 @@ fn preferences(shots: &Shots) {
         "98-preferences-disks",
         &mut open(COPIES, &["destinations", "schedule", "restic"]),
     );
-    let mut driver = open(0, &[]);
+    let mut driver = open(COPIES, &["folders", "left_out"]);
+    driver.resize(Size::new(520.0, 760.0));
+    shots.save("97b-preferences-520", &mut driver);
+    shots.save("94-about", &mut open(COPIES + 1, &[]));
+    let mut driver = open(COPIES, &[]);
     for _ in 0..6 {
         driver.key(Named::Tab);
     }
     shots.save("99-preferences-focus", &mut driver);
-    let _ = HomeMessage::Up;
 }

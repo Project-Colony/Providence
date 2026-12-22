@@ -2,11 +2,12 @@
 
 use super::pieces::{self, LINK, Weight, words};
 use crate::NAME;
+use crate::app::copies::CopiesMessage;
 use crate::app::home::{HomeMessage, Panel};
 use crate::app::{App, Message, Page};
 use crate::engine::history::Task as Job;
 use crate::engine::progress::Activity;
-use crate::i18n::t;
+use crate::i18n::{t, t_with};
 use crate::ui::look::mix;
 use crate::ui::shape::{self, SHIELD, Sign};
 use crate::ui::{Look, Press};
@@ -45,49 +46,62 @@ pub fn view<'a>(app: &'a App, look: &Look, size: Size) -> Element<'a, Message> {
     let message = has_facts.then(|| HomeMessage::Panel(Panel::Proof).into());
     let open = app.home.panel == Panel::Proof && !app.preferences_open;
     let texts = facts_button(look, texts, fill, open, message);
-
-    let top = if narrow {
-        column![
-            row![space().width(Length::Fill), name(app, look, fill)].push(action(app, look, fill)),
-            row![shield, texts]
-                .spacing(look.gap(14.0) - LINK.left)
-                .align_y(Vertical::Center),
-        ]
-        .spacing(look.gap(4.0))
-        .padding(Padding {
-            top: look.gap(8.0),
-            right: look.gap(12.0),
-            bottom: look.gap(14.0),
-            left: look.gap(18.0),
-        })
+    let texts = if has_facts {
+        let tip = t_with("facts_open", &[("key", "Ctrl+I")]);
+        pieces::with_tip(look, texts, tip)
     } else {
-        let corner = column![name(app, look, fill)]
-            .push(action(app, look, fill))
-            .spacing(look.gap(1.0))
-            .align_x(Horizontal::Right);
-        column![
-            row![
-                shield,
-                container(texts)
-                    .padding(Padding::ZERO.top(look.gap(1.7) - LINK.top))
-                    .width(Length::Fill),
-                container(corner).padding(Padding::ZERO.top(look.gap(12.8) - LINK.top)),
-            ]
-            .spacing(look.gap(22.0) - LINK.left)
-        ]
-        .padding(Padding {
-            top: look.gap(30.0),
-            right: look.gap(34.0) - LINK.right,
-            bottom: look.gap(18.0),
-            left: look.gap(28.0),
-        })
+        texts.into()
     };
+
+    let action = action(app, look, fill, &sentence);
+    let top =
+        if narrow {
+            column![
+                // Two sizes on one line of writing.
+                row![space().width(Length::Fill), name(app, look, fill)]
+                    .push(action.map(|link| {
+                        container(link).padding(Padding::ZERO.bottom(look.px(1.0)))
+                    }))
+                    .align_y(Vertical::Bottom),
+                row![shield, texts]
+                    .spacing(look.gap(14.0) - LINK.left)
+                    .align_y(Vertical::Center),
+            ]
+            .spacing(look.gap(4.0))
+            .padding(Padding {
+                top: look.gap(8.0),
+                right: look.gap(12.0),
+                bottom: look.gap(14.0),
+                left: look.gap(18.0),
+            })
+        } else {
+            let corner = column![name(app, look, fill)]
+                .push(action)
+                .spacing(look.gap(1.0))
+                .align_x(Horizontal::Right);
+            column![
+                row![
+                    shield,
+                    container(texts)
+                        .padding(Padding::ZERO.top(look.gap(1.7) - LINK.top))
+                        .width(Length::Fill),
+                    container(corner).padding(Padding::ZERO.top(look.gap(12.8) - LINK.top)),
+                ]
+                .spacing(look.gap(22.0) - LINK.left)
+            ]
+            .padding(Padding {
+                top: look.gap(30.0),
+                right: look.gap(34.0) - LINK.right,
+                bottom: look.gap(18.0),
+                left: look.gap(28.0),
+            })
+        };
 
     let banner = container(top)
         .width(Length::Fill)
         .style(move |_theme: &Theme| container::background(fill));
     match progress(app) {
-        Some(part) => stack![banner, progress_line(look, fill, part)].into(),
+        Some(progress) => stack![banner, progress_line(app, look, fill, progress)].into(),
         None => banner.into(),
     }
 }
@@ -98,6 +112,7 @@ fn sentence(app: &App) -> Sentence {
         mood: Mood::Waiting,
         title: t(title).to_string(),
         second: t(second).to_string(),
+        repair: false,
     };
     match (&app.page, &app.status) {
         (_, None) => calm("state_reading", "state_reading_what"),
@@ -107,6 +122,7 @@ fn sentence(app: &App) -> Sentence {
                 mood: Mood::Danger,
                 title: t("state_unreadable").to_string(),
                 second: format!("{} {}", explanation.what, explanation.todo),
+                repair: false,
             }
         }
         (Page::Setup(setup), _) if setup.adding => calm("setup_more", "setup_more_what"),
@@ -115,6 +131,7 @@ fn sentence(app: &App) -> Sentence {
             mood: Mood::Working,
             title: t("running_starts").to_string(),
             second: t("running_starts_what").to_string(),
+            repair: false,
         },
         (Page::Home, Some(Ok(status))) => state::sentence(status, &app.activity, &app.now),
     }
@@ -130,6 +147,7 @@ fn sign(app: &App, sentence: &Sentence) -> Sign {
     }
     match sentence.mood {
         Mood::Safe => Sign::Tick,
+        Mood::Working if progress(app) == Some(Progress::Unknown) => Sign::Glass,
         Mood::Working => Sign::Arrow,
         Mood::Waiting => Sign::Pause,
         Mood::Warning => Sign::Mark,
@@ -166,6 +184,7 @@ fn facts_button<'a>(
             };
             shape::rounded(frame, radius, tint);
         }
+        shape::underline(frame, LINK, look.on(fill), status.hover);
         if status.focused {
             shape::rim(frame, radius, look.on(fill), 2.0);
         }
@@ -208,9 +227,21 @@ fn name<'a>(app: &App, look: &Look, fill: Color) -> Press<'a, Message> {
 }
 
 /// "Copy now", or "stop" while something is under way.
-fn action<'a>(app: &App, look: &Look, fill: Color) -> Option<Press<'a, Message>> {
+fn action<'a>(
+    app: &App,
+    look: &Look,
+    fill: Color,
+    sentence: &Sentence,
+) -> Option<Element<'a, Message>> {
     let color = look.quiet_on(fill);
-    let link = |key, message| Some(pieces::link(look, t(key), 14, color, message));
+    let link = |key: &str, message| {
+        let link = pieces::link(look, t(key), 14, color, message);
+        Some(match key {
+            "copy_now" => pieces::with_tip(look, link, "Ctrl+B".to_string()),
+            "try_again" => pieces::with_tip(look, link, "F5".to_string()),
+            _ => link.into(),
+        })
+    };
     if let Page::Setup(setup) = &app.page {
         let message = super::setup::give_up();
         return setup
@@ -225,30 +256,52 @@ fn action<'a>(app: &App, look: &Look, fill: Color) -> Option<Press<'a, Message>>
     if is_running(app) {
         link("stop", Some(HomeMessage::Stop.into()))
     } else if app.home.asked.is_some() {
-        link("copy_now", None)
+        // The sentence says that it starts.
+        None
+    } else if sentence.repair {
+        link("repair", Some(CopiesMessage::Repair.into()))
     } else {
         let ready = !status.destinations.is_empty();
         link("copy_now", ready.then(|| HomeMessage::CopyNow.into()))
     }
 }
 
-/// How far the copy under way has come. The checks do not say.
-fn progress(app: &App) -> Option<f32> {
+/// How far the work under way has come. The checks do not say.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Progress {
+    Known(f32),
+    Unknown,
+}
+
+fn progress(app: &App) -> Option<Progress> {
     match &app.activity {
-        Activity::Running(Some(running)) if running.task == Job::Copy => Some(running.amount.part),
+        Activity::Running(Some(running)) if running.task == Job::Copy => {
+            Some(Progress::Known(running.amount.part))
+        }
+        Activity::Running(Some(_)) => Some(Progress::Unknown),
         _ => None,
     }
 }
 
-/// The lower edge of the banner fills from left to right.
-fn progress_line<'a>(look: &Look, fill: Color, part: f32) -> Element<'a, Message> {
+/// The lower edge of the banner fills from left to right. For work whose end
+/// nobody knows, a piece of it walks, once a second.
+fn progress_line<'a>(
+    app: &App,
+    look: &Look,
+    fill: Color,
+    progress: Progress,
+) -> Element<'a, Message> {
     let ink = look.on(fill);
     let height = 5.0 * look.zoom();
+    let (from, part) = match progress {
+        Progress::Known(part) => (0.0, part.clamp(0.0, 1.0)),
+        Progress::Unknown => (pieces::beat(app.now.second()) as f32 / 4.0, 0.25),
+    };
     let line = Press::new(space(), move |frame, _| {
         let size = frame.size();
         frame.fill_rectangle(iced::Point::ORIGIN, size, Color { a: 0.25, ..ink });
-        let done = Size::new(size.width * part.clamp(0.0, 1.0), size.height);
-        frame.fill_rectangle(iced::Point::ORIGIN, done, ink);
+        let at = iced::Point::new(size.width * from, 0.0);
+        frame.fill_rectangle(at, Size::new(size.width * part, size.height), ink);
     })
     .width(Length::Fill)
     .height(height);

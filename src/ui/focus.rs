@@ -134,8 +134,10 @@ fn shifts(around: &[Area], control: Rectangle) -> Vec<(usize, f32)> {
         .rev()
         .map(|area| {
             top -= area.translation.y;
-            let above = area.bounds.y + MARGIN - top;
-            let below = top + control.height + MARGIN - (area.bounds.y + area.bounds.height);
+            // An area of one row of cards has no room for a margin.
+            let margin = MARGIN.min(((area.bounds.height - control.height) / 2.0).max(0.0));
+            let above = area.bounds.y + margin - top;
+            let below = top + control.height + margin - (area.bounds.y + area.bounds.height);
             // A control taller than the area shows its top.
             let shift = if above > 0.0 {
                 -above

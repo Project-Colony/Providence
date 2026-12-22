@@ -1,6 +1,6 @@
 //! The timeline of the main screen, and the choice of the destination above it.
 
-use super::pieces::{self, Weight, words};
+use super::pieces::{Weight, words};
 use crate::app::home::HomeMessage;
 use crate::app::past::Past;
 use crate::app::{App, Message};
@@ -10,8 +10,8 @@ use crate::i18n::{t, t_with};
 use crate::ui::Look;
 use crate::ui::strip::{self, Strip, Words};
 use crate::wording::amount::count;
-use crate::wording::date;
-use iced::widget::{container, row, stack};
+use crate::wording::{date, state};
+use iced::widget::{container, stack};
 use iced::{Element, Length, Padding, Theme};
 use jiff::ZonedDateTime;
 
@@ -31,7 +31,7 @@ pub fn view<'a>(app: &'a App, look: &Look, side: f32, extra: f32) -> Element<'a,
         }
         _ => None,
     };
-    let chosen = past.date().and_then(|date| past.bar_of(date));
+    let chosen = past.bar();
     let days = Days {
         past,
         now: &app.now,
@@ -40,24 +40,22 @@ pub fn view<'a>(app: &'a App, look: &Look, side: f32, extra: f32) -> Element<'a,
         HomeMessage::Day(day).into()
     })
     .growing(growing)
-    .extra(extra);
+    .extra(extra)
+    // The date on the handle keeps clear of the bar that scrolls the window.
+    .margin((side - look.gap(8.0) - 14.0).clamp(0.0, look.gap(20.0)));
 
     let surface = look.surface;
     let empty = chosen.is_none() && app.status().is_some();
-    container(
-        stack![strip]
-            .push(destinations(app, look))
-            .push(empty.then(|| {
-                container(words(
-                    look,
-                    t("timeline_empty"),
-                    13,
-                    Weight::Plain,
-                    look.text_in(look.muted, surface),
-                ))
-                .center(Length::Fill)
-            })),
-    )
+    container(stack![strip].push(empty.then(|| {
+        container(words(
+            look,
+            t("timeline_empty"),
+            13,
+            Weight::Plain,
+            look.text_in(look.muted, surface),
+        ))
+        .center(Length::Fill)
+    })))
     .padding(Padding {
         top: 0.0,
         // The design ends the axis a little further than the button above it.
@@ -69,33 +67,27 @@ pub fn view<'a>(app: &'a App, look: &Look, side: f32, extra: f32) -> Element<'a,
     .into()
 }
 
-/// One word for each disk, when there are several: the timeline shows the past
-/// of one at a time.
-fn destinations<'a>(app: &'a App, look: &Look) -> Option<Element<'a, Message>> {
-    let status = app
-        .status()
-        .filter(|status| status.destinations.len() > 1)?;
-    let choices = status.destinations.iter().map(|one| {
-        let id = &one.destination.id;
-        pieces::choice(
-            look,
-            &one.destination.name,
-            app.home.destination.as_ref() == Some(id),
-            HomeMessage::Show(id.clone()).into(),
-            look.surface,
-        )
-        .into()
-    });
-    Some(
-        container(row(choices).spacing(look.gap(8.0)))
-            .padding(Padding::ZERO.top(look.gap(14.0)))
-            .into(),
-    )
-}
-
 struct Days<'a> {
     past: &'a Past,
     now: &'a ZonedDateTime,
+}
+
+impl Days<'_> {
+    /// What went wrong on a day, the worst only.
+    fn problem(&self, day: usize) -> Option<String> {
+        let day = self.past.day_of(day)?;
+        if let Some(drop) = day.drop() {
+            Some(state::drop(drop))
+        } else if day.missing() + day.nothing_from() > 0 {
+            Some(count("folders_missing", day.missing() + day.nothing_from()))
+        } else if day.unread() > 0 {
+            Some(count("files_unread", day.unread()))
+        } else if day.failed && day.copies.is_empty() {
+            Some(t("day_failed").to_string())
+        } else {
+            None
+        }
+    }
 }
 
 impl Words for Days<'_> {
@@ -109,6 +101,11 @@ impl Words for Days<'_> {
         }
     }
 
+    fn month(&self, day: usize) -> Option<String> {
+        let date = self.past.date_of(day);
+        (date.day() == 1).then(|| date::month(date).to_string())
+    }
+
     fn end(&self, day: usize) -> String {
         date::end(self.past.date_of(day), self.now.date())
     }
@@ -118,8 +115,7 @@ impl Words for Days<'_> {
             return String::new();
         };
         let name = date::day(date, self.now.date());
-        let several = self.past.day(date).is_some_and(|day| day.copies.len() > 1);
-        if several {
+        if self.past.has_several() {
             format!("{name}, {}", date::clock(copy.at, self.now))
         } else {
             name
@@ -129,27 +125,21 @@ impl Words for Days<'_> {
     fn hovered(&self, day: usize) -> String {
         let date = self.past.date_of(day);
         let name = date::day(date, self.now.date());
-        let Some(day) = self.past.day(date) else {
+        let Some(what) = self.past.day_of(day) else {
             return name;
         };
-        match (day.copies.is_empty(), day.changed_files()) {
-            (true, _) => name,
-            (false, changed) => format!("{name}\u{a0}: {}", count("files_changed", changed)),
+        let changed =
+            (!what.copies.is_empty()).then(|| count("files_changed", what.changed_files()));
+        let words: Vec<_> = self.problem(day).into_iter().chain(changed).collect();
+        if words.is_empty() {
+            return name;
         }
+        t_with("day_note", &[("day", &name), ("what", &words.join(", "))])
     }
 
     fn note(&self, day: usize) -> Option<String> {
         let date = self.past.date_of(day);
-        let day = self.past.day(date)?;
-        let what = if day.unread() > 0 {
-            count("files_unread", day.unread())
-        } else if day.missing() > 0 {
-            count("folders_missing", day.missing())
-        } else if day.failed && day.copies.is_empty() {
-            t("day_failed").to_string()
-        } else {
-            return None;
-        };
+        let what = self.problem(day)?;
         Some(t_with(
             "day_note",
             &[("day", &date::day(date, self.now.date())), ("what", &what)],

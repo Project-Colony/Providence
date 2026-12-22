@@ -6,7 +6,9 @@ use crate::ui::look::mix;
 use crate::ui::{Look, Press, shape};
 use crate::wording::state::Mood;
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{Column, Text, column, container, row, scrollable, space, text, text_input};
+use iced::widget::{
+    Column, Text, column, container, row, scrollable, space, text, text_input, tooltip,
+};
 use iced::{Background, Color, Element, Length, Padding, Theme, border};
 
 /// The two weights of the window.
@@ -96,7 +98,7 @@ pub fn button_on<'a>(
     .padding(Padding::from([0.0, look.px(14.0)]))
 }
 
-/// Words that can be pressed. The underline comes with the pointer.
+/// Words that can be pressed. A line under them comes with the pointer.
 pub fn link<'a>(
     look: &Look,
     label: impl Into<String>,
@@ -113,6 +115,7 @@ pub fn link<'a>(
             if shade > 0.0 {
                 shape::rounded(frame, radius, Color { a: shade, ..color });
             }
+            shape::underline(frame, LINK, color, status.hover);
             if status.focused {
                 shape::rim(frame, radius, color, 2.0);
             }
@@ -120,6 +123,28 @@ pub fn link<'a>(
     )
     .on_press_maybe(message)
     .padding(LINK)
+}
+
+/// `control`, with a word that appears under it when the pointer rests there.
+pub fn with_tip<'a>(
+    look: &Look,
+    control: impl Into<Element<'a, Message>>,
+    text: String,
+) -> Element<'a, Message> {
+    let fill = look.ink;
+    let zoom = look.zoom();
+    let tip = container(words(look, text, 11, Weight::Plain, look.on(fill)))
+        .padding(Padding::from([look.gap(6.0), look.gap(10.0)]))
+        .max_width(look.px(320.0))
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(fill.into()),
+            border: border::rounded(6.0 * zoom),
+            ..container::Style::default()
+        });
+    tooltip(control, tip, tooltip::Position::Bottom)
+        .gap(6)
+        .delay(std::time::Duration::from_millis(500))
+        .into()
 }
 
 /// The empty space around a link, for its background and its ring.
@@ -191,7 +216,7 @@ pub fn mood_color(look: &Look, mood: Mood) -> Color {
     }
 }
 
-/// A word at the bottom of the window, with its way out.
+/// A word at the top of a page, with its way out.
 pub fn notice<'a>(look: &Look, notice: &'a Notice) -> Element<'a, Message> {
     let fill = match notice.mood {
         // A confirmation is not an alarm: the ink, not the green of a banner.
@@ -241,7 +266,6 @@ pub fn notice<'a>(look: &Look, notice: &'a Notice) -> Element<'a, Message> {
     container(bar)
         .padding(look.gap(16.0))
         .center_x(Length::Fill)
-        .align_bottom(Length::Fill)
         .into()
 }
 
@@ -294,14 +318,64 @@ pub fn choice<'a>(
     .padding(Padding::from([0.0, look.px(12.0)]))
 }
 
+/// From 0 to 3, one step a second. Always 0 when the user asked for less motion.
+pub fn beat(second: i8) -> usize {
+    if colony_ui::effects_enabled() {
+        usize::from(second.unsigned_abs() % 4)
+    } else {
+        0
+    }
+}
+
+/// A setting that is on or off: `key` is its name, and `<key>_what` what it
+/// does. The one of colony-ui writes the second line too pale to be read.
+pub fn switch<'a>(look: &Look, key: &str, on: bool, message: Message) -> Press<'a, Message> {
+    let look = *look;
+    let color = look.text_in(look.heading, look.ground);
+    let muted = look.text_in(look.muted, look.ground);
+    let (width, height) = (look.px(34.0), look.px(18.0));
+    let fill = if on { look.safe } else { look.muted };
+    let knob = Press::new(space(), move |frame, _| {
+        let radius = frame.height() / 2.0;
+        shape::rounded(frame, radius, fill);
+        let x = if on { frame.width() - radius } else { radius };
+        shape::disc(
+            frame,
+            iced::Point::new(x, radius),
+            radius * 0.7,
+            look.on(fill),
+        );
+    })
+    .width(width)
+    .height(height);
+    let texts = column![
+        words(&look, t(key), 13, Weight::Plain, color),
+        words(&look, t(&format!("{key}_what")), 11, Weight::Plain, muted),
+    ]
+    .spacing(look.px(2.0))
+    .width(Length::Fill);
+    Press::new(
+        row![texts, knob]
+            .spacing(look.gap(10.0))
+            .align_y(Vertical::Center),
+        move |frame, status| {
+            let radius = 6.0 * look.zoom();
+            let shade = 0.08 * status.hover + if status.pressed { 0.08 } else { 0.0 };
+            shape::rounded(frame, radius, mix(look.ground, look.ink, shade));
+            if status.focused {
+                shape::rim(frame, radius, look.ring(look.ground), 2.0);
+            }
+        },
+    )
+    .on_press(message)
+    .width(Length::Fill)
+    .padding(Padding::from([look.px(6.0), look.px(4.0)]))
+}
+
 /// The four dots of work whose end nobody knows. They change place with the
 /// seconds, and stand still when the user asked for less motion.
 pub fn dots<'a>(look: &Look, color: Color, second: i8) -> Element<'a, Message> {
-    let step = if colony_ui::effects_enabled() {
-        usize::from(second.unsigned_abs())
-    } else {
-        0
-    };
+    let step = beat(second);
     Press::new(space(), move |frame, _| shape::dots(frame, color, step))
         .width(look.px(44.0))
         .height(look.px(7.0))

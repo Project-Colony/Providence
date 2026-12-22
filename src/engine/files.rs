@@ -1,10 +1,11 @@
 //! The JSON files Providence keeps, read and written the same way everywhere.
 
+use super::failure::Failure;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Reads the file at `path`. A missing file is the default value; one that
 /// cannot be read or parsed is an error, and is left as it is.
@@ -14,6 +15,14 @@ pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(T::default()),
         Err(error) => Err(error),
     }
+}
+
+/// [`load`], with an error that names the file.
+pub fn read<T: DeserializeOwned + Default>(path: &Path) -> Result<T, Failure> {
+    load(path).map_err(|error| Failure::Unreadable {
+        path: path.display().to_string(),
+        detail: error.to_string(),
+    })
 }
 
 /// Writes `value` to `path` without ever leaving a truncated file: the JSON
@@ -35,7 +44,8 @@ fn write<T: Serialize>(path: &Path, value: &T, sync: bool) -> io::Result<()> {
         fs::create_dir_all(folder)?;
     }
 
-    let temporary = path.with_extension("json.tmp");
+    // Two processes never write to the same temporary file.
+    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
     let written = (|| {
         let mut file = private_file(&temporary)?;
         file.write_all(&json)?;
@@ -55,8 +65,13 @@ fn write<T: Serialize>(path: &Path, value: &T, sync: bool) -> io::Result<()> {
 fn private_file(path: &Path) -> io::Result<fs::File> {
     let mut options = fs::File::options();
     options.write(true).create(true).truncate(true);
+    open_private(&mut options, path)
+}
+
+/// Opens a file that other users cannot read, if this creates it.
+pub fn open_private(options: &mut fs::OpenOptions, path: &Path) -> io::Result<fs::File> {
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
     options.open(path)
 }
 
@@ -74,5 +89,80 @@ pub fn remove(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
+    }
+}
+
+/// Removes a folder with everything in it, even folders that forbid writing,
+/// such as those of a Go module cache. A missing folder is fine.
+pub fn remove_tree(folder: &Path) -> io::Result<()> {
+    let removed = match fs::remove_dir_all(folder) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            allow_writing(folder)?;
+            fs::remove_dir_all(folder)
+        }
+        result => result,
+    };
+    match removed {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(unix)]
+fn allow_writing(folder: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        // Not through a link, whose target is none of our business.
+        if entry.file_type()?.is_dir() {
+            allow_writing(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn allow_writing(_folder: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// The one real address of something that exists: no symbolic link, no `..`,
+/// no slash at the end. Two spellings of one folder then compare as equal.
+pub fn real_path(path: &Path) -> io::Result<PathBuf> {
+    let real = path.canonicalize()?;
+    // Windows answers `\\?\C:\Users`, which few programs understand.
+    if cfg!(windows)
+        && let Some(plain) = real.to_str().and_then(|text| text.strip_prefix(r"\\?\"))
+        && !plain.starts_with("UNC")
+    {
+        return Ok(plain.into());
+    }
+    Ok(real)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn folders_that_forbid_writing_are_removed_too() {
+        let root = tempfile::tempdir().unwrap();
+        let kept = root.path().join("kept");
+        fs::create_dir(&kept).unwrap();
+        fs::write(kept.join("file"), "mine").unwrap();
+        let folder = root.path().join("cache");
+        fs::create_dir_all(folder.join("mod/v1")).unwrap();
+        fs::write(folder.join("mod/v1/go.mod"), "x").unwrap();
+        symlink(&kept, folder.join("mod/link")).unwrap();
+        for part in ["mod/v1", "mod"] {
+            fs::set_permissions(folder.join(part), fs::Permissions::from_mode(0o555)).unwrap();
+        }
+
+        remove_tree(&folder).unwrap();
+        assert!(!folder.exists());
+        assert!(kept.join("file").exists(), "a link is not followed");
+        remove_tree(&folder).unwrap();
     }
 }

@@ -16,6 +16,7 @@ pub mod keyring;
 pub mod messages;
 pub mod notice;
 pub mod password;
+pub mod patience;
 pub mod places;
 pub mod progress;
 pub mod repository;
