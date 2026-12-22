@@ -430,15 +430,15 @@ mod tests {
     fn a_folder_added_today_is_not_safe_yet() {
         let disk = disk(DiskKind::AlwaysPlugged);
         let mut history = History::default();
-        let copy = copy_of(&[("/home/lin/Docs", 3)]);
+        let copy = copy_of(&[("/home/ada/Docs", 3)]);
         history.add(entry(
             "2026-12-10T08:00:00Z",
             Task::Copy,
             Outcome::Copied(copy),
         ));
         let now = now("2026-12-10T12:00[UTC]");
-        let old = ["/home/lin/Docs".to_string()];
-        let both = ["/home/lin/Docs".to_string(), "/home/lin/New".to_string()];
+        let old = ["/home/ada/Docs".to_string()];
+        let both = ["/home/ada/Docs".to_string(), "/home/ada/New".to_string()];
 
         assert!(!copy_is_due(&disk, &history, &old, &now));
         assert!(copy_is_due(&disk, &history, &both, &now));

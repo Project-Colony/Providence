@@ -27,11 +27,11 @@ const BARS: [u8; 64] = [
 ];
 
 const FOLDERS: [(&str, u64, u64); 5] = [
-    ("/home/lin/Projets", 2104, 3_400_000_000),
-    ("/home/lin/Photos", 8911, 36_000_000_000),
-    ("/home/lin/Musique", 1230, 9_100_000_000),
-    ("/home/lin/Coffre", 3, 2_000_000),
-    ("/home/lin/Documents", 412, 640_000_000),
+    ("/home/ada/Projets", 2104, 3_400_000_000),
+    ("/home/ada/Photos", 8911, 36_000_000_000),
+    ("/home/ada/Musique", 1230, 9_100_000_000),
+    ("/home/ada/Coffre", 3, 2_000_000),
+    ("/home/ada/Documents", 412, 640_000_000),
 ];
 
 pub fn now() -> ZonedDateTime {
@@ -121,7 +121,7 @@ pub fn history() -> History {
                 })
                 .collect(),
             unread: (0..unread)
-                .map(|index| format!("/home/lin/Documents/base-{index}.sqlite-wal"))
+                .map(|index| format!("/home/ada/Documents/base-{index}.sqlite-wal"))
                 .collect(),
             unread_count: unread,
             ..Copy::default()
@@ -198,7 +198,7 @@ pub fn of_the_design() -> App {
     let mut app = app(status(settings(), history()));
     let bar = app.home.past.bar_of(date("2026-12-12")).unwrap();
     app.home.past.choose_bar(bar);
-    for folder in ["/home/lin/Projets", "/home/lin/Documents"] {
+    for folder in ["/home/ada/Projets", "/home/ada/Documents"] {
         app.home.ticks.toggle(folder, NodeKind::Folder, |_| None);
     }
     app
@@ -238,8 +238,8 @@ pub fn open_folder(app: &mut App) {
         ("supercalifragilisticexpialidocious", File, 12, "2026-12-01"),
     ]
     .into_iter()
-    .map(|(name, kind, size, day)| node(&format!("/home/lin/Projets/{name}"), kind, size, day))
+    .map(|(name, kind, size, day)| node(&format!("/home/ada/Projets/{name}"), kind, size, day))
     .collect();
     app.home
-        .set_listing("/home/lin/Projets", Listing::Ready(nodes));
+        .set_listing("/home/ada/Projets", Listing::Ready(nodes));
 }

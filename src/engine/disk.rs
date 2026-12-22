@@ -186,14 +186,14 @@ mod tests {
         let mounts = "\
 22 1 0:20 /@ / rw,relatime shared:1 - btrfs /dev/nvme0n1p2 rw,subvol=/@
 30 22 0:21 /@home /home rw,relatime shared:2 - btrfs /dev/nvme0n1p2 rw
-31 22 8:1 / /run/media/lin/My\\040Disk rw,nosuid - ext4 /dev/sdb1 rw
+31 22 8:1 / /run/media/ada/My\\040Disk rw,nosuid - ext4 /dev/sdb1 rw
 32 22 0:40 / /tmp rw - tmpfs tmpfs rw
 ";
         let source = |folder: &str| mount_source(mounts, Path::new(folder)).unwrap();
 
-        assert_eq!(source("/home/lin"), "/dev/nvme0n1p2");
-        assert_eq!(source("/run/media/lin/My Disk/copies"), "/dev/sdb1");
-        assert_eq!(source("/run/media/lin/My Disk2"), "/dev/nvme0n1p2");
+        assert_eq!(source("/home/ada"), "/dev/nvme0n1p2");
+        assert_eq!(source("/run/media/ada/My Disk/copies"), "/dev/sdb1");
+        assert_eq!(source("/run/media/ada/My Disk2"), "/dev/nvme0n1p2");
         assert_eq!(source("/tmp/x"), "tmpfs");
     }
 
@@ -202,7 +202,7 @@ mod tests {
         let mounts = "\
 22 1 0:20 /@ / rw shared:1 - btrfs /dev/nvme0n1p2 rw
 23 22 0:20 /@home /home rw shared:1 - btrfs /dev/nvme0n1p2 rw
-31 22 8:1 / /run/media/lin/My\\040Disk rw - ext4 /dev/sdb1 rw
+31 22 8:1 / /run/media/ada/My\\040Disk rw - ext4 /dev/sdb1 rw
 32 22 8:2 / /mnt/Games rw - btrfs /dev/nvme1n1p1 rw
 33 22 8:2 / /mnt/Games rw - btrfs /dev/nvme1n1p1 rw
 34 22 0:50 / /mnt/nas rw - cifs //nas/share rw
@@ -211,7 +211,7 @@ mod tests {
         let found = others(mounts);
         assert_eq!(
             found,
-            [Path::new("/mnt/Games"), Path::new("/run/media/lin/My Disk")]
+            [Path::new("/mnt/Games"), Path::new("/run/media/ada/My Disk")]
         );
     }
 

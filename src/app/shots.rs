@@ -213,7 +213,7 @@ fn states(shots: &Shots) {
         App {
             now: sample::now(),
             status: Some(Err(Failure::Unreadable {
-                path: "/home/lin/.config/Colony/Providence/backup.json".into(),
+                path: "/home/ada/.config/Colony/Providence/backup.json".into(),
                 detail: "expected value at line 1 column 1".into(),
             })),
             ..App::default()
@@ -240,12 +240,12 @@ fn states(shots: &Shots) {
         bytes: 40_000_000_000,
         folders: vec![],
         unread: (0..40)
-            .map(|n| format!("/home/lin/.config/base-{n}.sqlite-wal"))
+            .map(|n| format!("/home/ada/.config/base-{n}.sqlite-wal"))
             .collect(),
         unread_count: 40,
         missing: vec!["/mnt/Disque externe/Vidéos de famille".into()],
         drops: vec![Drop {
-            path: "/home/lin/Photos".into(),
+            path: "/home/ada/Photos".into(),
             before: 8911,
             after: 12,
             since: sample::now().timestamp(),
@@ -276,7 +276,7 @@ fn states(shots: &Shots) {
     let mut blue = destination(
         "blue",
         "Disque bleu",
-        "/run/media/lin/Bleu/Providence",
+        "/run/media/ada/Bleu/Providence",
         DiskKind::Removable,
     );
     blue.added = "2026-12-01T00:00:00Z".parse().unwrap();
@@ -330,7 +330,7 @@ fn states(shots: &Shots) {
     ] {
         let mut app = of_the_design();
         app.home
-            .set_listing("/home/lin/Projets/Colony/src/engine", listing);
+            .set_listing("/home/ada/Projets/Colony/src/engine", listing);
         shots.of(name, app);
     }
 
@@ -344,7 +344,7 @@ fn states(shots: &Shots) {
     let mut app = of_the_design();
     app.home.ticks.clear();
     app.home.rescue = Rescue::Done(Restored {
-        folder: "/home/lin/Téléchargements/Fichiers du 12 décembre".into(),
+        folder: "/home/ada/Téléchargements/Fichiers du 12 décembre".into(),
         files: 2516,
         bytes: 4_000_000_000,
     });
@@ -358,15 +358,15 @@ fn states(shots: &Shots) {
     settings.folders = vec!["/a".into()];
     let mut history = History::default();
     let folders = [
-        "/home/lin/Téléchargements",
-        "/home/lin/Vidéos de vacances et de famille depuis 1998",
-        "/home/lin/Projets",
-        "/home/lin/supercalifragilisticexpialidocious",
-        "/home/lin/日本語のフォルダ",
-        "/home/lin/a",
-        "/home/lin/b",
-        "/home/lin/c",
-        "/home/lin/d",
+        "/home/ada/Téléchargements",
+        "/home/ada/Vidéos de vacances et de famille depuis 1998",
+        "/home/ada/Projets",
+        "/home/ada/supercalifragilisticexpialidocious",
+        "/home/ada/日本語のフォルダ",
+        "/home/ada/a",
+        "/home/ada/b",
+        "/home/ada/c",
+        "/home/ada/d",
     ];
     history.add(entry(
         "games",
@@ -400,7 +400,7 @@ fn states(shots: &Shots) {
 /// A folder that is on no disk yet.
 fn settings_with_new() -> Settings {
     let mut settings = settings();
-    settings.folders.push("/home/lin/Vidéos".into());
+    settings.folders.push("/home/ada/Vidéos".into());
     settings
 }
 
@@ -437,14 +437,14 @@ fn scan() -> Scan {
         files: 12_660,
         bytes: 49_142_000_000,
         caches: vec![
-            cache("/home/lin/Projets/Colony/target", 31_204, 14_800_000_000),
+            cache("/home/ada/Projets/Colony/target", 31_204, 14_800_000_000),
             cache(
-                "/home/lin/.local/share/uv/tools/browser-use",
+                "/home/ada/.local/share/uv/tools/browser-use",
                 8_120,
                 412_000_000,
             ),
             cache(
-                "/home/lin/Projets/un/chemin/vraiment/très/long/qui/ne/tient/pas/sur/une/ligne/du/tout/cache",
+                "/home/ada/Projets/un/chemin/vraiment/très/long/qui/ne/tient/pas/sur/une/ligne/du/tout/cache",
                 3,
                 12_000,
             ),
@@ -502,7 +502,7 @@ fn proof(shots: &Shots) {
             compared: 17,
             from_oldest: 2,
             different: vec![Different {
-                path: "/home/lin/Documents/Contrat de location 2024.pdf".into(),
+                path: "/home/ada/Documents/Contrat de location 2024.pdf".into(),
                 snapshot: "copy60".into(),
                 since: sample::now().timestamp(),
             }],
@@ -542,7 +542,7 @@ fn proof(shots: &Shots) {
         two.destinations.push(destination(
             "blue",
             "Disque bleu",
-            "/run/media/lin/Bleu/Providence",
+            "/run/media/ada/Bleu/Providence",
             DiskKind::Removable,
         ));
         let mut history = sample::history();
@@ -554,7 +554,7 @@ fn proof(shots: &Shots) {
                 bytes: 48_900_000_000,
                 added_bytes: 900_000_000,
                 folders: vec![FolderCount {
-                    path: "/home/lin/Photos".into(),
+                    path: "/home/ada/Photos".into(),
                     files: 8811,
                     bytes: 35_000_000_000,
                 }],
@@ -640,11 +640,11 @@ fn setup(step: Step, change: impl FnOnce(&mut Setup)) -> App {
     setup.restic = Some(Ok(()));
     setup.usual = ["Documents", "Images", "Musique", "Vidéos", "Projets"]
         .iter()
-        .map(|name| PathBuf::from("/home/lin").join(name))
+        .map(|name| PathBuf::from("/home/ada").join(name))
         .collect();
     setup.disks = vec![
         drive("/mnt/Jeux", 145_000_000_000),
-        drive("/run/media/lin/Bleu", 1_800_000_000_000),
+        drive("/run/media/ada/Bleu", 1_800_000_000_000),
     ];
     if step >= Step::Folders {
         change(&mut setup);
@@ -654,15 +654,15 @@ fn setup(step: Step, change: impl FnOnce(&mut Setup)) -> App {
 }
 
 fn choose(setup: &mut Setup) {
-    setup.draft.folders = vec!["/home/lin/Documents".into(), "/home/lin/Projets".into()];
+    setup.draft.folders = vec!["/home/ada/Documents".into(), "/home/ada/Projets".into()];
     let mut all = scan();
     all.files = 412;
     all.bytes = 640_000_000;
     setup
         .scans
-        .insert("/home/lin/Documents".into(), Counting::Done(all));
+        .insert("/home/ada/Documents".into(), Counting::Done(all));
     setup.scans.insert(
-        "/home/lin/Projets".into(),
+        "/home/ada/Projets".into(),
         Counting::Done(Scan {
             files: 2104,
             bytes: 3_400_000_000,
@@ -697,7 +697,7 @@ fn first_run(shots: &Shots) {
         setup(Step::Folders, |setup| {
             choose(setup);
             setup.scans.insert(
-                "/home/lin/Projets".into(),
+                "/home/ada/Projets".into(),
                 Counting::Running(1500, Default::default()),
             );
             setup.caches_open = true;
@@ -744,7 +744,7 @@ fn first_run(shots: &Shots) {
             choose(setup);
             setup.place = Some(place(false));
             setup.problem = Some(Failure::NotAllowed {
-                folder: "/run/media/lin/Bleu/Providence".into(),
+                folder: "/run/media/ada/Bleu/Providence".into(),
             });
         }),
     );
@@ -841,7 +841,7 @@ fn copies_from_before(shots: &Shots) {
     };
     shots.of("93-copies-where", setup(Step::Disk, with_copies));
     let mut blue = place(true);
-    blue.spot.path = "/run/media/lin/Bleu/Providence".into();
+    blue.spot.path = "/run/media/ada/Bleu/Providence".into();
     blue.name = "Bleu".into();
     shots.of(
         "93b-copies-found",
@@ -864,7 +864,7 @@ fn copies_from_before(shots: &Shots) {
             setup.has_copies = true;
             setup.found = ["Documents", "Projets", "Photos", "Coffre"]
                 .iter()
-                .map(|name| PathBuf::from("/home/lin").join(name))
+                .map(|name| PathBuf::from("/home/ada").join(name))
                 .collect();
             let absent = setup.found[2..].to_vec();
             setup.draft.folders.push(absent[0].clone());

@@ -151,7 +151,7 @@ pub fn restore(
 }
 
 /// The deepest folder that holds every item. The new folder then starts with
-/// the items themselves and not with `home/lin/Documents`.
+/// the items themselves and not with `home/ada/Documents`.
 fn common_folder(items: &[String]) -> &str {
     let mut folder = items.first().and_then(|item| parent(item)).unwrap_or("/");
     while !items
@@ -266,13 +266,13 @@ mod tests {
             common_folder(&items).to_string()
         };
 
-        assert_eq!(common(&["/home/lin/Docs"]), "/home/lin");
+        assert_eq!(common(&["/home/ada/Docs"]), "/home/ada");
         assert_eq!(
-            common(&["/home/lin/Docs", "/home/lin/Pictures/a.png"]),
-            "/home/lin"
+            common(&["/home/ada/Docs", "/home/ada/Pictures/a.png"]),
+            "/home/ada"
         );
-        assert_eq!(common(&["/home/lin/Docs", "/mnt/disk/x"]), "/");
-        assert_eq!(common(&["/home/lin", "/home/lin/Docs"]), "/home");
+        assert_eq!(common(&["/home/ada/Docs", "/mnt/disk/x"]), "/");
+        assert_eq!(common(&["/home/ada", "/home/ada/Docs"]), "/home");
         assert_eq!(common(&["/home"]), "/");
         assert_eq!(common(&["/home/ab/x", "/home/a/y"]), "/home");
         assert_eq!(common(&["/home/b\u{fffd}/x"]), "/home");

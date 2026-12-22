@@ -257,7 +257,7 @@ mod tests {
 
         let (_, copy) = status.last_copy.as_mut().unwrap();
         copy.drops.push(Drop {
-            path: "/home/lin/Photos".into(),
+            path: "/home/ada/Photos".into(),
             before: 8911,
             after: 12,
             since: "2026-12-15T03:00:00Z".parse().unwrap(),
@@ -270,7 +270,7 @@ mod tests {
 
         // Something else happens the next day, and is what the user hears.
         status.different.push(Different {
-            path: "/home/lin/letter.odt".into(),
+            path: "/home/ada/letter.odt".into(),
             snapshot: "a".into(),
             since: "2026-12-16T03:00:00Z".parse().unwrap(),
         });

@@ -46,13 +46,13 @@ fn a_click_ticks_and_a_double_click_opens_without_ticking() {
         let mut driver = Driver::new(app, DESIGN);
 
         driver.click_on("Photos");
-        assert_eq!(driver.app.home.ticks.paths(), ["/home/lin/Photos"]);
+        assert_eq!(driver.app.home.ticks.paths(), ["/home/ada/Photos"]);
         assert!(driver.find("Restore 1 folder").is_some());
 
         driver.click_on("Musique");
         driver.click_on("Musique");
-        assert_eq!(driver.app.home.folder.as_deref(), Some("/home/lin/Musique"));
-        assert_eq!(driver.app.home.ticks.paths(), ["/home/lin/Photos"]);
+        assert_eq!(driver.app.home.folder.as_deref(), Some("/home/ada/Musique"));
+        assert_eq!(driver.app.home.ticks.paths(), ["/home/ada/Photos"]);
 
         driver.click_on("Folders");
         assert_eq!(driver.app.home.folder, None, "the path leads back");
@@ -70,12 +70,12 @@ fn the_keyboard_alone_does_everything_on_the_main_screen() {
 
         tab_to(&mut driver, "Projets");
         driver.key(Named::Space);
-        assert_eq!(driver.app.home.ticks.paths(), ["/home/lin/Projets"]);
+        assert_eq!(driver.app.home.ticks.paths(), ["/home/ada/Projets"]);
         driver.key(Named::Space);
         assert!(driver.app.home.ticks.is_empty());
 
         driver.key(Named::Enter);
-        assert_eq!(driver.app.home.folder.as_deref(), Some("/home/lin/Projets"));
+        assert_eq!(driver.app.home.folder.as_deref(), Some("/home/ada/Projets"));
         let (stops, on) = driver.stops();
         let first = driver.find("Colony").unwrap().center();
         assert!(
@@ -83,7 +83,7 @@ fn the_keyboard_alone_does_everything_on_the_main_screen() {
             "the keyboard goes on from the first card"
         );
         driver.key(Named::Space);
-        assert_eq!(driver.app.home.ticks.paths(), ["/home/lin/Projets/Colony"]);
+        assert_eq!(driver.app.home.ticks.paths(), ["/home/ada/Projets/Colony"]);
         driver.key(Named::Backspace);
         assert_eq!(driver.app.home.folder, None);
 
@@ -152,7 +152,7 @@ fn a_tick_inside_a_folder_is_dropped_with_a_word_when_the_date_changes() {
         sample::open_folder(&mut app);
         app.home
             .ticks
-            .toggle("/home/lin/Projets/LICENSE", NodeKind::File, |_| None);
+            .toggle("/home/ada/Projets/LICENSE", NodeKind::File, |_| None);
         let mut driver = Driver::new(app, DESIGN);
 
         driver.key(Named::ArrowLeft);
@@ -160,7 +160,7 @@ fn a_tick_inside_a_folder_is_dropped_with_a_word_when_the_date_changes() {
         assert!(driver.app.notice.is_some());
         assert_eq!(
             driver.app.home.folder.as_deref(),
-            Some("/home/lin/Projets"),
+            Some("/home/ada/Projets"),
             "the folder stays open, at the other date"
         );
         // Escape closes one thing at a time.
@@ -394,18 +394,18 @@ fn the_old_version_of_a_file_is_chosen_where_it_lies() {
         driver.send(HomeMessage::TakeBack {
             destination: "games".into(),
             snapshot: "copy40".into(),
-            path: "/home/lin/Projets/LICENSE".into(),
+            path: "/home/ada/Projets/LICENSE".into(),
         });
         assert_eq!(chosen(&driver), "2026-11-29");
         assert_eq!(driver.app.shown().unwrap().id, "games");
-        assert_eq!(driver.app.home.folder.as_deref(), Some("/home/lin/Projets"));
-        assert_eq!(driver.app.home.ticks.paths(), ["/home/lin/Projets/LICENSE"]);
+        assert_eq!(driver.app.home.folder.as_deref(), Some("/home/ada/Projets"));
+        assert_eq!(driver.app.home.ticks.paths(), ["/home/ada/Projets/LICENSE"]);
 
         // Never another version in its place.
         driver.send(HomeMessage::TakeBack {
             destination: "games".into(),
             snapshot: "never".into(),
-            path: "/home/lin/Projets/LICENSE".into(),
+            path: "/home/ada/Projets/LICENSE".into(),
         });
         assert!(driver.app.home.ticks.is_empty());
         assert!(driver.find("This copy is no longer on the disk").is_some());
@@ -622,7 +622,7 @@ fn a_date_without_the_open_folder_says_so() {
     with_globals(|| {
         let mut app = of_the_design();
         app.home
-            .set_listing("/home/lin/Projets/new", Listing::Ready(Vec::new()));
+            .set_listing("/home/ada/Projets/new", Listing::Ready(Vec::new()));
         let mut driver = Driver::new(app, DESIGN);
         assert!(driver.find("Nothing here on this date.").is_some());
         assert_eq!(driver.app.home.past.date(), Some(date("2026-12-12")));

@@ -632,12 +632,12 @@ mod tests {
     #[test]
     fn the_settings_are_recognised_in_a_copy_of_any_computer() {
         for path in [
-            "/home/lin/.config/Colony/Providence/backup.json",
-            "/C/Users/Lin/AppData/Local/Colony/Providence/backup.json",
+            "/home/ada/.config/Colony/Providence/backup.json",
+            "/C/Users/Ada/AppData/Local/Colony/Providence/backup.json",
         ] {
             assert!(is_own_settings(path), "{path}");
         }
-        for path in ["/home/lin/backup.json", "/a/MyProvidence/backup.json", "/"] {
+        for path in ["/home/ada/backup.json", "/a/MyProvidence/backup.json", "/"] {
             assert!(!is_own_settings(path), "{path}");
         }
     }
@@ -645,9 +645,9 @@ mod tests {
     #[test]
     fn a_path_survives_the_trip_into_a_copy() {
         let path = if cfg!(windows) {
-            r"C:\Users\Lin\Mes: notes"
+            r"C:\Users\Ada\Mes: notes"
         } else {
-            r"/home/lin/a\b: notes"
+            r"/home/ada/a\b: notes"
         };
         assert_eq!(
             path_on_disk(&path_in_copy(Path::new(path))),

@@ -193,10 +193,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_address_with_spaces_and_quotes_is_quoted() {
-        let step = &sheet("/run/media/lin/Lin's disk/x").steps[2];
+        let step = &sheet("/run/media/ada/Ada's disk/x").steps[2];
         assert_eq!(
             step.command.as_deref(),
-            Some(r"restic -r '/run/media/lin/Lin'\''s disk/x' snapshots")
+            Some(r"restic -r '/run/media/ada/Ada'\''s disk/x' snapshots")
         );
     }
 

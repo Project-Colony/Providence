@@ -307,7 +307,7 @@ mod tests {
             practice: Default::default(),
         };
         let settings = Settings {
-            folders: vec!["/home/lin/Docs".into()],
+            folders: vec!["/home/ada/Docs".into()],
             destinations: vec![destination("d"), destination("never")],
             ..Settings::default()
         };
@@ -319,7 +319,7 @@ mod tests {
             Outcome::Copied(Copy {
                 unread_count: 3,
                 drops: vec![Drop {
-                    path: "/home/lin/Docs".into(),
+                    path: "/home/ada/Docs".into(),
                     before: 10,
                     after: 1,
                     since: "2026-12-10T08:00:00Z".parse().unwrap(),
@@ -338,12 +338,12 @@ mod tests {
         assert_eq!(json["destinations"][0]["next_copy"], "2026-12-11");
         assert_eq!(
             json["destinations"][0]["folders_that_shrank"][0],
-            "/home/lin/Docs"
+            "/home/ada/Docs"
         );
         assert_eq!(json["destinations"][1]["state"], "late");
 
         // What the user accepted is no news any more.
-        let drops = [("/home/lin/Docs".to_string(), now.timestamp())];
+        let drops = [("/home/ada/Docs".to_string(), now.timestamp())];
         Settings {
             accepted_drops: drops.into(),
             ..settings
@@ -400,8 +400,8 @@ mod tests {
         };
         write(
             places.settings(),
-            r#"{"folders":["/home/lin/Docs"],"exclusions":["*.iso"],"skip_caches":true,
-                "seen_caches":[],"accepted_drops":{"/home/lin/Docs":"2026-12-05T10:00:00Z"},
+            r#"{"folders":["/home/ada/Docs"],"exclusions":["*.iso"],"skip_caches":true,
+                "seen_caches":[],"accepted_drops":{"/home/ada/Docs":"2026-12-05T10:00:00Z"},
                 "destinations":[{"id":"d","name":"Disk","path":"/mnt/disk/Providence",
                 "disk":"always_plugged","added":"2026-12-01T00:00:00Z","repository":"r",
                 "sheet_confirmed":true}],"restic":null,"automatic":true}"#,
@@ -411,7 +411,7 @@ mod tests {
             r#"[{"destination":"d","task":"copy","started":"2026-12-09T08:00:00Z",
                 "ended":"2026-12-09T08:01:00Z","outcome":{"copied":{"snapshot":"s","files":4,
                 "bytes":10,"changed_files":1,"added_bytes":5,
-                "folders":[{"path":"/home/lin/Docs","files":4,"bytes":10}],"unread":[],
+                "folders":[{"path":"/home/ada/Docs","files":4,"bytes":10}],"unread":[],
                 "unread_count":0,"missing":[],"nothing_from":[],"drops":[]}},"attempts":1},
                 {"destination":"d","task":"restore_test","started":"2026-12-10T08:00:00Z",
                 "ended":"2026-12-10T08:01:00Z","outcome":{"tested":{"files":4,"bytes":10,
@@ -420,7 +420,7 @@ mod tests {
                 "ended":"2026-12-10T08:03:00Z","outcome":{"checked":{"part":1}},"attempts":1},
                 {"destination":"d","task":"restore_test","started":"2026-12-10T09:00:00Z",
                 "ended":"2026-12-10T09:01:00Z","outcome":{"failed":{"kind":"different",
-                "files":["/home/lin/Docs/a"]}},"attempts":1}]"#,
+                "files":["/home/ada/Docs/a"]}},"attempts":1}]"#,
         );
         write(
             places.heartbeat(),

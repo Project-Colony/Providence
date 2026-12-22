@@ -259,10 +259,10 @@ mod tests {
         }
 
         // The program moved.
-        schedule.program = "/home/lin/providence".into();
+        schedule.program = "/home/ada/providence".into();
         assert_eq!(schedule.state(), TimerState::Outdated);
         schedule.install().unwrap();
-        assert!(service().contains("ExecStart=\"/home/lin/providence\" run\n"));
+        assert!(service().contains("ExecStart=\"/home/ada/providence\" run\n"));
         assert!(schedule.start_now());
         assert!(calls().ends_with("--user start --no-block providence.service\n"));
 
@@ -281,7 +281,7 @@ mod tests {
     fn a_path_systemd_refuses_is_an_error_and_not_a_dead_timer() {
         let root = tempfile::tempdir().unwrap();
         let schedule = Schedule {
-            program: "/home/lin/it's here/providence".into(),
+            program: "/home/ada/it's here/providence".into(),
             ..schedule(root.path())
         };
         assert!(schedule.install().is_err());
