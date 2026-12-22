@@ -288,6 +288,20 @@ fn a_date_without_the_open_folder_says_so() {
     });
 }
 
+#[test]
+fn closing_the_window_stops_a_restore_first() {
+    with_globals(|| {
+        let mut app = of_the_design();
+        let cancel = crate::engine::restic::Cancel::default();
+        app.home.rescue = home::Rescue::Counting(cancel.clone());
+        let mut driver = Driver::new(app, DESIGN);
+
+        driver.send(Message::Close(window::Id::unique()));
+        assert!(cancel.is_stopped());
+        assert!(driver.app.home.is_rescuing(), "it waits for the cleaning");
+    });
+}
+
 /// From an empty computer to files taken back, with the real restic.
 #[cfg(target_os = "linux")]
 mod with_restic {

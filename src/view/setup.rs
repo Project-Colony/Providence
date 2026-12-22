@@ -235,11 +235,13 @@ fn caches<'a>(look: &Look, setup: &'a Setup) -> Element<'a, Message> {
     .into()
 }
 
-/// The line that says it before the first copy, always in sight: under the
-/// button that goes on.
+/// The line that says it before the first copy, in sight under the button that
+/// goes on.
 fn caches_line<'a>(look: &Look, setup: &Setup) -> Option<Element<'a, Message>> {
     let caches = setup.caches();
-    if caches.is_empty() && setup.draft.skip_caches {
+    // The disk has questions enough of its own; the line comes back on the
+    // last step.
+    if setup.step == Step::Disk || (caches.is_empty() && setup.draft.skip_caches) {
         return None;
     }
     let bytes = caches.iter().map(|cache| cache.bytes).sum();

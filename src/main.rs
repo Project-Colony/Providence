@@ -25,6 +25,8 @@ fn main() -> ExitCode {
             |application, font| application.font(font),
         )
         .title(NAME)
+        // The window closes itself, after a restore has cleaned up.
+        .exit_on_close_request(false)
         // The folders are shapes, whose slopes need smoothing.
         .antialiasing(true)
         .window(iced::window::Settings {

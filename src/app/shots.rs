@@ -66,7 +66,7 @@ fn draw_every_screen() {
 }
 
 fn main_screen(shots: &Shots) {
-    shots.of("01-main", of_the_design());
+    shots.of("01-main-1160x560", of_the_design());
     shots.sized("02-main-1920x1080", of_the_design(), 1920.0, 1080.0);
     shots.sized("03-main-3440x1440", of_the_design(), 3440.0, 1440.0);
     shots.sized("04-main-520x760", of_the_design(), 520.0, 760.0);

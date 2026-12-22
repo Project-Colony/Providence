@@ -1,6 +1,7 @@
 //! The first run, and any destination added later: what to copy, on which
 //! disk, and the recovery sheet.
 
+use super::home::HomeMessage;
 use super::sheet::SheetView;
 use super::{App, Message, Notice, Page, pick};
 use crate::background::{self, Event};
@@ -8,12 +9,14 @@ use crate::engine::caches::{self, Scan, SkippedCache};
 use crate::engine::history::Task as Job;
 use crate::engine::password::Password;
 use crate::engine::restic::{Cancel, Restic};
+use crate::engine::schedule::TimerState;
 use crate::engine::settings::{Destination, DiskKind, Settings};
 use crate::engine::setup::{self, Spot};
-use crate::engine::{Failure, disk, keyring};
+use crate::engine::{Failure, disk, keyring, request};
 use crate::i18n::t;
 use crate::wording;
 use iced::Task;
+use iced::time::Instant;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -589,12 +592,30 @@ impl App {
                 setup.draft.seen_caches.push(cache);
             }
         }
+        let automatic = setup.draft.automatic;
         if !self.save_draft() {
             return Task::none();
         }
         self.home.destination = Some(id.clone());
+        self.home.asked = Some(Instant::now());
+        let (places, schedule) = (self.places.clone(), self.schedule.clone());
         let leave = self.leave_setup();
-        Task::batch([leave, self.ask(vec![id], Job::Copy)])
+        let (Some(places), Some(schedule)) = (places, schedule) else {
+            return leave;
+        };
+        // The timer first: systemd then runs this copy too, and it outlives
+        // the window whatever closes it. Without a timer the copy starts all
+        // the same.
+        let start = background::once(move || {
+            let installed = match schedule.state() {
+                TimerState::Unsupported => Ok(()),
+                _ if automatic => schedule.install(),
+                _ => Ok(()),
+            };
+            request::start(&places, &id, Job::Copy)?;
+            installed
+        });
+        Task::batch([leave, start.map(|result| HomeMessage::Asked(result).into())])
     }
 
     fn leave_setup(&mut self) -> Task<Message> {

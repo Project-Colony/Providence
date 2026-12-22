@@ -16,8 +16,8 @@ use crate::i18n::{t, t_with};
 use crate::ui::focus;
 use crate::wording::date;
 use crate::wording::state::last_name;
-use iced::Task;
 use iced::time::Instant;
+use iced::{Task, window};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -45,6 +45,8 @@ pub struct Home {
     /// Where the restored folder will appear.
     pub into: Option<PathBuf>,
     pub rescue: Rescue,
+    /// The window to close when the restore has stopped.
+    pub(super) closing: Option<window::Id>,
     /// The repository changed, or may have.
     pub stale: bool,
     /// The disk was there at the last reading.
@@ -443,7 +445,10 @@ impl App {
             }
             HomeMessage::Rescued(event) => {
                 self.follow_rescue(event);
-                Task::none()
+                match self.home.closing {
+                    Some(id) if !self.home.is_rescuing() => window::close(id),
+                    _ => Task::none(),
+                }
             }
         }
     }

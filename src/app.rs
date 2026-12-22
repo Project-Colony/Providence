@@ -36,7 +36,7 @@ use copies::{Copies, CopiesMessage};
 use home::{Home, HomeMessage, Panel};
 use iced::keyboard::{self, Key, key::Named};
 use iced::time::{self, Duration};
-use iced::{Element, Subscription, Task, Theme};
+use iced::{Element, Subscription, Task, Theme, window};
 use jiff::ZonedDateTime;
 use setup::{Setup, SetupMessage};
 use sheet::{SheetMessage, SheetView};
@@ -150,8 +150,8 @@ impl Notice {
     fn not_saved(error: &io::Error) -> Self {
         Self {
             mood: Mood::Danger,
-            what: t("settings_not_saved").to_string(),
-            todo: Some(t("settings_not_saved_todo").to_string()),
+            what: t("change_not_saved").to_string(),
+            todo: Some(t("change_not_saved_todo").to_string()),
             detail: Some(error.to_string()),
         }
     }
@@ -185,6 +185,8 @@ pub enum Message {
     Minute,
     /// Reads everything again, the repository too.
     Again,
+    /// The window is asked to close.
+    Close(window::Id),
     /// Looks at the work under way.
     Look,
     Home(HomeMessage),
@@ -309,6 +311,7 @@ impl App {
                 self.home.stale = true;
                 return self.read_status();
             }
+            Message::Close(id) => return self.close(id),
             Message::Look => return self.look(),
             Message::Home(message) => return self.update_home(message),
             Message::Shortcut(message) => {
@@ -417,8 +420,23 @@ impl App {
         Task::batch(tasks)
     }
 
+    /// Closes the window, once a restore under way has stopped and removed what
+    /// it had started: a folder half full would look like files that are back.
+    /// A copy goes on, it is not the work of the window.
+    fn close(&mut self, id: window::Id) -> Task<Message> {
+        if self.home.is_rescuing() {
+            self.home.closing = Some(id);
+            return self.update_home(HomeMessage::StopRescue);
+        }
+        window::close(id)
+    }
+
     fn look(&mut self) -> Task<Message> {
         const PATIENCE: Duration = Duration::from_secs(20);
+        self.now = ZonedDateTime::now();
+        if matches!(self.page, Page::Setup(_)) {
+            return Task::none();
+        }
         let Some(places) = &self.places else {
             return Task::none();
         };
@@ -475,10 +493,12 @@ impl App {
             } => key_message(&key, physical_key, modifiers),
             _ => None,
         });
-        let look = matches!(self.page, Page::Home)
-            .then(|| time::every(Duration::from_millis(500)).map(|_| Message::Look));
-        let again = time::every(Duration::from_secs(60)).map(|_| Message::Minute);
-        Subscription::batch([Some(keys), look, Some(again)].into_iter().flatten())
+        Subscription::batch([
+            keys,
+            time::every(Duration::from_millis(500)).map(|_| Message::Look),
+            time::every(Duration::from_secs(60)).map(|_| Message::Minute),
+            window::close_requests().map(Message::Close),
+        ])
     }
 
     /// The iced theme built from the active palette, so the widgets the

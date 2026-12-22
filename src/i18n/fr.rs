@@ -490,11 +490,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("restic_found", "version {version}"),
     ("restic_automatic", "Le trouver tout seul"),
     (
-        "settings_not_saved",
+        "change_not_saved",
         "Ce changement n’a pas pu être enregistré.",
     ),
     (
-        "settings_not_saved_todo",
+        "change_not_saved_todo",
         "Vérifie que le disque n’est pas plein et que tu peux écrire dans ton dossier de configuration.",
     ),
     // Preferences, beyond the shared Colony labels
