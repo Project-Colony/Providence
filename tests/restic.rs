@@ -673,7 +673,7 @@ fn no_restore_test_today(world: &World) {
 
 #[test]
 fn a_full_disk_is_red_and_the_older_copies_stay() {
-    on_a_small_disk("full_disk", 24);
+    on_a_small_disk("full_disk", 32);
 }
 
 #[test]
@@ -721,7 +721,11 @@ fn full_disk() {
 
     // With nearly nothing left, the next one does not even start.
     let left = || disk::free_space(&disk).unwrap();
-    fs::write(disk.join("song"), vec![7; left() as usize - 1_000_000]).unwrap();
+    fs::write(
+        disk.join("song"),
+        vec![7; (left() as usize).saturating_sub(1_000_000)],
+    )
+    .unwrap();
     let refused = world.copy();
     assert!(
         matches!(refused, Outcome::Failed(Failure::NoReserve { free, reserve }) if free < reserve),
