@@ -637,6 +637,21 @@ fn on_a_small_disk(test: &str, megabytes: u32) {
     assert!(status.success());
 }
 
+/// The user namespace of a small disk knows a single user, so restic cannot give
+/// `/tmp` back to root there. A restore test made today is not due again.
+fn no_restore_test_today(world: &World) {
+    let mut history = world.history();
+    history.add(Entry {
+        destination: world.destination().id.clone(),
+        task: Task::RestoreTest,
+        started: jiff::Timestamp::now(),
+        ended: jiff::Timestamp::now(),
+        outcome: Outcome::Tested(RestoreTest::default()),
+        attempts: 1,
+    });
+    history.save(&world.places).unwrap();
+}
+
 #[test]
 fn a_full_disk_is_red_and_the_older_copies_stay() {
     on_a_small_disk("full_disk", 24);
@@ -656,18 +671,7 @@ fn full_disk() {
     destination.sheet_confirmed = true;
     world.settings.destinations = vec![destination];
     world.save();
-    // The user namespace knows a single user, so restic cannot give `/tmp` back
-    // to root there. A restore test made today is not due again.
-    let mut history = world.history();
-    history.add(Entry {
-        destination: world.destination().id.clone(),
-        task: Task::RestoreTest,
-        started: jiff::Timestamp::now(),
-        ended: jiff::Timestamp::now(),
-        outcome: Outcome::Tested(RestoreTest::default()),
-        attempts: 1,
-    });
-    history.save(&world.places).unwrap();
+    no_restore_test_today(&world);
     let first = copied(world.copy());
 
     let mut noise = vec![0; 40_000_000];
@@ -1003,6 +1007,7 @@ fn full_home() {
     let mut world = World::ready();
     world.places = Places::inside(home.join("providence"));
     world.save();
+    no_restore_test_today(&world);
     world.copy();
     let copies = |world: &World| {
         let snapshots = world.repository().snapshots(&Cancel::default());
