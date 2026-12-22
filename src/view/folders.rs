@@ -161,6 +161,24 @@ fn count_of_cards(app: &App) -> usize {
     }
 }
 
+/// How many of the cards that do not fit have something ticked.
+fn hidden_ticks(app: &App, hidden: usize) -> usize {
+    let shown = count_of_cards(app) - hidden;
+    let is_ticked = |path: &str| app.home.ticks.of(path) != Tick::Off;
+    match app.home.listing() {
+        Some(Listing::Ready(nodes)) => {
+            let below = nodes.iter().skip(shown);
+            below.filter(|node| is_ticked(&node.path)).count()
+        }
+        Some(_) => 0,
+        None => {
+            let roots = app.roots();
+            let below = roots.iter().skip(shown);
+            below.filter(|root| is_ticked(&root.path)).count()
+        }
+    }
+}
+
 /// The space around a link whose first letter stands under something.
 const FLUSH: Padding = Padding { left: 0.0, ..LINK };
 
@@ -218,7 +236,12 @@ pub fn view<'a>(app: &'a App, look: &Look, size: Size, plan: Plan) -> Element<'a
         } else {
             "folders_more"
         };
-        let label = count(key, plan.hidden as u64);
+        let mut label = count(key, plan.hidden as u64);
+        // The button counts them, so they must not be a surprise.
+        let ticked = hidden_ticks(app, plan.hidden);
+        if ticked > 0 {
+            label = format!("{label}, {}", count("ticked", ticked as u64));
+        }
         let message = HomeMessage::MoreRows(plan.rows as f32 * row);
         let color = look.text_in(look.heading, look.ground);
         // The first letter stands under the cards.
