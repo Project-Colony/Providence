@@ -19,7 +19,10 @@ pub mod ticks;
 
 use crate::background;
 use crate::engine::caches::Scan;
+use crate::engine::due;
+use crate::engine::history::Task as Job;
 use crate::engine::progress::{self, Activity};
+use crate::engine::repository;
 use crate::engine::restore::Unfinished;
 use crate::engine::schedule::Schedule;
 use crate::engine::settings::Settings;
@@ -92,6 +95,9 @@ pub struct Around {
     pub gone: HashSet<PathBuf>,
     /// The free space of each destination, by id.
     pub free: HashMap<String, u64>,
+    /// The destinations whose copies are there, by id. `None` before the first
+    /// reading.
+    pub here: Option<HashSet<String>>,
 }
 
 impl Around {
@@ -113,6 +119,13 @@ impl Around {
                 .iter()
                 .filter_map(|one| Some((one.id.clone(), disk::free_space(&one.path)?)))
                 .collect(),
+            here: Some(
+                destinations
+                    .iter()
+                    .filter(|one| repository::is_present(&one.path))
+                    .map(|one| one.id.clone())
+                    .collect(),
+            ),
         }
     }
 }
@@ -316,8 +329,9 @@ impl App {
             }
             Message::Copies(message) => return self.update_copies(message),
             Message::Read(result, around) => {
-                self.around = *around;
-                return self.follow(result);
+                let before = std::mem::replace(&mut self.around, *around);
+                let followed = self.follow(result);
+                return Task::batch([followed, self.welcome(&before)]);
             }
             Message::Minute => return self.read_status(),
             Message::Again => {
@@ -432,6 +446,41 @@ impl App {
             tasks.push(self.follow_schedule());
         }
         Task::batch(tasks)
+    }
+
+    /// Copies to a disk that was plugged in while the window is open. The timer
+    /// may be an hour away, and the disk gone before that.
+    fn welcome(&mut self, before: &Around) -> Task<Message> {
+        // A copy the user has just asked for may not run yet.
+        if matches!(self.page, Page::Setup(_)) || self.home.asked.is_some() {
+            return Task::none();
+        }
+        let ids = self.arrived(before);
+        if ids.is_empty() {
+            return Task::none();
+        }
+        self.ask(ids, Job::Copy)
+    }
+
+    /// The destinations that were not there at the last reading and are due.
+    fn arrived(&self, before: &Around) -> Vec<String> {
+        let (Some(status), Some(before), Some(here)) =
+            (self.status(), &before.here, &self.around.here)
+        else {
+            return Vec::new();
+        };
+        if !status.settings.automatic {
+            return Vec::new();
+        }
+        let folders = repository::expected(&status.settings);
+        status
+            .destinations
+            .iter()
+            .map(|one| &one.destination)
+            .filter(|one| here.contains(&one.id) && !before.contains(&one.id))
+            .filter(|one| due::copy_is_due(one, &status.history, &folders, &self.now))
+            .map(|one| one.id.clone())
+            .collect()
     }
 
     /// Closes the window, once a restore under way has stopped and removed what

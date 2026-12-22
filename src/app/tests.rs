@@ -337,11 +337,76 @@ fn the_setup_answers_next_to_its_button() {
         assert!(driver.find("This is not a folder.").is_none());
         driver.send(SetupMessage::Repository(Err(Failure::ReadOnly)));
         seen(&mut driver, "The disk cannot be written to.");
+        // The command is on the screen, and not only in the clipboard.
+        driver.send(SetupMessage::Repository(Err(Failure::NotAllowed {
+            folder: "/mnt/disk".into(),
+        })));
+        seen(&mut driver, "You are not allowed to write to this disk.");
+        #[cfg(unix)]
+        seen(&mut driver, "sudo mkdir -p /mnt/disk && sudo chown -R");
         let Page::Setup(setup) = &mut driver.app.page else {
             unreachable!()
         };
         setup.working = Some(Default::default());
         seen(&mut driver, "Preparing the disk");
+    });
+}
+
+/// Pasting the password would confirm a sheet nobody wrote down.
+#[test]
+fn the_password_of_the_sheet_is_typed_and_not_pasted() {
+    use setup::{Setup, Step};
+    with_globals(|| {
+        let mut app = of_the_design();
+        let mut setup = Setup::new(Settings::default());
+        setup.restic = Some(Ok(()));
+        setup.step = Step::Sheet;
+        app.page = Page::Setup(Box::new(setup));
+        app.sheet = Some(sample::sheet());
+        let mut driver = Driver::new(app, DESIGN);
+        let typed = |driver: &Driver| driver.app.sheet.as_ref().unwrap().typed.clone();
+        let field = driver.find("Now type the password").unwrap();
+
+        driver.click(Point::new(field.x + 20.0, field.y + field.height + 20.0));
+        driver.key_with(Key::Character("7".into()), Modifiers::empty(), Some("7"));
+        assert_eq!(typed(&driver), "7");
+        ctrl(&mut driver, "v");
+        assert_eq!(typed(&driver), "7");
+        assert!(driver.find("Type it instead of pasting it").is_some());
+        driver.key_with(Key::Character("k".into()), Modifiers::empty(), Some("k"));
+        assert_eq!(typed(&driver), "7k");
+        assert!(driver.find("Type it instead of pasting it").is_none());
+    });
+}
+
+/// A disk plugged in for ten minutes must not wait for the next hour.
+#[test]
+fn a_disk_that_appears_is_copied_to_once_a_day() {
+    with_globals(|| {
+        let here = |ids: &[&str]| Around {
+            here: Some(ids.iter().map(ToString::to_string).collect()),
+            ..Around::default()
+        };
+        let mut app = of_the_design();
+        let id = app.status().unwrap().destinations[0].destination.id.clone();
+        app.around = here(&[&id]);
+        let tomorrow = app.now.saturating_add(jiff::Span::new().days(1));
+
+        assert!(app.arrived(&here(&[])).is_empty(), "copied today already");
+        app.now = tomorrow;
+        assert_eq!(app.arrived(&here(&[])), [id.as_str()]);
+        assert!(app.arrived(&here(&[&id])).is_empty(), "it was there before");
+        assert!(app.arrived(&Around::default()).is_empty(), "first reading");
+        app.around = here(&[]);
+        assert!(app.arrived(&here(&[&id])).is_empty(), "it went away");
+    });
+}
+
+#[test]
+fn a_ticked_folder_out_of_sight_is_counted() {
+    with_globals(|| {
+        let mut driver = Driver::new(of_the_design(), Size::new(520.0, 660.0));
+        assert!(driver.find("2 more folders, 1 ticked").is_some());
     });
 }
 
