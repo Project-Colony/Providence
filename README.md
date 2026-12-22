@@ -39,6 +39,8 @@ not plugged in, the password changed, a folder has been empty for months.
   made but lacks files, or when a folder lost more than half of them.
 - It restores a few files every month and compares them with the ones on the
   computer, so a backup that cannot be read is found before it is needed.
+- After each copy it asks the repository which copies it holds. One that
+  disappeared is reported, whatever the history of Providence says.
 - No copy is made before you have a sheet of paper with the address, the
   password and the commands, and have typed the password back from it.
 
@@ -49,7 +51,15 @@ in a drawer between two copies cannot.
 ## What it does
 
 - **First run.** Three steps: which folders, which disk, and the recovery
-  sheet, printed or copied by hand.
+  sheet, printed or copied by hand. On a new computer, "I already have a copy"
+  asks for the disk and the password, then brings back the list of folders and
+  exclusions, which are kept in each copy.
+- **The proof.** A click on the sentence opens the banner over the folders: for
+  each disk, the dates of the last copy, restore test and read check, the free
+  space, the last error, and buttons to copy, test or check now.
+- **Several disks.** Each one has a symbol under "Copy now" with its state. The
+  timeline shows the copies of all of them, or of one after a click on its
+  symbol.
 - **Copies.** One set of folders, one or several disks. A disk that is always
   plugged in is copied once a day, and again when a folder is added. A
   removable disk is copied within the hour once it is plugged in, or within a
@@ -67,8 +77,18 @@ in a drawer between two copies cannot.
   all, because its settings are damaged or the disk of the computer is full; in
   the second case the copies to a disk with room go on.
 - **Checks.** Every month up to 20 files are restored and compared with the ones
-  on the computer. A test that found no file to restore does not count. Every
-  week 1/26 of the repository is read again.
+  on the computer: at least one from each chosen folder, two from the oldest
+  copy, the others at random, all read from the disk without the cache of
+  restic. A test that found no file to restore does not count. A file whose
+  content changed while its size and dates did not is named, and its old version
+  can be taken back. Every week 1/26 of the repository is read again.
+- **Free space.** No copy starts with less than 2 GB or 2 percent of the disk
+  free, the larger of the two (a tenth of the disk under 20 GB). After 14 days
+  with a copy, Providence says how long the space will last at the pace of the
+  last 30, and warns once under 60 days.
+- **Recovery sheet.** Every two months Providence asks for its password and tries
+  it on the copies. A lost sheet can be printed again as long as the keyring has
+  the password.
 - **Taking files back.** Into a new folder, never over existing files. restic
   reads each file again after writing it, Providence counts them, and the folder
   gets its final name at the end.
@@ -77,6 +97,8 @@ in a drawer between two copies cannot.
 
 There is no copy to a server, and no removal of old copies: a disk that fills up
 has to be replaced or completed by another one.
+
+<img src="assets/screenshots/proof.png" alt="The banner opened over the folders: for the disk Jeux, the dates of the last copy, restore test and read check, the next copy, 145 GB free, the recovery sheet checked 22 days ago and no error, with four buttons.">
 
 <img src="assets/screenshots/recovery-sheet.png" alt="The last step of the setup: a sheet with the password, the address of the copies and four numbered instructions with restic commands. On the right, the password is being typed back and the third group is reported as different.">
 
@@ -109,7 +131,10 @@ providence status     prints the state as JSON
 `providence status` exits with 0 when the copies are up to date, 10 when one is
 waiting, 11 when one is late, 12 when one failed, 13 before the setup, 14 when
 the copies are up to date but lack files, and 1 when the state cannot be read.
-Fields may be added to its JSON, not renamed.
+Fields may be added to its JSON, not renamed. `last_seen` is the last time the
+repository of a disk was opened, `missing_copies` counts the copies that
+disappeared from it. The command reads what the last pass wrote: it asks for no
+password and does not start restic.
 
 ## Installation
 
@@ -198,9 +223,10 @@ network code and connects to no server.
 |---|---|---|
 | Your files | encrypted, in the folder you chose on each disk | the copies |
 | Password of each disk | the system keyring | restic gets it through a pipe, never on a command line or in a file |
-| Folders, exclusions, disks | `backup.json` in the config folder | what to copy and where |
+| Folders, exclusions, disks | `backup.json` in the config folder, and in each copy | what to copy and where, also on a new computer |
 | Preferences of the window | `preferences/preferences.json` in the config folder | theme, text size, language |
 | History | `history.json` in the data folder | dates, sizes, and the names of the files that could not be read |
+| Last look at each disk | `seen/` in the data folder | the copies that disappeared |
 | Skipped caches, last pass | `skipped-caches.json` and `heartbeat.json` in the data folder | the list of what is left out, and proof that the timer works |
 | Logs | `providence.log` and `providence-run.log` in the data folder | warnings and errors; the window starts its file over at each launch, the passes at 1 MB |
 | Index of the copies | `restic` in the cache folder | speed; it can be deleted |
