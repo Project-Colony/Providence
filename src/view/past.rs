@@ -1,4 +1,4 @@
-//! The timeline of the main screen, and the choice of the destination above it.
+//! The timeline of the main screen.
 
 use super::pieces::{Weight, words};
 use crate::app::home::HomeMessage;
@@ -25,7 +25,11 @@ pub fn view<'a>(app: &'a App, look: &Look, side: f32, extra: f32) -> Element<'a,
     let growing = match &app.activity {
         Activity::Running(Some(running))
             if running.task == Job::Copy
-                && Some(&running.destination) == app.home.destination.as_ref() =>
+                && app
+                    .home
+                    .only
+                    .as_ref()
+                    .is_none_or(|id| *id == running.destination) =>
         {
             Some(running.amount.part)
         }
@@ -35,6 +39,11 @@ pub fn view<'a>(app: &'a App, look: &Look, side: f32, extra: f32) -> Element<'a,
     let days = Days {
         past,
         now: &app.now,
+        disk: app
+            .status()
+            .filter(|status| status.destinations.len() > 1 && app.home.only.is_none())
+            .and_then(|_| app.shown())
+            .map(|one| one.name.as_str()),
     };
     let strip = Strip::new(look, &past.bars, chosen, days, |day| {
         HomeMessage::Day(day).into()
@@ -45,7 +54,8 @@ pub fn view<'a>(app: &'a App, look: &Look, side: f32, extra: f32) -> Element<'a,
     .margin((side - look.gap(8.0) - 14.0).clamp(0.0, look.gap(20.0)));
 
     let surface = look.surface;
-    let empty = chosen.is_none() && app.status().is_some();
+    let nothing = past.bars.iter().all(|day| day.tone == strip::Tone::Nothing);
+    let empty = nothing && app.status().is_some();
     container(stack![strip].push(empty.then(|| {
         container(words(
             look,
@@ -70,13 +80,17 @@ pub fn view<'a>(app: &'a App, look: &Look, side: f32, extra: f32) -> Element<'a,
 struct Days<'a> {
     past: &'a Past,
     now: &'a ZonedDateTime,
+    /// Where the chosen copy is, when the bars are about several disks.
+    disk: Option<&'a str>,
 }
 
 impl Days<'_> {
     /// What went wrong on a day, the worst only.
     fn problem(&self, day: usize) -> Option<String> {
         let day = self.past.day_of(day)?;
-        if let Some(drop) = day.drop() {
+        if day.gone > 0 {
+            Some(count("day_gone", day.gone))
+        } else if let Some(drop) = day.drop() {
             Some(state::drop(drop))
         } else if day.missing() + day.nothing_from() > 0 {
             Some(count("folders_missing", day.missing() + day.nothing_from()))
@@ -115,11 +129,12 @@ impl Words for Days<'_> {
             return String::new();
         };
         let name = date::day(date, self.now.date());
-        if self.past.has_several() {
-            format!("{name}, {}", date::clock(copy.at, self.now))
-        } else {
-            name
-        }
+        let clock = self
+            .past
+            .has_several()
+            .then(|| date::clock(copy.at, self.now));
+        let parts = [Some(name), clock, self.disk.map(str::to_string)];
+        parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
     }
 
     fn hovered(&self, day: usize) -> String {

@@ -1,10 +1,12 @@
 //! What the window shows, as functions of [`App`].
 
 mod banner;
+mod disks;
 pub mod folders;
 mod left_out;
 mod past;
 mod pieces;
+pub mod practice;
 mod preferences;
 mod proof;
 mod setup;
@@ -12,12 +14,13 @@ mod sheet;
 
 pub(crate) use preferences::COPIES;
 
-use crate::app::home::Panel;
+use crate::app::home::{HomeMessage, Panel};
 use crate::app::{App, Message, Page};
 use crate::ui::Look;
+use crate::ui::still::Still;
 use crate::ui::unfold::Unfold;
-use iced::widget::{column, container, responsive, scrollable, stack};
-use iced::{Element, Length, Size};
+use iced::widget::{column, container, mouse_area, responsive, scrollable, space, stack};
+use iced::{Element, Length, Size, Theme};
 
 pub fn window(app: &App) -> Element<'_, Message> {
     responsive(move |size| {
@@ -30,7 +33,11 @@ pub fn window(app: &App) -> Element<'_, Message> {
             .map(|notice| pieces::notice(&look, notice));
         // Under the banner, where it hides neither the timeline nor a button.
         let body = stack![body(app, &look, size)].push(notice);
-        column![banner::view(app, &look, size), body].into()
+        // In the colour of the banner, or a pale line shows where it goes on.
+        let fill = banner::fill(app, &look);
+        container(column![banner::view(app, &look, size), body])
+            .style(move |_theme: &Theme| container::background(fill))
+            .into()
     })
     .into()
 }
@@ -45,7 +52,19 @@ fn body<'a>(app: &'a App, look: &Look, size: Size) -> Element<'a, Message> {
     let side = folders::side(look, size);
     match app.home.panel {
         Panel::None => home(app, look),
-        Panel::Proof => Unfold::new(proof::view(app, look, size)).into(),
+        // The banner grows over the rest, which stays in sight below it. A
+        // click there closes it.
+        Panel::Proof => {
+            let close = HomeMessage::Panel(Panel::Proof).into();
+            let below = mouse_area(space().width(Length::Fill).height(Length::Fill));
+            let banner = Unfold::new(proof::view(app, look, size));
+            stack![
+                Still::new(home(app, look)),
+                column![banner, below.on_press(close)]
+            ]
+            .into()
+        }
+        Panel::Practice => Unfold::new(practice::panel(app, look, side)).into(),
         Panel::LeftOut => Unfold::new(left_out::view(app, look, side)).into(),
         Panel::Sheet => Unfold::new(sheet::panel(app, look, side)).into(),
     }
@@ -68,9 +87,13 @@ fn home<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
                 folders::view(app, &look, size, plan),
                 container(past::view(app, &look, plan.side(), 0.0)).height(strip),
             ];
-            return scrollable(content)
+            let scrolled = scrollable(content)
                 .height(Length::Fill)
-                .style(pieces::scroll_style(&look))
+                .style(pieces::scroll_style(&look));
+            // Whole rows of cards may leave a little room under the timeline.
+            return container(scrolled)
+                .height(Length::Fill)
+                .style(move |_theme: &Theme| container::background(look.surface))
                 .into();
         }
 

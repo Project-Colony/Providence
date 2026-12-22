@@ -11,17 +11,48 @@ pub struct Disk {
     pub removable: bool,
 }
 
-/// The space left for this user on the disk of `folder`, in bytes.
+/// The size of a disk and what is left of it for this user, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Space {
+    pub free: u64,
+    pub total: u64,
+}
+
+impl Space {
+    /// What a copy leaves free: 2 GB or 2 percent, the larger one. A disk that
+    /// is full to the last byte cannot even be cleaned, since restic writes
+    /// before it removes. A small stick would be all reserve, so it is a tenth
+    /// of the disk there.
+    pub fn reserve(&self) -> u64 {
+        const LEAST: u64 = 2_000_000_000;
+        (self.total / 50).max(LEAST.min(self.total / 10))
+    }
+
+    /// The room for more copies.
+    pub fn usable(&self) -> u64 {
+        self.free.saturating_sub(self.reserve())
+    }
+}
+
+/// The space on the disk of `folder`.
 #[cfg(unix)]
-pub fn free_space(folder: &Path) -> Option<u64> {
+pub fn space(folder: &Path) -> Option<Space> {
     let stats = rustix::fs::statvfs(folder).ok()?;
-    Some(stats.f_bavail.saturating_mul(stats.f_frsize))
+    Some(Space {
+        free: stats.f_bavail.saturating_mul(stats.f_frsize),
+        total: stats.f_blocks.saturating_mul(stats.f_frsize),
+    })
 }
 
 /// Not known here; a disk that fills up is reported when it does.
 #[cfg(not(unix))]
-pub fn free_space(_folder: &Path) -> Option<u64> {
+pub fn space(_folder: &Path) -> Option<Space> {
     None
+}
+
+/// The space left for this user on the disk of `folder`, in bytes.
+pub fn free_space(folder: &Path) -> Option<u64> {
+    space(folder).map(|space| space.free)
 }
 
 /// The disks mounted next to the system: where a session, a file manager or
@@ -214,6 +245,19 @@ mod tests {
         };
         assert_eq!(disk_of_device(&usb.join("sdb1")), Some(external));
         assert_eq!(disk_of_device(&root.join("none")), None);
+    }
+
+    #[test]
+    fn the_reserve_follows_the_size_of_the_disk() {
+        let reserve = |total| Space { free: total, total }.reserve();
+        assert_eq!(reserve(2_000_000_000_000), 40_000_000_000);
+        assert_eq!(reserve(50_000_000_000), 2_000_000_000);
+        assert_eq!(reserve(8_000_000_000), 800_000_000);
+        let nearly_full = Space {
+            free: 1_000,
+            total: 50_000_000_000,
+        };
+        assert_eq!(nearly_full.usable(), 0);
     }
 
     #[test]

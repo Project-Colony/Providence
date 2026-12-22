@@ -26,12 +26,13 @@ impl Places {
         })
     }
 
-    /// All three folders inside `root`.
+    /// All three folders inside `root`, under the names they have for real.
     pub fn inside(root: PathBuf) -> Self {
+        let folder = |kind: &str| root.join(kind).join(NAME);
         Self {
-            config: root.join("config"),
-            data: root.join("data"),
-            cache: root.join("cache"),
+            config: folder("config"),
+            data: folder("data"),
+            cache: folder("cache"),
         }
     }
 
@@ -53,6 +54,13 @@ impl Places {
     /// The cache folders left out: [`crate::engine::caches::Scan`].
     pub fn scan(&self) -> PathBuf {
         self.data.join("skipped-caches.json")
+    }
+
+    /// What a repository was seen to hold:
+    /// [`crate::engine::presence::Presence`]. One file for each destination, as
+    /// the window and a pass may look at two of them at once.
+    pub fn presence(&self, destination: &str) -> PathBuf {
+        self.data.join("seen").join(format!("{destination}.json"))
     }
 
     /// Its date is the last time the user heard that a pass cannot work.

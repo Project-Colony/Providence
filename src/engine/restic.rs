@@ -54,7 +54,7 @@ impl Restic {
     pub fn run<S: AsRef<OsStr>>(
         &self,
         address: &Path,
-        cache: &Path,
+        cache: Option<&Path>,
         password: &Password,
         arguments: impl IntoIterator<Item = S>,
         cancel: &Cancel,
@@ -112,8 +112,11 @@ impl Restic {
 
 /// The cache makes reading faster, and a full disk under it makes restic fail.
 /// The copies on another disk must not end there, so restic then does without.
-fn cache_arguments(cache: &Path) -> Vec<OsString> {
+fn cache_arguments(cache: Option<&Path>) -> Vec<OsString> {
     const LEAST: u64 = 100_000_000;
+    let Some(cache) = cache else {
+        return vec!["--no-cache".into()];
+    };
     let place = cache.ancestors().find(|folder| folder.is_dir());
     if place
         .and_then(disk::free_space)
@@ -282,6 +285,14 @@ struct Inner {
 impl Cancel {
     pub fn stop(&self) {
         self.0.stopped.store(true, Ordering::SeqCst);
+        if let Some(child) = self.child().as_mut() {
+            interrupt(child);
+        }
+    }
+
+    /// Ends the current command and no other. It reports that it was
+    /// interrupted.
+    pub fn interrupt(&self) {
         if let Some(child) = self.child().as_mut() {
             interrupt(child);
         }

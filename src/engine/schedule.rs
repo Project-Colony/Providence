@@ -74,6 +74,18 @@ impl Schedule {
         if self.state() == TimerState::Active {
             return Ok(());
         }
+        self.write()
+    }
+
+    /// Writes everything again and starts a pass now, for a timer that says it
+    /// runs while nothing comes of it.
+    pub fn repair(&self) -> Result<(), Failure> {
+        self.write()?;
+        self.systemctl(&["restart", TIMER])?;
+        self.systemctl(&["start", "--no-block", SERVICE])
+    }
+
+    fn write(&self) -> Result<(), Failure> {
         fs::create_dir_all(&self.folder)?;
         fs::write(self.folder.join(SERVICE), self.service_text()?)?;
         fs::write(self.folder.join(TIMER), TIMER_TEXT)?;
@@ -253,6 +265,11 @@ mod tests {
         assert!(service().contains("ExecStart=\"/home/lin/providence\" run\n"));
         assert!(schedule.start_now());
         assert!(calls().ends_with("--user start --no-block providence.service\n"));
+
+        // Active, and silent all the same: the user asks for more than a look.
+        fs::remove_file(root.join("calls")).unwrap();
+        schedule.repair().unwrap();
+        assert!(calls().contains("reenable --now providence.timer\n--user restart providence.timer\n--user start --no-block providence.service\n"));
 
         schedule.remove().unwrap();
         assert_eq!(schedule.state(), TimerState::Missing);

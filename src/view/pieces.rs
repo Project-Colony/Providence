@@ -106,6 +106,19 @@ pub fn link<'a>(
     color: Color,
     message: Option<Message>,
 ) -> Press<'a, Message> {
+    link_with_line(look, label, size, color, message, 0.0)
+}
+
+/// [`link`], whose line is there at rest too, as strong as `rest`: among other
+/// words nothing else says that it can be pressed.
+pub fn link_with_line<'a>(
+    look: &Look,
+    label: impl Into<String>,
+    size: u16,
+    color: Color,
+    message: Option<Message>,
+    rest: f32,
+) -> Press<'a, Message> {
     let look = *look;
     Press::new(
         words(&look, label, size, Weight::Plain, color),
@@ -115,7 +128,7 @@ pub fn link<'a>(
             if shade > 0.0 {
                 shape::rounded(frame, radius, Color { a: shade, ..color });
             }
-            shape::underline(frame, LINK, color, status.hover);
+            shape::underline(frame, LINK, color, status.hover.max(rest));
             if status.focused {
                 shape::rim(frame, radius, color, 2.0);
             }
@@ -272,11 +285,19 @@ pub fn notice<'a>(look: &Look, notice: &'a Notice) -> Element<'a, Message> {
 pub fn scroll_style(
     look: &Look,
 ) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style + use<> {
+    scroll_style_on(look, look.ground)
+}
+
+/// [`scroll_style`], over another colour.
+pub fn scroll_style_on(
+    look: &Look,
+    background: Color,
+) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style + use<> {
     let look = *look;
     move |theme, status| {
         let mut style = scrollable::default(theme, status);
         let busy = !matches!(status, scrollable::Status::Active { .. });
-        let thumb = Background::Color(mix(look.ground, look.ink, if busy { 0.45 } else { 0.25 }));
+        let thumb = Background::Color(mix(background, look.ink, if busy { 0.45 } else { 0.25 }));
         for rail in [&mut style.vertical_rail, &mut style.horizontal_rail] {
             rail.background = None;
             rail.scroller.background = thumb;
@@ -382,16 +403,24 @@ pub fn dots<'a>(look: &Look, color: Color, second: i8) -> Element<'a, Message> {
         .into()
 }
 
-/// A line of a fact: what it is about, then what is known.
-pub fn fact<'a>(look: &Look, label: &str, value: impl Into<String>) -> Element<'a, Message> {
+/// A fact on a sheet of paper: what it is about, what is known, and the numbers
+/// that go with it.
+pub fn fact<'a>(
+    look: &Look,
+    label: &str,
+    value: impl Into<String>,
+    note: Option<String>,
+    warns: bool,
+) -> Element<'a, Message> {
+    let muted = look.text_in(look.muted, look.surface);
+    let note_color = if warns {
+        look.text_in(look.warning, look.surface)
+    } else {
+        muted
+    };
+    let weight = if warns { Weight::Bold } else { Weight::Plain };
     column![
-        words(
-            look,
-            label,
-            11,
-            Weight::Plain,
-            look.text_in(look.muted, look.surface)
-        ),
+        words(look, label, 11, Weight::Plain, muted),
         words(
             look,
             value,
@@ -400,6 +429,7 @@ pub fn fact<'a>(look: &Look, label: &str, value: impl Into<String>) -> Element<'
             look.text_in(look.heading, look.surface)
         ),
     ]
+    .push(note.map(|note| words(look, note, 11, weight, note_color)))
     .spacing(look.gap(2.0))
     .into()
 }

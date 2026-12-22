@@ -5,6 +5,7 @@ use super::driver::{Driver, with_globals};
 use super::home::{Listing, Panel};
 use super::sample::{self, date, of_the_design};
 use super::*;
+use crate::engine::history::{Copy, Outcome};
 use crate::engine::repository::NodeKind;
 use colony_ui::{FontSize, TextSize};
 use iced::keyboard::Modifiers;
@@ -89,6 +90,9 @@ fn the_keyboard_alone_does_everything_on_the_main_screen() {
         tab_to(&mut driver, "Your files are safe");
         driver.key(Named::Enter);
         assert_eq!(driver.app.home.panel, Panel::Proof);
+        assert!(driver.find("Test now").is_some());
+        // The folders are drawn under it, and out of reach.
+        assert!(driver.find("Projets").is_none());
         driver.key(Named::ArrowLeft);
         assert_eq!(chosen(&driver), "2026-12-12", "the timeline is covered");
         driver.key(Named::Escape);
@@ -193,8 +197,8 @@ fn the_keyboard_works_in_the_parts_colony_ui_draws() {
         let mut driver = Driver::new(of_the_design(), Size::new(1160.0, 760.0));
         driver.send(Message::TogglePreferences);
 
-        // Three controls in the banner, five categories, five sections.
-        assert_eq!(driver.stops().0.len(), 13);
+        // Five controls in the banner, five categories, five sections.
+        assert_eq!(driver.stops().0.len(), 15);
         tab_to(&mut driver, "Accessibility");
         driver.key(Named::Enter);
         assert_eq!(driver.app.category, 2);
@@ -239,8 +243,12 @@ fn every_control_stays_inside_the_window() {
                 ] {
                     let mut app = of_the_design();
                     sample::open_folder(&mut app);
-                    let mut driver = Driver::new(app, Size::new(width, height));
-                    for stop in driver.stops().0 {
+                    let mut open = of_the_design();
+                    open.home.panel = Panel::Proof;
+                    let size = Size::new(width, height);
+                    let mut stops = Driver::new(app, size).stops().0;
+                    stops.extend(Driver::new(open, size).stops().0);
+                    for stop in stops {
                         assert!(
                             stop.x >= -0.5 && stop.x + stop.width <= width + 0.5,
                             "{stop:?} in {width}x{height}, large text: {largest}"
@@ -277,6 +285,157 @@ fn a_preference_change_is_saved_at_once() {
         let saved = preferences::load(&path).unwrap();
         assert_eq!(saved, app.prefs);
         assert_eq!(saved.standard.font_size, FontSize::Large);
+    });
+}
+
+/// Two disks: one copied every night, and a blue one twice.
+fn two_disks() -> App {
+    let mut settings = sample::settings();
+    let disk = crate::engine::settings::DiskKind::Removable;
+    let blue = sample::destination("blue", "Blue", "/mnt/blue", disk);
+    settings.destinations.push(blue);
+    let mut history = sample::history();
+    for day in ["2026-12-01", "2026-12-20"] {
+        let copy = Copy {
+            snapshot: format!("blue {day}"),
+            files: 1,
+            ..Copy::default()
+        };
+        let at = sample::night(date(day)).checked_add(jiff::SignedDuration::from_hours(9));
+        let outcome = Outcome::Copied(copy);
+        history.add(sample::entry("blue", Job::Copy, at.unwrap(), outcome));
+    }
+    sample::app(sample::status(settings, history))
+}
+
+#[test]
+fn a_disk_shows_its_copies_alone_then_all_come_back() {
+    with_globals(|| {
+        let mut driver = Driver::new(two_disks(), DESIGN);
+        let shown = |driver: &Driver| driver.app.shown().unwrap().name.clone();
+        assert_eq!(
+            (shown(&driver), chosen(&driver)),
+            ("Jeux".into(), "2026-12-22".into())
+        );
+        assert_eq!(driver.app.home.past.bars.len(), 64);
+
+        driver.click_on("Blue");
+        assert_eq!(
+            (shown(&driver), chosen(&driver)),
+            ("Blue".into(), "2026-12-20".into())
+        );
+        assert_eq!(driver.app.home.past.bars.len(), 22, "from its first copy");
+        driver.key(Named::Home);
+        assert_eq!(chosen(&driver), "2026-12-01");
+
+        driver.click_on("Blue");
+        assert_eq!(driver.app.home.only, None);
+        assert_eq!(driver.app.home.past.bars.len(), 64);
+        assert_eq!(chosen(&driver), "2026-12-01", "the date stays");
+        assert_eq!(shown(&driver), "Blue");
+        // The same day on the other disk.
+        driver.key(Named::ArrowLeft);
+        assert_eq!(
+            (shown(&driver), chosen(&driver)),
+            ("Jeux".into(), "2026-12-01".into())
+        );
+    });
+}
+
+/// A day with a copy on two disks, one of them in a drawer.
+#[test]
+fn a_day_opens_the_copy_that_is_there() {
+    with_globals(|| {
+        let mut app = two_disks();
+        app.around.here = Some(["games".to_string()].into());
+        let _ = app.refresh_past();
+        let bar = app.home.past.bar_of(date("2026-12-20")).unwrap();
+        app.home.past.choose_bar(bar);
+        assert_eq!(app.shown().unwrap().id, "games");
+        app.home.past.choose_bar(bar);
+        assert_eq!(app.shown().unwrap().id, "blue", "a second click");
+    });
+}
+
+#[test]
+fn a_click_beside_the_open_banner_closes_it() {
+    with_globals(|| {
+        let mut driver = Driver::new(of_the_design(), Size::new(1160.0, 800.0));
+        driver.click_on("Your files are safe");
+        assert_eq!(driver.app.home.panel, Panel::Proof);
+        let before = chosen(&driver);
+        driver.click(Point::new(300.0, 780.0));
+        assert_eq!(driver.app.home.panel, Panel::None);
+        assert_eq!(chosen(&driver), before, "and does nothing else");
+    });
+}
+
+#[test]
+fn the_old_version_of_a_file_is_chosen_where_it_lies() {
+    with_globals(|| {
+        let mut driver = Driver::new(two_disks(), DESIGN);
+        driver.app.home.only = Some("blue".into());
+        driver.send(HomeMessage::TakeBack {
+            destination: "games".into(),
+            snapshot: "copy40".into(),
+            path: "/home/lin/Projets/LICENSE".into(),
+        });
+        assert_eq!(chosen(&driver), "2026-11-29");
+        assert_eq!(driver.app.shown().unwrap().id, "games");
+        assert_eq!(driver.app.home.folder.as_deref(), Some("/home/lin/Projets"));
+        assert_eq!(driver.app.home.ticks.paths(), ["/home/lin/Projets/LICENSE"]);
+
+        // Never another version in its place.
+        driver.send(HomeMessage::TakeBack {
+            destination: "games".into(),
+            snapshot: "never".into(),
+            path: "/home/lin/Projets/LICENSE".into(),
+        });
+        assert!(driver.app.home.ticks.is_empty());
+        assert!(driver.find("This copy is no longer on the disk").is_some());
+    });
+}
+
+#[test]
+fn the_sheet_is_asked_for_and_can_wait() {
+    with_globals(|| {
+        let folder = tempfile::tempdir().unwrap();
+        let places = Places::inside(folder.path().into());
+        let mut old = sample::settings();
+        old.destinations[0].practice = Default::default();
+        old.save(&places).unwrap();
+        let app = || {
+            let mut app = sample::app(sample::status(old.clone(), sample::history()));
+            app.places = Some(places.clone());
+            app
+        };
+        let ask = "Do you still have the recovery sheet of Jeux?";
+        let mut driver = Driver::new(app(), DESIGN);
+        assert!(driver.find(ask).is_some());
+        driver.click_on("Later");
+        let saved = Settings::load(&places).unwrap();
+        assert_eq!(saved.destinations[0].practice.delays, 1);
+
+        // The disk is in a drawer: nothing could be opened with the password.
+        let mut away = app();
+        away.around.here = Some(HashSet::new());
+        assert!(Driver::new(away, DESIGN).find(ask).is_none());
+
+        old.save(&places).unwrap();
+        let mut driver = Driver::new(app(), DESIGN);
+        driver.click_on("Check it");
+        assert_eq!(driver.app.home.panel, Panel::Practice);
+        driver.key_with(Key::Character("7".into()), Modifiers::empty(), Some("7"));
+        let typed = |driver: &Driver| driver.app.practice.as_ref().unwrap().typed.clone();
+        assert_eq!(typed(&driver), "7", "the keyboard is in the field");
+        ctrl(&mut driver, "v");
+        assert_eq!(typed(&driver), "7", "a paste proves nothing");
+        driver.send(PracticeMessage::Tried(Err(Failure::WrongPassword)));
+        assert!(driver.find("Compare it with the sheet").is_some());
+        driver.send(PracticeMessage::Tried(Ok(())));
+        assert_eq!(driver.app.home.panel, Panel::None);
+        let saved = Settings::load(&places).unwrap();
+        assert!(saved.destinations[0].practice.passed.is_some());
     });
 }
 
@@ -555,6 +714,36 @@ mod with_restic {
             };
             let back = fs::read_to_string(done.folder.join("list.txt")).unwrap();
             assert_eq!(back, "bread");
+
+            // Another computer, where the same folder does not exist. The disk
+            // and the password are enough.
+            let new = App {
+                places: Some(Places::inside(root.join("another computer"))),
+                ..App::default()
+            };
+            fs::rename(&files, root.join("moved")).unwrap();
+            let mut other = Driver::new(new, Size::new(1160.0, 700.0));
+            other.send(Message::Minute);
+            other.click_on("I already have a copy");
+            assert_eq!(step(&other), Step::Disk);
+            other.send(SetupMessage::DiskPicked(Some(root.join("moved"))));
+            assert!(other.find("There is no copy made by Providence").is_some());
+            other.send(SetupMessage::DiskPicked(Some(root.join("disk"))));
+            other.send(SetupMessage::Password(password.replace('-', " ")));
+            other.click_on("Continue");
+            assert_eq!(step(&other), Step::Folders);
+            assert!(other.find("Letters").is_some() && other.find("not here").is_some());
+            other.click_on("Continue");
+            assert_eq!(step(&other), Step::Sheet);
+            assert!(other.find("That is the one").is_some());
+            assert!(other.find("See my copies").is_some());
+            // Nothing to copy from here, so this starts no program.
+            other.click_on("See my copies");
+            other.send(Message::Again);
+            assert_eq!(other.app.home.asked, None);
+            assert_eq!(other.app.home.past.copy().map(|copy| copy.here), Some(true));
+            assert!(other.find("Letters").is_some());
+            fs::rename(root.join("moved"), &files).unwrap();
 
             // The disk goes away: what is known stays, and nothing is claimed.
             fs::rename(root.join("disk"), root.join("gone")).unwrap();

@@ -4,9 +4,10 @@ use super::exclusion::Exclusion;
 use super::failure::Failure;
 use super::files;
 use super::places::Places;
+use super::practice::Practice;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::PathBuf;
 
@@ -22,6 +23,11 @@ pub struct Settings {
     /// The folders whose loss of files the user knows about, by path inside a
     /// copy, and when they said so.
     pub accepted_drops: BTreeMap<String, Timestamp>,
+    /// The files that changed while their dates stayed the same, and that the
+    /// user finds normal, by path inside a copy, and when they said so.
+    pub accepted_changes: BTreeMap<String, Timestamp>,
+    /// The copies the user knows are gone from their disk, by number.
+    pub known_gone: BTreeSet<String>,
     pub destinations: Vec<Destination>,
     /// The restic program, when it is not the one Providence finds.
     pub restic: Option<PathBuf>,
@@ -37,6 +43,8 @@ impl Default for Settings {
             skip_caches: true,
             seen_caches: Vec::new(),
             accepted_drops: BTreeMap::new(),
+            accepted_changes: BTreeMap::new(),
+            known_gone: BTreeSet::new(),
             destinations: Vec::new(),
             restic: None,
             automatic: true,
@@ -60,6 +68,9 @@ pub struct Destination {
     /// The user typed the password back from the recovery sheet. No copy is
     /// made before that.
     pub sheet_confirmed: bool,
+    /// Whether the sheet can still be read, asked from time to time.
+    #[serde(default)]
+    pub practice: Practice,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

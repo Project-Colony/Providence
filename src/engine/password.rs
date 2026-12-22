@@ -47,6 +47,29 @@ impl Password {
         (!text.is_empty() && !text.contains(['\n', '\r'])).then(|| Self(text.to_string()))
     }
 
+    /// What a password typed from a sheet can mean, the most likely first. The
+    /// sheet says to type the dashes, and nobody should lose their files over
+    /// one: letters that can only be a password of Providence are put back in
+    /// its form.
+    pub fn readings(text: &str) -> Vec<Self> {
+        let letters = essence(text);
+        let is_ours = letters.len() == GROUPS * GROUP_LENGTH
+            && letters.bytes().all(|byte| ALPHABET.contains(&byte));
+        let ours = is_ours.then(|| {
+            let groups: Vec<&str> = (0..GROUPS)
+                .map(|group| &letters[group * GROUP_LENGTH..][..GROUP_LENGTH])
+                .collect();
+            Self(groups.join("-"))
+        });
+        let mut readings: Vec<Self> = ours.into_iter().collect();
+        if let Some(typed) = Self::typed(text)
+            && !readings.contains(&typed)
+        {
+            readings.push(typed);
+        }
+        readings
+    }
+
     /// The text itself, for restic, the keyring and the recovery sheet.
     pub fn reveal(&self) -> &str {
         &self.0
@@ -93,6 +116,21 @@ impl fmt::Debug for Password {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_password_typed_without_its_dashes_is_still_the_one() {
+        let read = |text: &str| -> Vec<String> {
+            let readings = Password::readings(text);
+            readings.iter().map(|one| one.reveal().into()).collect()
+        };
+        let whole = "7k2m-xqzr-9bna-hw4t-pc6e-3vuj-d8gf";
+        assert_eq!(read(whole), [whole]);
+        assert_eq!(read("  7K2M xqzr 9bna hw4t pc6e 3vuj d8gf ")[0], whole);
+        assert_eq!(read("7k2mxqzr9bnahw4tpc6e3vujd8gf")[0], whole);
+        // The password of someone else's copies is taken as it is.
+        assert_eq!(read("Correct horse"), ["Correct horse"]);
+        assert_eq!(read("  "), Vec::<String>::new());
+    }
 
     #[test]
     fn a_generated_password_has_seven_readable_groups() {

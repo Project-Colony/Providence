@@ -11,6 +11,7 @@ use super::settings::{Destination, DiskKind};
 use jiff::civil::Date;
 use jiff::{Timestamp, ToSpan, ZonedDateTime};
 use serde::Serialize;
+use std::collections::HashSet;
 
 /// Days between two restore tests.
 const RESTORE_TEST_EVERY: i32 = 30;
@@ -107,6 +108,8 @@ pub fn check_is_due(task: Task, destination: &str, history: &History, now: &Zone
     let days = days_since(last.ended, now);
     match &last.outcome {
         Outcome::Failed(failure) if failure.is_wait() => true,
+        // Version 0.1.0 could not name the copy that has the older content.
+        Outcome::Failed(Failure::Different { .. }) => true,
         Outcome::Failed(_) => days != 0,
         // There was no file to restore. There may be one in the next copy.
         Outcome::Tested(test) if test.files == 0 => days != 0,
@@ -123,6 +126,22 @@ pub fn next_part(destination: &str, history: &History) -> u8 {
             _ => None,
         })
         .unwrap_or(1)
+}
+
+/// How many parts of the repository were read again since the round before last
+/// ended, out of [`PARTS`].
+pub fn parts_read(destination: &str, history: &History, now: &ZonedDateTime) -> usize {
+    // One part a week, and some weeks the disk is away.
+    const ROUND: i32 = 2 * READ_CHECK_EVERY * PARTS as i32;
+    history
+        .of(destination)
+        .take_while(|entry| days_since(entry.ended, now) <= ROUND)
+        .filter_map(|entry| match entry.outcome {
+            Outcome::Checked { part } => Some(part),
+            _ => None,
+        })
+        .collect::<HashSet<u8>>()
+        .len()
 }
 
 /// The day of the next copy. `None` for a removable disk: the day it is
@@ -217,6 +236,7 @@ mod tests {
             added: "2026-12-01T12:00:00Z".parse().unwrap(),
             repository: Some("r".into()),
             sheet_confirmed: true,
+            practice: Default::default(),
         }
     }
 
@@ -466,6 +486,8 @@ mod tests {
         assert!(!due(Task::ReadCheck, &history, "2026-12-08T10:00[UTC]"));
         assert!(due(Task::ReadCheck, &history, "2026-12-09T00:10[UTC]"));
         assert_eq!(next_part("d", &history), 1, "the failed part is read again");
+        assert_eq!(parts_read("d", &history, &now("2026-12-09T00:10[UTC]")), 1);
+        assert_eq!(parts_read("d", &history, &now("2027-12-31T00:10[UTC]")), 0);
     }
 
     #[test]

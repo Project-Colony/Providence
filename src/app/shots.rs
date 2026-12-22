@@ -8,13 +8,18 @@
 
 use super::driver::{Driver, with_globals};
 use super::home::{Listing, Panel, Rescue};
+use super::practice::PracticeMessage;
 use super::sample::{self, destination, entry, of_the_design, settings, status};
-use super::setup::{Counting, Setup, Step};
+use super::setup::{Counting, Drive, Setup, Step};
 use super::sheet::SheetMessage;
 use super::{App, Message, Notice, Page};
 use crate::engine::Failure;
 use crate::engine::caches::{Scan, SkippedCache};
-use crate::engine::history::{Copy, Drop, History, Outcome, Task};
+use crate::engine::disk::Space;
+use crate::engine::history::{
+    Copy, Different, Drop, FolderCount, History, Outcome, RestoreTest, Task,
+};
+use crate::engine::presence::{Gone, Presence};
 use crate::engine::progress::{Activity, Amount, Running};
 use crate::engine::restore::Restored;
 use crate::engine::schedule::TimerState;
@@ -436,6 +441,16 @@ fn panels(shots: &Shots) {
     let mut app = of_the_design();
     app.home.panel = Panel::Proof;
     shots.of("70-facts", app);
+    let mut driver = Driver::new(of_the_design(), DESIGN);
+    driver.click_on("Tes fichiers sont");
+    driver.point_at(Point::new(300.0, 354.0));
+    shots.save("70b-facts-hover-button", &mut driver);
+    let mut app = of_the_design();
+    app.home.panel = Panel::Proof;
+    shots.sized("70c-facts-520", app, 520.0, 760.0);
+    let mut app = of_the_design();
+    app.home.panel = Panel::Proof;
+    shots.sized("70d-facts-1920", app, 1920.0, 1080.0);
     let mut dead = status(settings(), sample::history());
     dead.timer = TimerState::Stopped;
     let mut app = sample::app(dead);
@@ -445,6 +460,8 @@ fn panels(shots: &Shots) {
     app.around.scan = scan();
     app.home.panel = Panel::LeftOut;
     shots.of("72-left-out", app);
+    proof(shots);
+    sheet_asked(shots);
     let mut app = of_the_design();
     app.home.panel = Panel::Sheet;
     app.sheet = Some(sample::sheet());
@@ -457,6 +474,150 @@ fn panels(shots: &Shots) {
     shots.of("74-password-lost", app);
 }
 
+/// What the repositories themselves have to say.
+fn proof(shots: &Shots) {
+    let mut found = sample::history();
+    found.add(entry(
+        "games",
+        Task::RestoreTest,
+        sample::now().timestamp(),
+        Outcome::Tested(RestoreTest {
+            files: 20,
+            bytes: 31_000_000,
+            compared: 17,
+            from_oldest: 2,
+            different: vec![Different {
+                path: "/home/lin/Documents/Contrat de location 2024.pdf".into(),
+                snapshot: "copy60".into(),
+                since: sample::now().timestamp(),
+            }],
+        }),
+    ));
+    let changed = |panel| {
+        let mut app = sample::app(status(settings(), found.clone()));
+        app.home.panel = panel;
+        app
+    };
+    shots.of("65-changed-file", changed(Panel::None));
+    shots.of("65b-changed-file-facts", changed(Panel::Proof));
+
+    let gone = |lost: std::ops::Range<usize>, panel| {
+        let look = Presence {
+            seen: sample::now().timestamp(),
+            gone: lost
+                .map(|index| Gone {
+                    snapshot: format!("copy{index}"),
+                    made: sample::history().entries[index].started,
+                    noticed: sample::now().timestamp(),
+                })
+                .collect(),
+        };
+        let looks = [("games".to_string(), look)].into();
+        let mut app = sample::app(sample::seen(settings(), sample::history(), looks));
+        app.home.panel = panel;
+        app
+    };
+    shots.of("66-copies-gone", gone(40..42, Panel::None));
+    shots.of("66b-copies-gone-facts", gone(40..42, Panel::Proof));
+    shots.of("66c-all-gone", gone(0..64, Panel::None));
+
+    // A blue disk that is up to date, and away.
+    let two = || {
+        let mut two = settings();
+        two.destinations.push(destination(
+            "blue",
+            "Disque bleu",
+            "/run/media/lin/Bleu/Providence",
+            DiskKind::Removable,
+        ));
+        let mut history = sample::history();
+        for day in ["2026-11-20", "2026-12-04", "2026-12-18"] {
+            let at = sample::night(sample::date(day));
+            let copy = Copy {
+                snapshot: format!("blue {day}"),
+                files: 12_512,
+                bytes: 48_900_000_000,
+                added_bytes: 900_000_000,
+                folders: vec![FolderCount {
+                    path: "/home/lin/Photos".into(),
+                    files: 8811,
+                    bytes: 35_000_000_000,
+                }],
+                ..Copy::default()
+            };
+            history.add(entry("blue", Task::Copy, at, Outcome::Copied(copy)));
+        }
+        let mut app = sample::app(status(two, history));
+        app.around.here = Some(["games".to_string()].into());
+        app
+    };
+    shots.of("67-both-fine", two());
+    let mut driver = Driver::new(two(), DESIGN);
+    driver.click_on("Disque bleu");
+    shots.save("67b-one-disk-only", &mut driver);
+    let mut app = two();
+    app.home.panel = Panel::Proof;
+    shots.sized("67c-both-facts", app, 1160.0, 900.0);
+    let mut app = two();
+    let status = app.status.as_mut().and_then(|one| one.as_mut().ok());
+    let status = status.unwrap();
+    for (id, name) in [("a", "Un très long nom de disque"), ("b", "Bureau")] {
+        let mut more = status.destinations[1].clone();
+        more.destination.id = id.into();
+        more.destination.name = name.into();
+        status.destinations.push(more);
+    }
+    shots.of("67d-four-disks", app);
+
+    // A disk that fills up, and one that is full.
+    let nearly = |free, outcome: Option<Outcome>, panel| {
+        let mut app = after(settings(), outcome);
+        let space = Space {
+            free,
+            total: 1_000_000_000_000,
+        };
+        app.around.space.insert("games".into(), space);
+        app.home.panel = panel;
+        app
+    };
+    shots.of("68-filling", nearly(20_400_000_000, None, Panel::Proof));
+    let full = Outcome::Failed(Failure::NoReserve {
+        free: 1_400_000_000,
+        reserve: 20_000_000_000,
+    });
+    let app = nearly(1_400_000_000, Some(full.clone()), Panel::Proof);
+    shots.of("68b-full", app);
+}
+
+/// The question about the recovery sheet, two months later.
+fn sheet_asked(shots: &Shots) {
+    let asked = || {
+        let mut old = settings();
+        old.destinations[0].practice = Default::default();
+        sample::app(status(old, sample::history()))
+    };
+    shots.of("75-sheet-asked", asked());
+    shots.sized("75b-sheet-asked-520", asked(), 520.0, 760.0);
+    let mut driver = Driver::new(asked(), DESIGN);
+    driver.click_on("La vérifier");
+    shots.save("76-practice", &mut driver);
+    driver.send(PracticeMessage::Typed("7k2m-xqzr-9bna-hw4t-pc6e".into()));
+    driver.send(PracticeMessage::Tried(Err(Failure::WrongPassword)));
+    shots.save("76b-practice-wrong", &mut driver);
+    driver.send(PracticeMessage::Pasted);
+    shots.save("76c-practice-pasted", &mut driver);
+    driver.resize(Size::new(520.0, 760.0));
+    shots.save("76d-practice-520", &mut driver);
+}
+
+fn drive(path: &str, free: u64) -> Drive {
+    Drive {
+        path: path.into(),
+        free: Some(free),
+        has_copies: false,
+    }
+}
+
 fn setup(step: Step, change: impl FnOnce(&mut Setup)) -> App {
     let mut app = sample::app(status(Settings::default(), History::default()));
     let mut setup = Setup::new(Settings::default());
@@ -467,8 +628,8 @@ fn setup(step: Step, change: impl FnOnce(&mut Setup)) -> App {
         .map(|name| PathBuf::from("/home/lin").join(name))
         .collect();
     setup.disks = vec![
-        ("/mnt/Jeux".into(), Some(145_000_000_000)),
-        ("/run/media/lin/Bleu".into(), Some(1_800_000_000_000)),
+        drive("/mnt/Jeux", 145_000_000_000),
+        drive("/run/media/lin/Bleu", 1_800_000_000_000),
     ];
     if step >= Step::Folders {
         change(&mut setup);
@@ -502,7 +663,10 @@ fn place(existing: bool) -> super::setup::Place {
             existing,
             disk: DiskKind::AlwaysPlugged,
             same_disk: false,
-            free: Some(145_000_000_000),
+            space: Some(Space {
+                free: 145_000_000_000,
+                total: 2_000_000_000_000,
+            }),
         },
         name: "Jeux".into(),
         disk: DiskKind::AlwaysPlugged,
@@ -604,6 +768,7 @@ fn first_run(shots: &Shots) {
             setup.refusal = Some(crate::i18n::t("refusal_copied"));
         }),
     );
+    copies_from_before(shots);
     let mut app = setup(Step::Sheet, choose);
     app.sheet = Some(sample::sheet());
     let mut driver = Driver::new(app, DESIGN);
@@ -650,6 +815,62 @@ fn first_run(shots: &Shots) {
             variant: "tachy",
         }],
         || shots.of("92-setup-tachy", setup(Step::Folders, choose)),
+    );
+}
+
+/// A new computer, and a disk with copies.
+fn copies_from_before(shots: &Shots) {
+    let with_copies = |setup: &mut Setup| {
+        setup.has_copies = true;
+        setup.disks[1].has_copies = true;
+    };
+    shots.of("93-copies-where", setup(Step::Disk, with_copies));
+    let mut blue = place(true);
+    blue.spot.path = "/run/media/lin/Bleu/Providence".into();
+    blue.name = "Bleu".into();
+    shots.of(
+        "93b-copies-found",
+        setup(Step::Disk, |setup| {
+            with_copies(setup);
+            setup.place = Some(blue);
+        }),
+    );
+    shots.of(
+        "93c-no-copies-there",
+        setup(Step::Disk, |setup| {
+            with_copies(setup);
+            setup.place = Some(place(false));
+        }),
+    );
+    shots.of(
+        "93d-folders-found",
+        setup(Step::Folders, |setup| {
+            choose(setup);
+            setup.has_copies = true;
+            setup.found = ["Documents", "Projets", "Photos", "Coffre"]
+                .iter()
+                .map(|name| PathBuf::from("/home/lin").join(name))
+                .collect();
+            let absent = setup.found[2..].to_vec();
+            setup.draft.folders.push(absent[0].clone());
+            setup.absent = absent.into_iter().collect();
+            setup.draft.exclusions = ["*.iso", "node_modules"]
+                .iter()
+                .filter_map(|text| crate::engine::exclusion::Exclusion::parse(text))
+                .collect();
+        }),
+    );
+    shots.of(
+        "84b-setup-disk-small",
+        setup(Step::Disk, |setup| {
+            choose(setup);
+            let mut place = place(false);
+            place.spot.space = Some(Space {
+                free: 24_000_000_000,
+                total: 1_000_000_000_000,
+            });
+            setup.place = Some(place);
+        }),
     );
 }
 

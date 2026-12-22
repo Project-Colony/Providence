@@ -107,6 +107,7 @@ impl App {
                 .and_then(|settings| settings.destination(&id).cloned());
             return destination.map_or_else(Task::none, |destination| {
                 self.home.panel = super::home::Panel::Sheet;
+                self.practice = None;
                 self.preferences_open = false;
                 self.load_sheet(destination)
             });
@@ -157,14 +158,13 @@ impl App {
                 view.print = result.map_or_else(Print::Failed, |()| Print::Sent);
             }
             SheetMessage::GiveBack => {
-                let (Some(password), Some(places), Some(settings)) = (
-                    Password::typed(&view.typed),
-                    self.places.clone(),
-                    self.settings().cloned(),
-                ) else {
+                let typed = view.typed.clone();
+                let (Some(places), Some(settings)) =
+                    (self.places.clone(), self.settings().cloned())
+                else {
                     return Task::none();
                 };
-                return self.give_back(password, places, settings);
+                return self.give_back(typed, places, settings);
             }
             SheetMessage::GivenBack(result) => match result {
                 Ok(()) => {
@@ -181,7 +181,7 @@ impl App {
     /// keyring if it works.
     fn give_back(
         &mut self,
-        password: Password,
+        typed: String,
         places: crate::engine::Places,
         settings: crate::engine::settings::Settings,
     ) -> Task<Message> {
@@ -192,14 +192,8 @@ impl App {
         let destination = view.destination.clone();
         background::once(move || {
             let cancel = Cancel::default();
-            crate::engine::setup::open_repository(
-                &places,
-                &settings,
-                &destination,
-                password,
-                &cancel,
-            )
-            .map(drop)
+            crate::engine::setup::open_repository(&places, &settings, &destination, &typed, &cancel)
+                .map(drop)
         })
         .map(|result| SheetMessage::GivenBack(result).into())
     }

@@ -10,6 +10,7 @@ pub mod press;
 pub mod rail;
 pub mod reach;
 pub mod shape;
+pub mod still;
 pub mod strip;
 pub mod unfold;
 

@@ -84,19 +84,13 @@ impl Needs {
         };
         let gap = look.px(GAP);
         let room = size.width - 2.0 * side - beside - SCROLLBAR;
-        // The title may take two lines, and the names of the disks one more.
+        // The title may take two lines.
         let line = look.px(24.7);
         let title = if app.home.folder.is_some() {
             line
         } else {
             let (text, room) = (plain_heading(app), size.width - 2.0 * side);
             measure(&text, look.typo.bold, look.typo.sz(19), room).height
-        };
-        let several = app.status().is_some_and(|one| one.destinations.len() > 1);
-        let disks = if narrow && several {
-            look.px(34.0)
-        } else {
-            0.0
         };
         let below = look.gap(50.0).max(look.px(24.0) + look.gap(16.0));
         let button = if narrow {
@@ -107,7 +101,7 @@ impl Needs {
         Self {
             cards: count_of_cards(app),
             columns: ((room + gap) / (look.card().width + gap)).max(1.0) as usize,
-            around: look.gap(28.8) + title + disks + look.gap(22.5) - gap + below + button,
+            around: look.gap(28.8) + title + look.gap(22.5) - gap + below + button,
             row: look.card().height + gap,
         }
     }
@@ -264,56 +258,20 @@ pub fn view<'a>(app: &'a App, look: &Look, size: Size, plan: Plan) -> Element<'a
         .into()
     };
     let ground = look.ground;
-    container(
-        column![title(app, look, room, narrow), content].spacing(look.gap(22.5) - LINK.bottom),
-    )
-    .width(Length::Fill)
-    .height(if plan.is_long {
-        Length::Shrink
-    } else {
-        Length::Fill
-    })
-    .padding(Padding {
-        top: look.gap(28.8) - LINK.top + plan.spare / 2.0,
-        right: side,
-        bottom: if narrow { look.gap(12.0) } else { 0.0 },
-        left: side,
-    })
-    .style(move |_theme: &Theme| container::background(ground))
-    .into()
-}
-
-/// The title, and the disks to choose from when there are several: the window
-/// shows the past of one at a time.
-fn title<'a>(app: &'a App, look: &Look, room: f32, narrow: bool) -> Element<'a, Message> {
-    let disks = app
-        .status()
-        .filter(|status| status.destinations.len() > 1)
-        .map(|status| {
-            let count = status.destinations.len() as f32;
-            let share = room * if narrow { 1.0 } else { 0.4 } / count - look.px(24.0 + 8.0);
-            row(status.destinations.iter().map(|one| {
-                let one = &one.destination;
-                let name = fit(
-                    &one.name,
-                    look.typo.regular,
-                    look.typo.sz(13),
-                    share.max(look.px(20.0)),
-                    1,
-                );
-                let chosen = app.home.destination.as_ref() == Some(&one.id);
-                let message = HomeMessage::Show(one.id.clone()).into();
-                pieces::choice(look, &name, chosen, message, look.ground).into()
-            }))
-            .spacing(look.gap(8.0))
-        });
-    let words = heading(app, look, room);
-    if narrow {
-        return column![words].push(disks).into();
-    }
-    row![container(words).width(Length::Fill)]
-        .push(disks)
-        .align_y(Vertical::Center)
+    container(column![heading(app, look, room), content].spacing(look.gap(22.5) - LINK.bottom))
+        .width(Length::Fill)
+        .height(if plan.is_long {
+            Length::Shrink
+        } else {
+            Length::Fill
+        })
+        .padding(Padding {
+            top: look.gap(28.8) - LINK.top + plan.spare / 2.0,
+            right: side,
+            bottom: if narrow { look.gap(12.0) } else { 0.0 },
+            left: side,
+        })
+        .style(move |_theme: &Theme| container::background(ground))
         .into()
 }
 

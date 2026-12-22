@@ -44,6 +44,14 @@ pub fn explain(failure: &Failure) -> Explanation {
         Failure::WrongPassword => ("failure_wrong_password", "failure_wrong_password_todo"),
         Failure::WrongRepository => ("failure_wrong_disk", "failure_wrong_disk_todo"),
         Failure::DiskFull => ("failure_full", "failure_full_todo"),
+        Failure::NoReserve { free, reserve } => {
+            let (free, reserve) = (amount::size(*free), amount::size(*reserve));
+            return Explanation {
+                what: t_with("failure_no_reserve", &[("free", &free)]),
+                todo: t_with("failure_no_reserve_todo", &[("reserve", &reserve)]),
+                detail,
+            };
+        }
         Failure::HomeFull => ("failure_home_full", "failure_home_full_todo"),
         Failure::ReadOnly => ("failure_read_only", "failure_read_only_todo"),
         Failure::NotAllowed { folder } => {

@@ -7,8 +7,9 @@ pub(crate) mod driver;
 pub mod home;
 pub mod past;
 mod pick;
+pub mod practice;
 #[cfg(test)]
-mod sample;
+pub(crate) mod sample;
 pub mod setup;
 pub mod sheet;
 #[cfg(test)]
@@ -19,6 +20,7 @@ pub mod ticks;
 
 use crate::background;
 use crate::engine::caches::Scan;
+use crate::engine::disk::Space;
 use crate::engine::due;
 use crate::engine::history::Task as Job;
 use crate::engine::progress::{self, Activity};
@@ -41,6 +43,7 @@ use iced::keyboard::{self, Key, key::Named};
 use iced::time::{self, Duration, Instant};
 use iced::{Element, Subscription, Task, Theme, window};
 use jiff::ZonedDateTime;
+use practice::{PracticeMessage, PracticeView};
 use setup::{Setup, SetupMessage};
 use sheet::{SheetMessage, SheetView};
 use std::collections::{HashMap, HashSet};
@@ -75,6 +78,8 @@ pub struct App {
     pub home: Home,
     /// The recovery sheet on the screen.
     pub sheet: Option<SheetView>,
+    /// The password of a sheet, typed to prove that it can be read.
+    pub practice: Option<PracticeView>,
     pub notice: Option<Notice>,
 }
 
@@ -93,8 +98,8 @@ pub struct Around {
     pub scan: Scan,
     /// The chosen folders that are not there.
     pub gone: HashSet<PathBuf>,
-    /// The free space of each destination, by id.
-    pub free: HashMap<String, u64>,
+    /// The size of the disk of each destination and what is free, by id.
+    pub space: HashMap<String, Space>,
     /// The destinations whose copies are there, by id. `None` before the first
     /// reading.
     pub here: Option<HashSet<String>>,
@@ -115,9 +120,9 @@ impl Around {
                 .filter(|one| !one.is_dir())
                 .cloned()
                 .collect(),
-            free: destinations
+            space: destinations
                 .iter()
-                .filter_map(|one| Some((one.id.clone(), disk::free_space(&one.path)?)))
+                .filter_map(|one| Some((one.id.clone(), disk::space(&one.path)?)))
                 .collect(),
             here: Some(
                 destinations
@@ -219,6 +224,7 @@ pub enum Message {
     Shortcut(HomeMessage),
     Setup(Box<SetupMessage>),
     Sheet(SheetMessage),
+    Practice(PracticeMessage),
 
     Focus(bool),
     Escape,
@@ -245,6 +251,7 @@ impl Default for App {
             around: Around::default(),
             home: Home::default(),
             sheet: None,
+            practice: None,
             notice: None,
         }
     }
@@ -330,7 +337,7 @@ impl App {
             Message::Copies(message) => return self.update_copies(message),
             Message::Read(result, around) => {
                 let before = std::mem::replace(&mut self.around, *around);
-                let followed = self.follow(result);
+                let followed = self.follow(result, before.here.as_ref());
                 return Task::batch([followed, self.welcome(&before)]);
             }
             Message::Minute => return self.read_status(),
@@ -351,6 +358,7 @@ impl App {
             }
             Message::Setup(message) => return self.update_setup(*message),
             Message::Sheet(message) => return self.update_sheet(message),
+            Message::Practice(message) => return self.update_practice(message),
             Message::Focus(forward) => return focus::step(forward),
             Message::Escape => return self.escape(),
             Message::CopyText(text) => return iced::clipboard::write(text),
@@ -389,6 +397,7 @@ impl App {
         } else if self.home.panel != Panel::None {
             self.home.panel = Panel::None;
             self.sheet = None;
+            self.practice = None;
             Task::none()
         } else if self.home.folder.is_some() {
             self.update(HomeMessage::Up.into())
@@ -412,7 +421,11 @@ impl App {
     }
 
     /// Takes a new reading of the state.
-    fn follow(&mut self, result: Result<Box<Status>, Failure>) -> Task<Message> {
+    fn follow(
+        &mut self,
+        result: Result<Box<Status>, Failure>,
+        before: Option<&HashSet<String>>,
+    ) -> Task<Message> {
         self.now = ZonedDateTime::now();
         let first = !matches!(self.status, Some(Ok(_)));
         if let Ok(status) = &result {
@@ -436,11 +449,8 @@ impl App {
             return Task::none();
         }
         let mut tasks = vec![self.refresh_past()];
-        // Not every minute: reading the repository may ask to unlock the
-        // keyring.
-        if self.needs_repository() {
-            tasks.push(self.read_repository());
-        }
+        let ids = self.unread_repositories(before);
+        tasks.push(self.read_repositories(ids));
         if first {
             // Once at each launch: Colony may have moved the program since.
             tasks.push(self.follow_schedule());
@@ -455,8 +465,12 @@ impl App {
         if matches!(self.page, Page::Setup(_)) || self.home.asked.is_some() {
             return Task::none();
         }
+        // On a new computer the folders may only be in the copies yet.
+        let has_files = self
+            .settings()
+            .is_some_and(|settings| !repository::expected(settings).is_empty());
         let ids = self.arrived(before);
-        if ids.is_empty() {
+        if ids.is_empty() || !has_files {
             return Task::none();
         }
         self.ask(ids, Job::Copy)

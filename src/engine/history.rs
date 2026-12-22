@@ -66,8 +66,11 @@ pub struct Copy {
     pub files: u64,
     pub bytes: u64,
     pub changed_files: u64,
-    /// What the copy added on the disk.
+    /// The new data the copy found.
     pub added_bytes: u64,
+    /// The same once compressed, which is what it takes on the disk. Unknown
+    /// for the copies made by 0.1.0.
+    pub packed_bytes: Option<u64>,
     pub folders: Vec<FolderCount>,
     /// The files that could not be read, the first thousand. Only the last copy
     /// of a destination keeps their names.
@@ -100,12 +103,29 @@ pub struct Drop {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RestoreTest {
     pub files: u64,
     pub bytes: u64,
     /// How many of them had not changed since, and were compared with the file
     /// on this computer.
     pub compared: u64,
+    /// How many of them came from the oldest copy.
+    pub from_oldest: u64,
+    /// The files whose content changed on this computer while their dates said
+    /// that nothing had. A file stays here, test after test, until it changes
+    /// for good or the user accepts it.
+    pub different: Vec<Different>,
+}
+
+/// A file that came back whole, and not as it is on this computer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Different {
+    pub path: String,
+    /// The copy that has the older content.
+    pub snapshot: String,
+    /// The test that saw it first.
+    pub since: Timestamp,
 }
 
 impl Outcome {
@@ -119,9 +139,21 @@ impl Outcome {
 }
 
 impl Copy {
+    /// What the copy took on the disk.
+    pub fn taken_on_disk(&self) -> u64 {
+        self.packed_bytes.unwrap_or(self.added_bytes)
+    }
+
     /// Made, but something is missing from it.
     pub fn is_partial(&self) -> bool {
         self.unread_count > 0 || !self.missing.is_empty() || !self.nothing_from.is_empty()
+    }
+}
+
+impl Different {
+    /// The user said that this is normal.
+    pub fn is_accepted(&self, accepted: &BTreeMap<String, Timestamp>) -> bool {
+        accepted.get(&self.path).is_some_and(|at| self.since <= *at)
     }
 }
 
@@ -207,6 +239,24 @@ impl History {
     pub fn last_success<'a>(&'a self, destination: &'a str, task: Task) -> Option<&'a Entry> {
         self.of(destination)
             .find(|entry| entry.task == task && entry.outcome.is_success())
+    }
+
+    /// What the last restore test found changed behind its dates.
+    pub fn different<'a>(&'a self, destination: &'a str) -> &'a [Different] {
+        let last = self.last_success(destination, Task::RestoreTest);
+        match last.map(|entry| &entry.outcome) {
+            Some(Outcome::Tested(test)) => &test.different,
+            _ => &[],
+        }
+    }
+
+    /// The last thing that went wrong at a destination. Waiting for a disk or
+    /// for the keyring is not that.
+    pub fn last_failure<'a>(&'a self, destination: &'a str) -> Option<(&'a Entry, &'a Failure)> {
+        self.of(destination).find_map(|entry| match &entry.outcome {
+            Outcome::Failed(failure) if !failure.is_wait() => Some((entry, failure)),
+            _ => None,
+        })
     }
 
     /// The last copy made to a destination, and when it started.

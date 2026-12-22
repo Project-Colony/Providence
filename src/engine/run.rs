@@ -5,7 +5,7 @@
 //! [`super::request`] and reads through [`super::status`].
 
 use super::caches::{self, Scan};
-use super::disk;
+use super::disk::{self, Space};
 use super::due::{self, State};
 use super::failure::Failure;
 use super::files;
@@ -13,13 +13,16 @@ use super::history::{Entry, History, Outcome, Task};
 use super::keyring;
 use super::notice::{self, Notice};
 use super::places::Places;
+use super::presence::{self, Presence};
 use super::progress::{self, Reporter};
-use super::repository::{self, Repository};
+use super::repository::{self, Extras, Repository};
 use super::request;
 use super::restic::{Cancel, Restic};
-use super::restore_test;
+use super::restore_test::{self, Plan};
+use super::room;
 use super::settings::{Destination, Settings};
 use super::status::DestinationStatus;
+use super::uptime::Awake;
 use jiff::{Timestamp, ZonedDateTime};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -35,15 +38,31 @@ use std::time::Duration;
 #[serde(default)]
 pub struct Heartbeat {
     pub last_pass: Option<Timestamp>,
+    /// The same moment on the clock that stops while the computer sleeps.
+    pub awake: Option<Awake>,
     /// The last notification about the state of each destination.
     pub notified: BTreeMap<String, Timestamp>,
     /// The last one about files that disappeared, for each destination.
     pub warned: BTreeMap<String, Timestamp>,
+    /// When the user heard that a disk is nearly full. Forgotten once it has
+    /// room again.
+    pub filling: BTreeMap<String, Timestamp>,
 }
 
 impl Heartbeat {
     pub fn load(places: &Places) -> io::Result<Self> {
         files::load(&places.heartbeat())
+    }
+
+    /// Has the hourly timer missed its passes, on a computer that was on?
+    pub fn is_silent(&self, now: Timestamp, awake: Option<&Awake>) -> bool {
+        const PATIENCE: i64 = 3 * 3600;
+        let Some(last) = self.last_pass else {
+            return false;
+        };
+        let seconds = now.as_second() - last.as_second();
+        seconds > PATIENCE
+            && awake.is_none_or(|awake| awake.since(self.awake.as_ref()) > PATIENCE as u64)
     }
 }
 
@@ -243,7 +262,8 @@ impl OnePass<'_> {
         // password.
         let mut repository = None;
         let folders = repository::expected(self.settings);
-        if is_asked(Task::Copy) || due::copy_is_due(destination, self.history, &folders, &now) {
+        let known = self.still_there(id);
+        if is_asked(Task::Copy) || due::copy_is_due(destination, &known, &folders, &now) {
             self.attempt(destination, Task::Copy, &mut repository);
         }
         // Whatever stopped the copy would stop the checks too.
@@ -262,6 +282,13 @@ impl OnePass<'_> {
                 self.attempt(destination, task, &mut repository);
             }
         }
+    }
+
+    /// The history without the copies that have left the repository.
+    fn still_there(&self, destination: &str) -> History {
+        let look = Presence::load(self.places, destination);
+        let looks = look.map(|look| (destination.to_string(), look));
+        presence::still_there(self.history, &looks.into_iter().collect())
     }
 
     /// Runs one task and writes its result down, whatever it is.
@@ -324,34 +351,89 @@ impl OnePass<'_> {
         reporter: &mut Reporter<'_>,
     ) -> Result<Outcome, Failure> {
         if task == Task::Copy {
+            has_room(destination)?;
             self.list_caches();
         }
         match task {
             Task::Copy => {
-                let mut copy = repository
-                    .copy(self.settings, self.cancel, |amount| reporter.report(amount))?;
+                let settings_file = self.places.settings();
+                let extras = Extras {
+                    settings_file: &settings_file,
+                    read_all: self.must_read_all(&destination.id),
+                };
+                // Not to the last byte: the disk could no longer be cleaned.
+                let mut filled = None;
+                let copied = repository.copy(self.settings, extras, self.cancel, |amount| {
+                    reporter.report(amount);
+                    let space = disk::space(&destination.path);
+                    if let Some(space) = space.filter(|one| one.free < one.reserve() / 2)
+                        && filled.is_none()
+                    {
+                        filled = Some(space);
+                        self.cancel.interrupt();
+                    }
+                });
+                let mut copy = match (copied, filled) {
+                    (Err(Failure::Interrupted), Some(space)) => return Err(no_reserve(space)),
+                    (copied, _) => copied?,
+                };
                 let accepted = &self.settings.accepted_drops;
                 copy.drops = self
                     .history
                     .drops(&destination.id, &copy, accepted, started);
+                self.look(destination, repository);
                 Ok(Outcome::Copied(copy))
             }
             Task::RestoreTest => {
-                let last_copy = self.history.last_copy(&destination.id);
-                let (_, copy) = last_copy.ok_or(Failure::NothingToCopy)?;
-                restore_test::run(
-                    repository,
-                    &copy.snapshot,
-                    &self.places.restore_test(),
-                    self.cancel,
-                )
-                .map(Outcome::Tested)
+                let known = self.still_there(&destination.id);
+                let (_, copy) = known
+                    .last_copy(&destination.id)
+                    .ok_or(Failure::NothingToCopy)?;
+                let plan = Plan {
+                    snapshot: &copy.snapshot,
+                    folders: copy.folders.iter().map(|one| one.path.as_str()).collect(),
+                    different: self.history.different(&destination.id).to_vec(),
+                    accepted: &self.settings.accepted_changes,
+                    now: started,
+                };
+                let folder = self.places.restore_test();
+                restore_test::run(repository, &plan, &folder, self.cancel).map(Outcome::Tested)
             }
             Task::ReadCheck => {
                 let part = due::next_part(&destination.id, self.history);
                 repository.check(part, self.cancel)?;
                 Ok(Outcome::Checked { part })
             }
+        }
+    }
+
+    /// restic trusts the dates of a file, so one whose content changed behind
+    /// them would keep its old content in every copy to come. Once the user says
+    /// that the new content is the right one, the next copy reads everything.
+    fn must_read_all(&self, destination: &str) -> bool {
+        let last = self.history.last_copy(destination).map(|(at, _)| at);
+        let mut accepted = self.settings.accepted_changes.values();
+        accepted.any(|at| last.is_some_and(|last| *at >= last))
+    }
+
+    /// Compares the history with what the repository lists. The copy is made
+    /// whatever comes out of it.
+    fn look(&self, destination: &Destination, repository: &Repository) {
+        let id = &destination.id;
+        let looked = repository.snapshots(self.cancel).map(|snapshots| {
+            let before = Presence::load(self.places, id);
+            let now = Timestamp::now();
+            Presence::take(self.history, id, &snapshots, before.as_ref(), now)
+        });
+        let saved = match looked {
+            Ok(look) => look.save(self.places, id),
+            Err(failure) => {
+                tracing::warn!("cannot list the copies: {failure:?}");
+                return;
+            }
+        };
+        if let Err(error) = saved {
+            tracing::warn!("cannot save the last look at the copies: {error}");
         }
     }
 
@@ -366,6 +448,21 @@ impl OnePass<'_> {
         if let Err(error) = saved {
             tracing::warn!("cannot save the list of skipped caches: {error}");
         }
+    }
+}
+
+/// Refuses a copy that would fill the disk to the last byte.
+fn has_room(destination: &Destination) -> Result<(), Failure> {
+    match disk::space(&destination.path) {
+        Some(space) if space.usable() == 0 => Err(no_reserve(space)),
+        _ => Ok(()),
+    }
+}
+
+fn no_reserve(space: Space) -> Failure {
+    Failure::NoReserve {
+        free: space.free,
+        reserve: space.reserve(),
     }
 }
 
@@ -398,7 +495,7 @@ pub fn open(
         restic: Restic::find(settings.restic.as_deref())?,
         address: destination.path.clone(),
         password: keyring::load(&destination.id, cancel)?,
-        cache: places.restic_cache(),
+        cache: Some(places.restic_cache()),
     };
     let id = repository.id(cancel)?;
     if destination.repository.as_ref() != Some(&id) {
@@ -430,6 +527,7 @@ fn finish(
         Heartbeat::default()
     });
     heartbeat.last_pass = Some(now.timestamp());
+    heartbeat.awake = Awake::now();
     // Before the notifications: when this cannot be written down, they would
     // come back every hour.
     let save = |heartbeat: &Heartbeat| {
@@ -449,7 +547,8 @@ fn finish(
             Err(error) => tracing::warn!("cannot show a notification: {error}"),
         }
     };
-    for status in DestinationStatus::all(settings, history, &now) {
+    let looks = presence::of_all(places, settings);
+    for status in DestinationStatus::all(settings, history, &looks, &now) {
         let destination = &status.destination;
         let id = &destination.id;
         let last = heartbeat.notified.get(id).copied();
@@ -457,10 +556,49 @@ fn finish(
         show(notice, id, &mut heartbeat.notified);
 
         let last = heartbeat.warned.get(id).copied();
-        let notice = status
-            .last_copy
-            .and_then(|(_, copy)| notice::for_losses(&copy, last, &now));
+        let notice = notice::for_losses(&status, last, &now);
         show(notice, id, &mut heartbeat.warned);
+
+        // An absent disk says nothing about its room.
+        if let Some(space) = disk::space(&destination.path) {
+            let days = room::days_left(history, id, space, &now);
+            if days.is_none_or(|days| days > room::PLENTY) {
+                heartbeat.filling.remove(id);
+            }
+            // A copy that was refused for this has already said it.
+            let is_refused = matches!(status.verdict.reason, Some(Failure::NoReserve { .. }));
+            let is_told = is_refused || heartbeat.filling.contains_key(id);
+            let notice = notice::for_room(destination, days.filter(|_| !is_told));
+            show(notice, id, &mut heartbeat.filling);
+        }
     }
     save(&heartbeat)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_computer_that_slept_has_no_dead_timer() {
+        let now: Timestamp = "2026-12-22T12:00:00Z".parse().unwrap();
+        let heartbeat = |ago: i64, awake| Heartbeat {
+            last_pass: Some(Timestamp::from_second(now.as_second() - ago).unwrap()),
+            awake,
+            ..Heartbeat::default()
+        };
+        let hour = 3600;
+        let then = Some(Awake::made_up("a", 1000));
+        let after = |seconds: u64| Awake::made_up("a", 1000 + seconds);
+
+        let old = heartbeat(5 * hour, then);
+        assert!(old.is_silent(now, Some(&after(5 * 3600))));
+        assert!(!old.is_silent(now, Some(&after(600))), "it slept");
+        let started = Awake::made_up("b", 600);
+        assert!(!old.is_silent(now, Some(&started)), "it was off");
+        assert!(!heartbeat(2 * hour, None).is_silent(now, None));
+        // Written by 0.1.0, or on a system that does not count.
+        assert!(heartbeat(5 * hour, None).is_silent(now, None));
+        assert!(!Heartbeat::default().is_silent(now, None));
+    }
 }

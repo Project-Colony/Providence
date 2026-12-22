@@ -5,25 +5,31 @@
 
 use super::due::{self, State, Verdict};
 use super::failure::Failure;
-use super::history::{Copy, History, Task};
+use super::history::{Copy, Different, History, Task};
 use super::places::Places;
+use super::presence::{self, Gone, Presence};
 use super::progress::{self, Activity};
 use super::repository;
 use super::run::Heartbeat;
 use super::schedule::{Schedule, TimerState};
 use super::settings::{Destination, Settings};
+use super::uptime::Awake;
 use jiff::civil::Date;
 use jiff::{Timestamp, ZonedDateTime};
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 /// Everything at once, read from the disk.
 #[derive(Debug, Clone)]
 pub struct Status {
     pub settings: Settings,
+    /// Without the copies that are no longer in their repository.
     pub history: History,
     pub activity: Activity,
     pub timer: TimerState,
     pub last_pass: Option<Timestamp>,
+    /// The timer has missed its passes while this computer was on.
+    pub silent: bool,
     /// One per ready destination, in the order of the settings.
     pub destinations: Vec<DestinationStatus>,
 }
@@ -39,30 +45,62 @@ pub struct DestinationStatus {
     pub next_copy: Option<Date>,
     pub last_restore_test: Option<Timestamp>,
     pub last_read_check: Option<Timestamp>,
+    /// The last time the repository was opened, from here or by a pass.
+    pub last_seen: Option<Timestamp>,
+    /// The copies that disappeared from the disk. Not those the user knows
+    /// about.
+    pub gone: Vec<Gone>,
+    /// The files whose content changed behind their dates. Not those the user
+    /// finds normal.
+    pub different: Vec<Different>,
 }
 
 impl DestinationStatus {
-    /// One for each destination that receives copies.
-    pub fn all(settings: &Settings, history: &History, now: &ZonedDateTime) -> Vec<Self> {
+    /// One for each destination that receives copies, from what was done there
+    /// and what was last seen there.
+    pub fn all(
+        settings: &Settings,
+        history: &History,
+        looks: &BTreeMap<String, Presence>,
+        now: &ZonedDateTime,
+    ) -> Vec<Self> {
         let folders = repository::expected(settings);
+        let history = presence::still_there(history, looks);
         settings
             .destinations
             .iter()
             .filter(|destination| destination.is_ready())
-            .map(|one| Self::new(one, history, settings, &folders, now))
+            .map(|one| {
+                let look = looks.get(&one.id);
+                Self::new(one, &history, look, settings, &folders, now)
+            })
             .collect()
     }
 
     fn new(
         destination: &Destination,
         history: &History,
+        look: Option<&Presence>,
         settings: &Settings,
         folders: &[String],
         now: &ZonedDateTime,
     ) -> Self {
         let id = &destination.id;
         let last = |task| history.last_success(id, task).map(|entry| entry.ended);
+        // Each task opened the repository. Version 0.1.0 wrote nothing else.
+        let worked = [Task::Copy, Task::RestoreTest, Task::ReadCheck]
+            .into_iter()
+            .filter_map(last)
+            .max();
         Self {
+            last_seen: look.map(|look| look.seen).max(worked),
+            gone: look.map_or_else(Vec::new, |look| look.news(settings)),
+            different: history
+                .different(id)
+                .iter()
+                .filter(|one| !one.is_accepted(&settings.accepted_changes))
+                .cloned()
+                .collect(),
             verdict: due::verdict(destination, history, folders, now),
             last_copy: history.last_copy(id).map(|(at, copy)| {
                 let mut copy = copy.clone();
@@ -78,11 +116,16 @@ impl DestinationStatus {
     }
 
     /// The last copy was made but calls for a look: files that could not be
-    /// read, a folder that is gone or lost most of its files.
+    /// read, a folder that is gone or lost most of its files, older copies that
+    /// disappeared, files that changed behind their dates.
     pub fn needs_attention(&self) -> bool {
-        self.last_copy
-            .as_ref()
-            .is_some_and(|(_, copy)| copy.is_partial() || !copy.drops.is_empty())
+        let is_partial = |copy: &Copy| copy.is_partial() || !copy.drops.is_empty();
+        !self.gone.is_empty()
+            || !self.different.is_empty()
+            || self
+                .last_copy
+                .as_ref()
+                .is_some_and(|(_, copy)| is_partial(copy))
     }
 }
 
@@ -105,13 +148,18 @@ impl Status {
         if let Activity::CutShort(running) = &activity {
             history.add(running.clone().cut_short());
         }
-        let destinations = DestinationStatus::all(&settings, &history, now);
+        let looks = presence::of_all(places, &settings);
+        let destinations = DestinationStatus::all(&settings, &history, &looks, now);
+        // The next pass writes a new one if this one is damaged.
+        let heartbeat = Heartbeat::load(places).unwrap_or_default();
 
         Ok(Self {
-            // The next pass writes a new one if this one is damaged.
-            last_pass: Heartbeat::load(places).unwrap_or_default().last_pass,
+            // A first copy may take half a day, and is one pass.
+            silent: !matches!(activity, Activity::Running(_))
+                && heartbeat.is_silent(now.timestamp(), Awake::now().as_ref()),
+            last_pass: heartbeat.last_pass,
+            history: presence::still_there(&history, &looks),
             settings,
-            history,
             activity,
             timer,
             destinations,
@@ -174,6 +222,13 @@ impl Status {
                             .collect(),
                         last_restore_test: status.last_restore_test,
                         last_read_check: status.last_read_check,
+                        last_seen: status.last_seen,
+                        missing_copies: status.gone.len() as u64,
+                        files_changed_behind_their_dates: status
+                            .different
+                            .iter()
+                            .map(|one| one.path.as_str())
+                            .collect(),
                     }
                 })
                 .collect(),
@@ -217,6 +272,9 @@ struct ReportDestination<'a> {
     folders_that_shrank: Vec<&'a str>,
     last_restore_test: Option<Timestamp>,
     last_read_check: Option<Timestamp>,
+    last_seen: Option<Timestamp>,
+    missing_copies: u64,
+    files_changed_behind_their_dates: Vec<&'a str>,
 }
 
 #[cfg(test)]
@@ -246,6 +304,7 @@ mod tests {
             added: "2026-12-01T00:00:00Z".parse().unwrap(),
             repository: Some("r".into()),
             sheet_confirmed: true,
+            practice: Default::default(),
         };
         let settings = Settings {
             folders: vec!["/home/lin/Docs".into()],
@@ -309,6 +368,7 @@ mod tests {
                 added: "2026-12-10T00:00:00Z".parse().unwrap(),
                 repository: Some("r".into()),
                 sheet_confirmed: true,
+                practice: Default::default(),
             }],
             ..Settings::default()
         }
@@ -327,5 +387,64 @@ mod tests {
             Some(Failure::Interrupted)
         );
         assert!(!places.history().exists(), "reading writes nothing");
+    }
+
+    /// Byte for byte what 0.1.0 wrote.
+    #[test]
+    fn the_files_of_the_first_version_still_open() {
+        let folder = tempfile::tempdir().unwrap();
+        let places = Places::inside(folder.path().into());
+        let write = |path: std::path::PathBuf, text: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            places.settings(),
+            r#"{"folders":["/home/lin/Docs"],"exclusions":["*.iso"],"skip_caches":true,
+                "seen_caches":[],"accepted_drops":{"/home/lin/Docs":"2026-12-05T10:00:00Z"},
+                "destinations":[{"id":"d","name":"Disk","path":"/mnt/disk/Providence",
+                "disk":"always_plugged","added":"2026-12-01T00:00:00Z","repository":"r",
+                "sheet_confirmed":true}],"restic":null,"automatic":true}"#,
+        );
+        write(
+            places.history(),
+            r#"[{"destination":"d","task":"copy","started":"2026-12-09T08:00:00Z",
+                "ended":"2026-12-09T08:01:00Z","outcome":{"copied":{"snapshot":"s","files":4,
+                "bytes":10,"changed_files":1,"added_bytes":5,
+                "folders":[{"path":"/home/lin/Docs","files":4,"bytes":10}],"unread":[],
+                "unread_count":0,"missing":[],"nothing_from":[],"drops":[]}},"attempts":1},
+                {"destination":"d","task":"restore_test","started":"2026-12-10T08:00:00Z",
+                "ended":"2026-12-10T08:01:00Z","outcome":{"tested":{"files":4,"bytes":10,
+                "compared":4}},"attempts":1},
+                {"destination":"d","task":"read_check","started":"2026-12-10T08:02:00Z",
+                "ended":"2026-12-10T08:03:00Z","outcome":{"checked":{"part":1}},"attempts":1},
+                {"destination":"d","task":"restore_test","started":"2026-12-10T09:00:00Z",
+                "ended":"2026-12-10T09:01:00Z","outcome":{"failed":{"kind":"different",
+                "files":["/home/lin/Docs/a"]}},"attempts":1}]"#,
+        );
+        write(
+            places.heartbeat(),
+            r#"{"last_pass":"2026-12-10T11:30:00Z","notified":{"d":"2026-12-10T09:01:00Z"},"warned":{}}"#,
+        );
+
+        let now: ZonedDateTime = "2026-12-10T12:00[UTC]".parse().unwrap();
+        let status = Status::with_timer(&places, &now, TimerState::Active).unwrap();
+        let one = &status.destinations[0];
+        assert_eq!(one.last_copy.as_ref().unwrap().1.taken_on_disk(), 5);
+        let seen = one.last_seen.unwrap().to_string();
+        assert_eq!(seen, "2026-12-10T08:03:00Z", "the last success there");
+        assert!(one.gone.is_empty() && one.different.is_empty() && !status.silent);
+        assert_eq!(one.destination.practice, Default::default());
+        // Red until the test is made again, which is at once.
+        assert_eq!(status.state(), Some(State::Failed));
+        assert!(due::check_is_due(
+            Task::RestoreTest,
+            "d",
+            &status.history,
+            &now
+        ));
+
+        status.settings.save(&places).unwrap();
+        assert_eq!(Settings::load(&places).unwrap(), status.settings);
     }
 }

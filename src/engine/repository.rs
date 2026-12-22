@@ -8,11 +8,13 @@ use super::exclusion::{escape, literal};
 use super::failure::Failure;
 use super::files;
 use super::history::{Copy, FolderCount};
-use super::messages::{BackupLine, Config, ListLine, RestoreLine, Snapshot};
+use super::messages::{BackupLine, Config, ListLine, RestoreLine, Snapshot, TAG};
 use super::password::Password;
+use super::places::SETTINGS_FILE;
 use super::progress::Amount;
 use super::restic::{Cancel, Ending, Restic};
 use super::settings::Settings;
+use crate::NAME;
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use std::ffi::{OsStr, OsString};
@@ -24,16 +26,13 @@ use std::path::{Path, PathBuf};
 /// again in six months.
 pub const PARTS: u8 = 26;
 
-/// Marks the copies Providence made, next to any the user makes by hand.
-const TAG: &str = "providence";
-
 #[derive(Debug, Clone)]
 pub struct Repository {
     pub restic: Restic,
     pub address: PathBuf,
     pub password: Password,
-    /// The cache folder of restic.
-    pub cache: PathBuf,
+    /// The cache folder of restic. `None` reads everything from the disk.
+    pub cache: Option<PathBuf>,
 }
 
 /// A file, a folder or something else inside a copy.
@@ -76,11 +75,13 @@ impl Repository {
         Ok(config.id)
     }
 
-    /// Copies the folders of `settings` that exist. Files that could not be
-    /// read are part of the report, not a failure.
+    /// Copies the folders of `settings` that exist, and the file these settings
+    /// are kept in. Files that could not be read are part of the report, not a
+    /// failure.
     pub fn copy(
         &self,
         settings: &Settings,
+        extras: Extras<'_>,
         cancel: &Cancel,
         mut on_progress: impl FnMut(Amount),
     ) -> Result<Copy, Failure> {
@@ -98,6 +99,9 @@ impl Repository {
         if settings.skip_caches {
             arguments.push("--exclude-caches".into());
         }
+        if extras.read_all {
+            arguments.push("--force".into());
+        }
         // The copies themselves are never copied, wherever they are.
         let own = caches::own_folders(settings)
             .into_iter()
@@ -110,8 +114,16 @@ impl Repository {
             arguments.push("--exclude".into());
             arguments.push(pattern.into());
         }
+        // The one file a rule of the user must not leave out: it brings these
+        // rules back on another computer. The last pattern wins.
+        let own_settings = files::real_path(extras.settings_file).ok();
+        if let Some(path) = own_settings.as_ref().and_then(|path| path.to_str()) {
+            arguments.push("--exclude".into());
+            arguments.push(format!("!{}", literal(path)).into());
+        }
         arguments.push("--".into());
         arguments.extend(present.iter().map(OsString::from));
+        arguments.extend(own_settings.iter().map(OsString::from));
 
         let mut summary = None;
         let ending = self.run_unlocking(&arguments, cancel, |line| {
@@ -144,6 +156,7 @@ impl Repository {
             files_new,
             files_changed,
             data_added,
+            data_added_packed,
             total_files_processed,
             total_bytes_processed,
             snapshot_id,
@@ -173,12 +186,17 @@ impl Repository {
             .map(|(count, _)| count.path.clone())
             .collect();
 
+        // The numbers are about the files of the user.
+        let is_apart = |path: &PathBuf| !present.iter().any(|folder| path.starts_with(folder));
+        let own_files = u64::from(own_settings.as_ref().is_some_and(is_apart));
+
         Ok(Copy {
             snapshot: snapshot_id,
-            files: total_files_processed,
+            files: total_files_processed.saturating_sub(own_files),
             bytes: total_bytes_processed,
             changed_files: files_new + files_changed,
             added_bytes: data_added,
+            packed_bytes: data_added_packed,
             // A folder that does not exist gives code 3 too, and is reported
             // on its own line below.
             unread_count: ending.errors.file_count,
@@ -195,6 +213,27 @@ impl Repository {
         let mut snapshots: Vec<Snapshot> = self.document(&["snapshots"], cancel)?;
         snapshots.sort_by_key(|snapshot| snapshot.time);
         Ok(snapshots)
+    }
+
+    /// The settings of Providence found in the newest copy that has them, to
+    /// start again on another computer.
+    pub fn settings(&self, cancel: &Cancel) -> Result<Option<Settings>, Failure> {
+        for snapshot in self.snapshots(cancel)?.iter().rev() {
+            let paths = snapshot.paths.iter();
+            let found = paths
+                .map(|path| path_in_copy(path.as_ref()))
+                .find(|path| is_own_settings(path));
+            let Some(path) = found else {
+                continue;
+            };
+            match self.document(&["dump", &snapshot.id, &path], cancel) {
+                Ok(settings) => return Ok(Some(settings)),
+                Err(Failure::Stopped) => return Err(Failure::Stopped),
+                // An older copy may have a file that can be read.
+                Err(failure) => tracing::warn!("settings of an old copy: {failure:?}"),
+            }
+        }
+        Ok(None)
     }
 
     /// What `folder` holds in a copy, folders first, then by name.
@@ -391,7 +430,7 @@ impl Repository {
     ) -> Result<Ending, Failure> {
         self.restic.run(
             &self.address,
-            &self.cache,
+            self.cache.as_deref(),
             &self.password,
             arguments,
             cancel,
@@ -416,6 +455,22 @@ impl Repository {
         self.run(["unlock"], cancel, |_| {})?.check()?;
         self.run(arguments, cancel, on_line)
     }
+}
+
+/// What a copy takes besides the folders of the user.
+#[derive(Debug, Clone, Copy)]
+pub struct Extras<'a> {
+    /// The file with [`Settings`]. It never holds a password.
+    pub settings_file: &'a Path,
+    /// Read every file again, even those whose dates did not change.
+    pub read_all: bool,
+}
+
+/// Is this the settings file of Providence, inside a copy of any computer?
+pub fn is_own_settings(path: &str) -> bool {
+    path.strip_suffix(SETTINGS_FILE)
+        .and_then(|folder| folder.strip_suffix('/')?.rsplit('/').next())
+        == Some(NAME)
 }
 
 /// The chosen folders that exist, under their real address: restic would copy a
@@ -572,6 +627,19 @@ mod tests {
         fs::remove_file(root.join("config")).unwrap();
         clear_unborn(root).unwrap();
         assert!(!root.join("keys/one").exists());
+    }
+
+    #[test]
+    fn the_settings_are_recognised_in_a_copy_of_any_computer() {
+        for path in [
+            "/home/lin/.config/Colony/Providence/backup.json",
+            "/C/Users/Lin/AppData/Local/Colony/Providence/backup.json",
+        ] {
+            assert!(is_own_settings(path), "{path}");
+        }
+        for path in ["/home/lin/backup.json", "/a/MyProvidence/backup.json", "/"] {
+            assert!(!is_own_settings(path), "{path}");
+        }
     }
 
     #[test]

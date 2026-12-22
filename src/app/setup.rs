@@ -6,18 +6,18 @@ use super::sheet::SheetView;
 use super::{App, Message, Notice, Page, pick};
 use crate::background::{self, Event};
 use crate::engine::caches::{self, Scan, SkippedCache};
+use crate::engine::disk::{self, Space};
 use crate::engine::history::Task as Job;
-use crate::engine::password::Password;
 use crate::engine::restic::{Cancel, Restic};
 use crate::engine::schedule::TimerState;
 use crate::engine::settings::{Destination, DiskKind, Settings};
-use crate::engine::setup::{self, Spot};
-use crate::engine::{Failure, disk, files, keyring, repository, request};
+use crate::engine::setup::{self, Opened, Spot};
+use crate::engine::{Failure, files, keyring, repository, request};
 use crate::i18n::t;
 use crate::wording;
 use iced::Task;
 use iced::time::{Duration, Instant};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -34,8 +34,8 @@ pub struct Setup {
     pub typed: String,
     /// Why the last folder was not accepted.
     pub refusal: Option<&'static str>,
-    /// The other disks of this computer, with their free space.
-    pub disks: Vec<(PathBuf, Option<u64>)>,
+    /// The other disks of this computer.
+    pub disks: Vec<Drive>,
     /// When they were last looked for.
     looked: Instant,
     pub place: Option<Place>,
@@ -47,6 +47,13 @@ pub struct Setup {
     pub problem: Option<Failure>,
     /// There is a finished destination already: this can be given up.
     pub adding: bool,
+    /// The user has copies from before: the disk comes first, and what it says
+    /// answers the question about the folders.
+    pub has_copies: bool,
+    /// The folders the settings found in the copies had, and which of them do
+    /// not exist here.
+    pub found: Vec<PathBuf>,
+    pub absent: HashSet<PathBuf>,
     /// The list of skipped caches is on the screen.
     pub caches_open: bool,
 }
@@ -64,6 +71,15 @@ pub enum Counting {
     Done(Scan),
 }
 
+/// Another disk of this computer, offered for the copies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Drive {
+    pub path: PathBuf,
+    pub free: Option<u64>,
+    /// There are copies on it already.
+    pub has_copies: bool,
+}
+
 /// The folder chosen for the copies, and the questions about it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Place {
@@ -77,6 +93,8 @@ pub struct Place {
 #[derive(Debug, Clone)]
 pub enum SetupMessage {
     LookForRestic,
+    /// "I already have a copy."
+    HasCopies,
     Restic(Result<(), Failure>),
     PickRestic,
     ResticPicked(Option<PathBuf>),
@@ -91,13 +109,13 @@ pub enum SetupMessage {
     PickDisk,
     DiskPicked(Option<PathBuf>),
     /// The disks that are there now.
-    Disks(Vec<(PathBuf, Option<u64>)>),
+    Disks(Vec<Drive>),
     Name(String),
     Disk(DiskKind),
     Password(String),
     Continue,
     Back,
-    Repository(Result<String, Failure>),
+    Repository(Result<Opened, Failure>),
     /// Reads the password again, after a keyring that did not answer.
     Reload,
     Finish,
@@ -134,6 +152,9 @@ impl Setup {
             leaving: false,
             problem: None,
             adding: settings.is_ready(),
+            has_copies: false,
+            found: Vec::new(),
+            absent: HashSet::new(),
             caches_open: false,
             draft: settings,
         }
@@ -176,21 +197,36 @@ impl Setup {
             Step::Disk => {
                 self.working.is_none()
                     && self.place.as_ref().is_some_and(|place| {
+                        let is_open = !place.spot.existing && !self.has_copies;
                         !place.name.trim().is_empty()
-                            && (!place.spot.existing
+                            && (is_open
                                 || self.destination().is_some()
-                                || Password::typed(&place.password).is_some())
+                                || (place.spot.existing && !place.password.trim().is_empty()))
                     })
             }
             Step::Sheet => self.total().2,
         }
     }
 
-    /// Does the disk have room for the files? `None` when nobody knows yet.
-    pub fn has_room(&self) -> Option<bool> {
-        let (_, bytes, over) = self.total();
-        let free = self.place.as_ref()?.spot.free?;
-        (over || bytes > free).then_some(bytes < free)
+    /// The size of the files, on a disk that has no room for them.
+    pub fn too_large(&self) -> Option<(u64, Space)> {
+        let (_, bytes, _) = self.total();
+        let space = self.place.as_ref()?.spot.space?;
+        (bytes > space.usable()).then_some((bytes, space))
+    }
+
+    /// Takes over the settings the copies brought back.
+    fn adopt(&mut self, found: Settings) {
+        self.absent = found
+            .folders
+            .iter()
+            .filter(|folder| !folder.is_dir())
+            .cloned()
+            .collect();
+        self.found.clone_from(&found.folders);
+        self.draft.folders = found.folders;
+        self.draft.exclusions = found.exclusions;
+        self.draft.skip_caches = found.skip_caches;
     }
 
     fn remove(&mut self, folder: &Path) {
@@ -236,7 +272,7 @@ fn spot_of(destination: &Destination) -> Spot {
         existing: false,
         disk: destination.disk,
         same_disk: false,
-        free: None,
+        space: None,
     }
 }
 
@@ -265,12 +301,13 @@ fn usual_folders() -> Vec<PathBuf> {
     .collect()
 }
 
-fn disks() -> Vec<(PathBuf, Option<u64>)> {
+fn disks() -> Vec<Drive> {
     disk::mounted()
         .into_iter()
-        .map(|path| {
-            let free = disk::free_space(&path);
-            (path, free)
+        .map(|path| Drive {
+            free: disk::free_space(&path),
+            has_copies: setup::has_copies(&path),
+            path,
         })
         .collect()
 }
@@ -376,6 +413,13 @@ impl App {
         };
         match message {
             SetupMessage::LookForRestic => return self.look_for_restic(),
+            SetupMessage::HasCopies => {
+                setup.has_copies = true;
+                setup.typed.clear();
+                setup.refusal = None;
+                setup.caches_open = false;
+                setup.step = Step::Disk;
+            }
             SetupMessage::Restic(result) => setup.restic = Some(result),
             SetupMessage::PickRestic => {
                 return pick::file(t("pick_restic"))
@@ -390,6 +434,9 @@ impl App {
             SetupMessage::Toggle(folder) => {
                 if setup.draft.folders.contains(&folder) {
                     setup.remove(&folder);
+                } else if setup.absent.contains(&folder) {
+                    // It may come back with the files.
+                    setup.draft.folders.push(folder);
                 } else {
                     return self.add_folder(&folder);
                 }
@@ -461,7 +508,13 @@ impl App {
                 setup.caches_open = false;
                 match setup.step {
                     Step::Disk if setup.adding => return self.leave_setup(),
-                    Step::Disk => setup.step = Step::Folders,
+                    Step::Disk => {
+                        setup.step = Step::Folders;
+                        if std::mem::take(&mut setup.has_copies) {
+                            setup.place = None;
+                            setup.problem = None;
+                        }
+                    }
                     Step::Folders if setup.adding => return self.leave_setup(),
                     // The repository exists from the last step on.
                     Step::Folders | Step::Sheet => {}
@@ -499,11 +552,19 @@ impl App {
                 setup.caches_open = false;
                 // Only the folders were missing: the disks are ready.
                 let is_complete = setup.draft.is_ready();
-                setup.step = Step::Disk;
-                if self.save_draft() && is_complete {
-                    return self.leave_setup();
+                let is_open = setup
+                    .destination()
+                    .is_some_and(|one| one.repository.is_some());
+                if !is_open {
+                    setup.step = Step::Disk;
                 }
-                Task::none()
+                let is_saved = self.save_draft();
+                match (is_complete, is_open) {
+                    _ if !is_saved => Task::none(),
+                    (true, _) => self.leave_setup(),
+                    (_, true) => self.go_to_sheet(),
+                    _ => Task::none(),
+                }
             }
             Step::Disk => self.prepare_disk(),
             Step::Sheet => self.finish_setup(),
@@ -519,7 +580,7 @@ impl App {
         let Some(place) = setup.place.clone() else {
             return Task::none();
         };
-        let password = Password::typed(&place.password).filter(|_| place.spot.existing);
+        let typed = place.spot.existing.then(|| place.password.clone());
         let known = setup.destination().map(|one| one.id.clone());
         match known {
             Some(id) => {
@@ -552,23 +613,30 @@ impl App {
         else {
             return Task::none();
         };
-        background::once(move || match password {
-            Some(password) => {
-                setup::open_repository(&places, &settings, &destination, password, &cancel)
-            }
-            None => setup::create_repository(&places, &settings, &destination, &cancel),
-        })
+        background::once(
+            move || match typed.filter(|typed| !typed.trim().is_empty()) {
+                Some(typed) => {
+                    setup::open_repository(&places, &settings, &destination, &typed, &cancel)
+                }
+                None => setup::create_repository(&places, &settings, &destination, &cancel).map(
+                    |number| Opened {
+                        number,
+                        settings: None,
+                    },
+                ),
+            },
+        )
         .map(|result| SetupMessage::Repository(result).into())
     }
 
-    fn repository_ready(&mut self, result: Result<String, Failure>) -> Task<Message> {
+    fn repository_ready(&mut self, result: Result<Opened, Failure>) -> Task<Message> {
         let Page::Setup(setup) = &mut self.page else {
             return Task::none();
         };
         setup.working = None;
         let leaving = setup.leaving;
-        let number = match result {
-            Ok(number) => number,
+        let opened = match result {
+            Ok(opened) => opened,
             Err(_) if leaving => return self.leave_setup(),
             Err(failure) => {
                 setup.problem = Some(failure);
@@ -580,21 +648,44 @@ impl App {
         };
         for one in &mut setup.draft.destinations {
             if one.id == id {
-                one.repository = Some(number.clone());
+                one.repository = Some(opened.number.clone());
             }
         }
+        let needs_folders = setup.draft.folders.is_empty();
+        if needs_folders {
+            setup.step = Step::Folders;
+            if let Some(found) = opened.settings {
+                setup.adopt(found);
+            }
+        }
+        let folders: Vec<_> = setup
+            .found
+            .iter()
+            .filter(|folder| !setup.absent.contains(*folder))
+            .cloned()
+            .collect();
+        self.save_draft();
+        if leaving {
+            return self.leave_setup();
+        }
+        if needs_folders {
+            return Task::batch(folders.into_iter().map(|folder| self.count(folder)));
+        }
+        self.go_to_sheet()
+    }
+
+    /// The last question: the sheet, typed back.
+    fn go_to_sheet(&mut self) -> Task<Message> {
+        let Page::Setup(setup) = &mut self.page else {
+            return Task::none();
+        };
         setup.step = Step::Sheet;
         // Someone who just typed the password of existing copies has it.
         let typed = setup
             .place
             .as_ref()
             .map_or_else(String::new, |place| place.password.clone());
-        let destination = setup.destination().cloned();
-        self.save_draft();
-        if leaving {
-            return self.leave_setup();
-        }
-        let Some(destination) = destination else {
+        let Some(destination) = setup.destination().cloned() else {
             return Task::none();
         };
         let task = self.load_sheet(destination);
@@ -628,11 +719,13 @@ impl App {
             }
         }
         let automatic = setup.draft.automatic;
+        // On a new computer the folders may only exist in the copies yet.
+        let has_files = setup.draft.folders.iter().any(|folder| folder.is_dir());
         if !self.save_draft() {
             return Task::none();
         }
-        self.home.destination = Some(id.clone());
-        self.home.asked = Some(Instant::now());
+        self.home.only = None;
+        self.home.asked = has_files.then(Instant::now);
         let (places, schedule) = (self.places.clone(), self.schedule.clone());
         let leave = self.leave_setup();
         let (Some(places), Some(schedule)) = (places, schedule) else {
@@ -647,7 +740,9 @@ impl App {
                 _ if automatic => schedule.install(),
                 _ => Ok(()),
             };
-            request::start(&places, &id, Job::Copy)?;
+            if has_files {
+                request::start(&places, &id, Job::Copy)?;
+            }
             installed
         });
         Task::batch([leave, start.map(|result| HomeMessage::Asked(result).into())])

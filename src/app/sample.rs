@@ -3,11 +3,12 @@
 
 use super::App;
 use super::home::Listing;
-use super::past::Past;
 use super::sheet::SheetView;
-use crate::engine::due;
+use crate::engine::disk::Space;
 use crate::engine::history::{Copy, Entry, FolderCount, History, Outcome, RestoreTest, Task};
 use crate::engine::password::Password;
+use crate::engine::practice::Practice;
+use crate::engine::presence::{self, Presence};
 use crate::engine::progress::Activity;
 use crate::engine::repository::{Node, NodeKind};
 use crate::engine::schedule::TimerState;
@@ -16,6 +17,7 @@ use crate::engine::sheet::Sheet;
 use crate::engine::status::{DestinationStatus, Status};
 use jiff::civil::Date;
 use jiff::{Timestamp, ToSpan, ZonedDateTime};
+use std::collections::BTreeMap;
 
 /// The heights of the bars in the design.
 const BARS: [u8; 64] = [
@@ -41,7 +43,7 @@ pub fn date(text: &str) -> Date {
 }
 
 /// A quarter past two at night, on this day.
-fn night(day: Date) -> Timestamp {
+pub fn night(day: Date) -> Timestamp {
     day.at(2, 14, 0, 0)
         .to_zoned_datetime(now().time_zone().clone())
         .unwrap()
@@ -57,6 +59,10 @@ pub fn destination(id: &str, name: &str, path: &str, disk: DiskKind) -> Destinat
         added: "2026-10-20T00:00:00Z".parse().unwrap(),
         repository: Some("number".into()),
         sheet_confirmed: true,
+        practice: Practice {
+            passed: Some("2026-11-30T18:00:00Z".parse().unwrap()),
+            ..Practice::default()
+        },
     }
 }
 
@@ -135,44 +141,33 @@ pub fn history() -> History {
             files: 20,
             bytes: 31_000_000,
             compared: 18,
+            from_oldest: 2,
+            different: Vec::new(),
         }),
     ));
-    history.add(entry(
-        "games",
-        Task::ReadCheck,
-        night(date("2026-12-19")),
-        Outcome::Checked { part: 8 },
-    ));
+    for part in 1u8..=8 {
+        let day = date("2026-12-19").saturating_sub(i64::from(8 - part).weeks());
+        let checked = Outcome::Checked { part };
+        history.add(entry("games", Task::ReadCheck, night(day), checked));
+    }
     history
 }
 
 pub fn status(settings: Settings, history: History) -> Status {
+    seen(settings, history, BTreeMap::new())
+}
+
+/// [`status`], with what the last look at each repository found.
+pub fn seen(settings: Settings, history: History, looks: BTreeMap<String, Presence>) -> Status {
     let now = now();
-    let destinations = settings
-        .destinations
-        .iter()
-        .filter(|one| one.is_ready())
-        .map(|one| {
-            let last = |task| history.last_success(&one.id, task).map(|entry| entry.ended);
-            DestinationStatus {
-                verdict: due::verdict(one, &history, &[], &now),
-                last_copy: history
-                    .last_copy(&one.id)
-                    .map(|(at, copy)| (at, copy.clone())),
-                next_copy: due::next_copy(one, &history, &[], &now),
-                last_restore_test: last(Task::RestoreTest),
-                last_read_check: last(Task::ReadCheck),
-                destination: one.clone(),
-            }
-        })
-        .collect();
     Status {
+        destinations: DestinationStatus::all(&settings, &history, &looks, &now),
+        history: presence::still_there(&history, &looks),
         settings,
-        history,
         activity: Activity::Idle,
         timer: TimerState::Active,
         last_pass: Some(now.saturating_sub(10.minutes()).timestamp()),
-        destinations,
+        silent: false,
     }
 }
 
@@ -183,16 +178,18 @@ pub fn app(status: Status) -> App {
         now: now(),
         ..App::default()
     };
-    let id = status
+    let ids = status
         .destinations
-        .first()
+        .iter()
         .map(|one| one.destination.id.clone());
-    if let Some(id) = &id {
-        app.home.past = Past::new(&status.history, id, &[], &app.now);
-    }
-    app.home.destination = id;
-    app.around.free.insert("games".into(), 145_000_000_000);
+    app.around.here = Some(ids.collect());
+    let space = Space {
+        free: 145_000_000_000,
+        total: 2_000_000_000_000,
+    };
+    app.around.space.insert("games".into(), space);
     app.status = Some(Ok(Box::new(status)));
+    let _ = app.refresh_past();
     app
 }
 

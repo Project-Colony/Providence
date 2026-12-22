@@ -40,6 +40,10 @@ pub enum CopiesMessage {
     SkipCaches(bool),
     /// The files a folder has lost were meant to go.
     AcceptDrop(String),
+    /// These copies were meant to go, by number.
+    AcceptGone(Vec<String>),
+    /// This file changed for a reason the user knows.
+    AcceptChange(String),
     Kind(String, DiskKind),
     Remove(String),
     Keep,
@@ -47,6 +51,7 @@ pub enum CopiesMessage {
     AddDestination,
     Automatic(bool),
     Repair,
+    Repaired(Result<(), Failure>),
     Scheduled(Result<(), Failure>),
     PickRestic,
     Restic(Option<PathBuf>),
@@ -100,6 +105,15 @@ impl App {
                     settings.accepted_drops.insert(folder.clone(), now);
                 })
             }
+            CopiesMessage::AcceptGone(copies) => {
+                self.change(move |settings| settings.known_gone.extend(copies.iter().cloned()))
+            }
+            CopiesMessage::AcceptChange(path) => {
+                let now = self.now.timestamp();
+                self.change(move |settings| {
+                    settings.accepted_changes.insert(path.clone(), now);
+                })
+            }
             CopiesMessage::Kind(id, disk) => self.change(move |settings| {
                 for one in &mut settings.destinations {
                     if one.id == id {
@@ -129,7 +143,14 @@ impl App {
                 let saved = self.change(move |settings| settings.automatic = automatic);
                 Task::batch([saved, self.follow_schedule()])
             }
-            CopiesMessage::Repair => self.follow_schedule(),
+            CopiesMessage::Repair => self.repair_schedule(),
+            CopiesMessage::Repaired(result) => {
+                self.notice = Some(match result {
+                    Ok(()) => Notice::information(t("repaired")),
+                    Err(failure) => Notice::failure(&failure),
+                });
+                self.read_status()
+            }
             CopiesMessage::Scheduled(result) => {
                 if let Err(failure) = result {
                     self.notice = Some(Notice::failure(&failure));
@@ -233,6 +254,15 @@ impl App {
             _ => schedule.remove(),
         })
         .map(|result| CopiesMessage::Scheduled(result).into())
+    }
+
+    /// Starts the timer again, whatever it says of itself.
+    fn repair_schedule(&self) -> Task<Message> {
+        let Some(schedule) = self.schedule.clone() else {
+            return Task::none();
+        };
+        background::once(move || schedule.repair())
+            .map(|result| CopiesMessage::Repaired(result).into())
     }
 
     /// The skipped caches were on the screen: they are no news any more.

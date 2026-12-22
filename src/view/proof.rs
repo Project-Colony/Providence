@@ -1,69 +1,71 @@
 //! The facts behind the sentence of the banner: every copy, test and check,
 //! with its date, and what can be done now.
 
-use super::folders;
 use super::pieces::{self, Weight, words};
+use super::{disks, folders};
 use crate::app::copies::CopiesMessage;
 use crate::app::home::{HomeMessage, Panel};
 use crate::app::sheet::SheetMessage;
 use crate::app::{App, Message};
-use crate::engine::Failure;
-use crate::engine::due::State;
-use crate::engine::history::{Copy, Outcome, Task as Job};
+use crate::engine::due::{self, State};
+use crate::engine::history::{Copy, Different, Outcome, Task as Job};
 use crate::engine::progress::Activity;
 use crate::engine::repository::PARTS;
 use crate::engine::settings::DiskKind;
 use crate::engine::status::{DestinationStatus, Status};
+use crate::engine::{Failure, practice, room};
 use crate::i18n::{t, t_with};
 use crate::ui::fit::fit;
-use crate::ui::{Look, Press, shape};
-use crate::wording::amount::{count, number, size as size_of};
+use crate::ui::shape::{self, Sign};
+use crate::ui::{Look, Press};
+use crate::wording::amount::{count, size as size_of};
 use crate::wording::state::{self, last_name};
 use crate::wording::{date, explain, timer};
 use iced::alignment::Vertical;
 use iced::widget::{Column, column, container, row, scrollable, space};
-use iced::{Element, Length, Padding, Size};
+use iced::{Color, Element, Length, Padding, Size, Theme};
+use jiff::Timestamp;
 
 /// How many unread files are listed. The button copies all their names.
 const NAMED: usize = 12;
 
+/// The banner grows over the folders: one block for each disk, and the timer.
 pub fn view<'a>(app: &'a App, look: &Look, size: Size) -> Element<'a, Message> {
     let narrow = folders::is_narrow(look, size);
     let side = folders::side(look, size);
     let Some(status) = app.status() else {
-        return pieces::page(look, space());
+        return space().into();
     };
-    let heading = look.text_in(look.heading, look.ground);
-    let title = row![
-        words(look, t("proof_title"), 19, Weight::Bold, heading).width(Length::Fill),
-        pieces::button_on(
-            look,
-            t("back"),
-            Some(HomeMessage::Panel(Panel::Proof).into()),
-            look.ground
-        ),
-    ]
-    .align_y(Vertical::Center);
+    let fill = super::banner::fill(app, look);
     let blocks = status
         .destinations
         .iter()
         .map(|one| destination(app, look, status, one, narrow));
-    let content = column![title]
-        .extend(blocks)
-        .push(automatic(app, look, status))
-        .spacing(look.gap(14.0))
+    let content = Column::with_children(blocks)
+        .push(automatic(app, look, status, fill))
+        .spacing(look.gap(12.0))
         .padding(Padding {
-            top: look.gap(24.0),
+            top: look.gap(2.0),
             right: side,
-            bottom: look.gap(24.0),
+            bottom: look.gap(14.0),
             left: side,
         });
-    pieces::page(
-        look,
-        scrollable(content)
-            .height(Length::Fill)
-            .style(pieces::scroll_style(look)),
-    )
+    container(scrollable(content).style(pieces::scroll_style_on(look, fill)))
+        .width(Length::Fill)
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(fill.into()),
+            shadow: iced::Shadow {
+                color: Color {
+                    a: 0.3,
+                    ..Color::BLACK
+                },
+                // Low enough to leave the banner above it alone.
+                offset: iced::Vector::new(0.0, 10.0),
+                blur_radius: 10.0,
+            },
+            ..container::Style::default()
+        })
+        .into()
 }
 
 /// One disk: its state, the dates, the problem if there is one, the actions.
@@ -89,7 +91,7 @@ fn destination<'a>(
     let path = words(look, path, 12, Weight::Plain, muted).width(Length::Fill);
     let line = |parts: Vec<Element<'a, Message>>| {
         row(parts)
-            .push(state_word(look, one))
+            .push(state_word(app, look, one))
             .spacing(look.gap(12.0))
             .align_y(Vertical::Center)
     };
@@ -100,22 +102,24 @@ fn destination<'a>(
         line(vec![name.into(), path.into()]).into()
     };
 
-    let block = column![head, facts(app, look, status, one)]
+    let block = column![head, facts(app, look, status, one, narrow)]
         .push(problem(look, one))
-        .extend(missing(look, one))
-        .extend(not_copied(look, one))
-        .push(actions(app, look, one))
+        .extend(gone(app, look, one, narrow))
+        .extend(different(app, look, one, narrow))
+        .extend(missing(look, one, narrow))
+        .extend(not_copied(look, one, narrow))
+        .push(actions(app, look, status, one))
         .spacing(look.gap(14.0));
     pieces::paper(look, block).width(Length::Fill).into()
 }
 
-fn state_word<'a>(look: &Look, one: &DestinationStatus) -> Element<'a, Message> {
-    let (key, fill) = match one.verdict.state {
-        State::UpToDate if one.needs_attention() => ("word_look", look.warning),
-        State::UpToDate => ("word_up_to_date", look.safe),
-        State::Waiting => ("word_waiting", look.calm),
-        State::Late => ("word_late", look.warning),
-        State::Failed => ("word_failed", look.error),
+fn state_word<'a>(app: &App, look: &Look, one: &DestinationStatus) -> Element<'a, Message> {
+    let (sign, key) = disks::state(app, one);
+    let fill = match sign {
+        Sign::Tick | Sign::Arrow | Sign::Glass | Sign::Plus => look.safe,
+        Sign::Pause => look.calm,
+        Sign::Mark => look.warning,
+        Sign::Cross => look.error,
     };
     Press::new(
         words(look, t(key), 12, Weight::Bold, look.on(fill)),
@@ -126,85 +130,168 @@ fn state_word<'a>(look: &Look, one: &DestinationStatus) -> Element<'a, Message> 
     .into()
 }
 
+/// What is known about one thing, and the numbers that go with it.
+struct Fact {
+    label: &'static str,
+    value: String,
+    note: Option<String>,
+    /// It calls for a look.
+    warns: bool,
+}
+
+impl Fact {
+    fn new(label: &'static str, value: impl Into<String>) -> Self {
+        Self {
+            label,
+            value: value.into(),
+            note: None,
+            warns: false,
+        }
+    }
+
+    fn note(self, note: impl Into<String>) -> Self {
+        Self {
+            note: Some(note.into()),
+            ..self
+        }
+    }
+}
+
 fn facts<'a>(
     app: &App,
     look: &Look,
     status: &Status,
     one: &DestinationStatus,
+    narrow: bool,
 ) -> Element<'a, Message> {
-    let id = &one.destination.id;
-    let never = || t("never").to_string();
-    let ago = |at| date::ago(at, &app.now);
-    let copy = one.last_copy.as_ref().map_or_else(never, |(at, copy)| {
-        format!(
-            "{}, {}, {}",
-            ago(*at),
-            count("files", copy.files),
-            size_of(copy.bytes)
-        )
+    // Four side by side in the window of the design, two in a narrow one.
+    let width = look.px(if narrow { 200.0 } else { 236.0 });
+    let facts = [
+        last_copy(app, one),
+        last_test(app, status, one),
+        last_check(app, status, one),
+        next_copy(app, status, one),
+        room_left(app, status, one),
+        disk(app, one),
+        sheet(app, one),
+        last_error(app, status, one),
+    ];
+    let cells = facts.map(|fact| {
+        container(pieces::fact(
+            look,
+            t(fact.label),
+            fact.value,
+            fact.note,
+            fact.warns,
+        ))
+        .width(width)
+        .into()
     });
+    row(cells)
+        .spacing(look.gap(16.0))
+        .wrap()
+        .vertical_spacing(look.gap(12.0))
+        .into()
+}
+
+fn last_copy(app: &App, one: &DestinationStatus) -> Fact {
+    let Some((at, copy)) = &one.last_copy else {
+        return Fact::new("fact_copy", t("never"));
+    };
+    let numbers = format!("{}, {}", count("files", copy.files), size_of(copy.bytes));
+    Fact::new("fact_copy", date::ago(*at, &app.now)).note(numbers)
+}
+
+fn last_test(app: &App, status: &Status, one: &DestinationStatus) -> Fact {
+    let last = status
+        .history
+        .last_success(&one.destination.id, Job::RestoreTest);
+    let Some((ended, Outcome::Tested(test))) = last.map(|entry| (entry.ended, &entry.outcome))
+    else {
+        return Fact::new("fact_test", t("never"));
+    };
+    let mut parts = vec![count("test_files", test.files)];
+    if test.compared > 0 {
+        parts.push(count("test_compared", test.compared));
+    }
+    if test.from_oldest > 0 {
+        parts.push(count("test_oldest", test.from_oldest));
+    }
+    Fact::new("fact_test", date::ago(ended, &app.now)).note(parts.join(", "))
+}
+
+fn last_check(app: &App, status: &Status, one: &DestinationStatus) -> Fact {
+    let id = &one.destination.id;
+    let Some(at) = one.last_read_check else {
+        return Fact::new("fact_check", t("never"));
+    };
+    let read = due::parts_read(id, &status.history, &app.now);
+    let note = t_with(
+        &format!("check_read_{}", if read < 2 { "one" } else { "many" }),
+        &[("n", &read.to_string()), ("parts", &PARTS.to_string())],
+    );
+    Fact::new("fact_check", date::ago(at, &app.now)).note(note)
+}
+
+fn next_copy(app: &App, status: &Status, one: &DestinationStatus) -> Fact {
     let next = match one.next_copy {
-        None => t("next_plugged").to_string(),
-        Some(_) if !status.settings.automatic => t("next_by_hand").to_string(),
-        Some(day) if day <= app.now.date() => t("next_hour").to_string(),
-        Some(_) => t("tomorrow").to_string(),
+        _ if !status.settings.automatic => "next_by_hand",
+        None => "next_plugged",
+        Some(day) if day <= app.now.date() => "next_hour",
+        Some(_) => "tomorrow",
     };
-    let last = |task| {
-        status
-            .history
-            .last_success(id, task)
-            .map(|entry| (ago(entry.ended), &entry.outcome))
+    Fact::new("fact_next", t(next))
+}
+
+fn room_left(app: &App, status: &Status, one: &DestinationStatus) -> Fact {
+    let id = &one.destination.id;
+    let Some(space) = app.around.space.get(id) else {
+        return Fact::new("fact_free", t("free_unknown"));
     };
-    let test = match last(Job::RestoreTest) {
-        Some((when, Outcome::Tested(test))) => format!(
-            "{when}, {}",
-            t_with(
-                "test_result",
-                &[
-                    ("files", &count("files", test.files)),
-                    ("compared", &number(test.compared)),
-                ],
-            )
-        ),
-        _ => never(),
-    };
-    let check = match last(Job::ReadCheck) {
-        Some((when, Outcome::Checked { part })) => format!(
-            "{when}, {}",
-            t_with(
-                "check_result",
-                &[("part", &part.to_string()), ("parts", &PARTS.to_string())],
-            )
-        ),
-        _ => never(),
-    };
-    let free = app
-        .around
-        .free
-        .get(id)
-        .map_or_else(|| t("free_unknown").to_string(), |free| size_of(*free));
+    let fact = Fact::new("fact_free", size_of(space.free));
+    match room::days_left(&status.history, id, *space, &app.now) {
+        Some(days) => Fact {
+            warns: days < room::SOON,
+            ..fact.note(state::room(days))
+        },
+        None if space.usable() == 0 => Fact {
+            warns: true,
+            ..fact.note(state::room(0))
+        },
+        None => fact,
+    }
+}
+
+fn disk(app: &App, one: &DestinationStatus) -> Fact {
     let kind = t(match one.destination.disk {
         DiskKind::AlwaysPlugged => "disk_fixed",
         DiskKind::Removable => "disk_removable",
     });
+    let fact = Fact::new("fact_kind", kind);
+    let is_here = app.is_here(&one.destination.id);
+    match one.last_seen {
+        Some(at) if !is_here => {
+            let when = date::ago(at, &app.now);
+            fact.note(t_with("disk_away", &[("when", &when)]))
+        }
+        Some(at) => fact.note(t_with("disk_seen", &[("when", &date::ago(at, &app.now))])),
+        None => fact,
+    }
+}
 
-    let cell = |key: &str, value: String| {
-        container(pieces::fact(look, t(key), value))
-            .width(look.px(300.0))
-            .into()
-    };
-    row([
-        cell("fact_copy", copy),
-        cell("fact_next", next),
-        cell("fact_kind", kind.to_string()),
-        cell("fact_test", test),
-        cell("fact_check", check),
-        cell("fact_free", free),
-    ])
-    .spacing(look.gap(16.0))
-    .wrap()
-    .vertical_spacing(look.gap(12.0))
-    .into()
+fn sheet(app: &App, one: &DestinationStatus) -> Fact {
+    let at = practice::last_proof(&one.destination);
+    let when = date::ago(at, &app.now);
+    Fact::new("fact_sheet", t_with("sheet_proven", &[("when", &when)]))
+}
+
+fn last_error(app: &App, status: &Status, one: &DestinationStatus) -> Fact {
+    match status.history.last_failure(&one.destination.id) {
+        Some((entry, failure)) => {
+            Fact::new("fact_error", date::ago(entry.ended, &app.now)).note(explain(failure).what)
+        }
+        None => Fact::new("fact_error", t("none")),
+    }
 }
 
 /// Why the state is not green, and what to do.
@@ -233,12 +320,8 @@ fn problem<'a>(look: &Look, one: &DestinationStatus) -> Option<Element<'a, Messa
     ]
     .spacing(look.gap(3.0));
     let copy = explanation.detail.map(|detail| {
-        pieces::button_on(
-            look,
-            t("copy_details"),
-            Some(Message::CopyText(detail)),
-            look.surface,
-        )
+        let message = Some(Message::CopyText(detail));
+        pieces::button_on(look, t("copy_details"), message, look.surface)
     });
     // Only the user has the other copy of this password.
     let retype = matches!(failure, Failure::PasswordMissing | Failure::WrongPassword).then(|| {
@@ -252,7 +335,10 @@ fn problem<'a>(look: &Look, one: &DestinationStatus) -> Option<Element<'a, Messa
     // One disk is not enough once it is suspect.
     let another = matches!(
         failure,
-        Failure::Damaged { .. } | Failure::Different { .. } | Failure::DiskFull
+        Failure::Damaged { .. }
+            | Failure::Different { .. }
+            | Failure::DiskFull
+            | Failure::NoReserve { .. }
     )
     .then(|| {
         pieces::button_on(
@@ -272,13 +358,14 @@ fn problem<'a>(look: &Look, one: &DestinationStatus) -> Option<Element<'a, Messa
     Some(column![lines, buttons].spacing(look.gap(8.0)).into())
 }
 
-/// Something to know about the last copy: what, what to do, and a button that
-/// does it.
+/// Something to know about the copies: what, what to do, and the buttons that
+/// answer it.
 fn remark<'a>(
     look: &Look,
+    narrow: bool,
     what: String,
     todo: &str,
-    action: Option<(&str, Message)>,
+    actions: Vec<(&str, Message)>,
 ) -> Element<'a, Message> {
     let color = look.text_in(look.warning, look.surface);
     let plain = look.text_in(look.heading, look.surface);
@@ -288,45 +375,115 @@ fn remark<'a>(
     ]
     .spacing(look.gap(3.0))
     .width(Length::Fill);
-    let button = action
-        .map(|(label, message)| pieces::button_on(look, t(label), Some(message), look.surface));
+    let buttons = actions.into_iter().map(|(label, message)| {
+        pieces::button_on(look, t(label), Some(message), look.surface).into()
+    });
+    if narrow {
+        let buttons = row(buttons).spacing(look.gap(8.0));
+        return column![texts, buttons.wrap()].spacing(look.gap(8.0)).into();
+    }
     row![texts]
-        .push(button)
+        .extend(buttons)
         .spacing(look.gap(10.0))
         .align_y(Vertical::Center)
         .into()
 }
 
+/// The copies that disappeared from the disk.
+fn gone<'a>(
+    app: &App,
+    look: &Look,
+    one: &DestinationStatus,
+    narrow: bool,
+) -> Option<Element<'a, Message>> {
+    let first = one.gone.first()?;
+    let numbers = one.gone.iter().map(|one| one.snapshot.clone()).collect();
+    let accept = CopiesMessage::AcceptGone(numbers).into();
+    let day = |at: Timestamp| {
+        let zone = app.now.time_zone().clone();
+        at.to_zoned_datetime(zone).date()
+    };
+    let (from, to) = (day(first.made), one.gone.last().map(|last| day(last.made)));
+    let today = app.now.date();
+    let when = match to.filter(|to| *to != from) {
+        Some(to) => t_with(
+            "gone_between",
+            &[
+                ("from", &date::day(from, today)),
+                ("to", &date::day(to, today)),
+            ],
+        ),
+        None => t_with("gone_on", &[("day", &date::day(from, today))]),
+    };
+    let what = format!("{}, {when}", state::gone(one.gone.len()));
+    let buttons = vec![("gone_accept", accept)];
+    Some(remark(look, narrow, what, "gone_todo", buttons))
+}
+
+/// The files that changed on this computer while their dates did not.
+fn different<'a>(
+    app: &App,
+    look: &Look,
+    one: &DestinationStatus,
+    narrow: bool,
+) -> Vec<Element<'a, Message>> {
+    let of = |file: &Different| {
+        let take = HomeMessage::TakeBack {
+            destination: one.destination.id.clone(),
+            snapshot: file.snapshot.clone(),
+            path: file.path.clone(),
+        };
+        let accept = CopiesMessage::AcceptChange(file.path.clone()).into();
+        let buttons = vec![
+            ("different_take", take.into()),
+            ("different_accept", accept),
+        ];
+        let buttons = if app.home.is_rescuing() {
+            Vec::new()
+        } else {
+            buttons
+        };
+        remark(
+            look,
+            narrow,
+            state::different(&file.path),
+            "different_todo",
+            buttons,
+        )
+    };
+    one.different.iter().map(of).collect()
+}
+
 /// The folders chosen since the last copy.
-fn not_copied<'a>(look: &Look, one: &DestinationStatus) -> Vec<Element<'a, Message>> {
+fn not_copied<'a>(look: &Look, one: &DestinationStatus, narrow: bool) -> Vec<Element<'a, Message>> {
     let of = |path: &String| {
         let what = t_with("state_not_copied", &[("name", last_name(path))]);
-        remark(look, what, "not_copied_todo", None)
+        remark(look, narrow, what, "not_copied_todo", Vec::new())
     };
     one.verdict.not_copied.iter().map(of).collect()
 }
 
 /// What the last copy does not hold, the worst first: files that disappeared,
 /// folders, and files that could not be read.
-fn missing<'a>(look: &Look, one: &DestinationStatus) -> Vec<Element<'a, Message>> {
+fn missing<'a>(look: &Look, one: &DestinationStatus, narrow: bool) -> Vec<Element<'a, Message>> {
     let Some((_, copy)) = &one.last_copy else {
         return Vec::new();
     };
     let mut lines: Vec<Element<'a, Message>> = Vec::new();
     for drop in &copy.drops {
         let accept = CopiesMessage::AcceptDrop(drop.path.clone()).into();
-        let action = Some(("drop_accept", accept));
-        lines.push(remark(look, state::drop(drop), "drop_todo", action));
+        let action = vec![("drop_accept", accept)];
+        lines.push(remark(look, narrow, state::drop(drop), "drop_todo", action));
     }
     for path in &copy.nothing_from {
         let what = state::nothing_from(path);
-        lines.push(remark(look, what, "nothing_from_todo", None));
+        lines.push(remark(look, narrow, what, "nothing_from_todo", Vec::new()));
     }
     for path in &copy.missing {
         let what = t_with("missing_folder", &[("path", path)]);
         let remove = CopiesMessage::RemoveFolder(path.into()).into();
-        let action = Some(("missing_folder_remove", remove));
-        lines.push(remark(look, what, "missing_folder_todo", action));
+        let action = vec![("missing_folder_remove", remove)];
+        lines.push(remark(look, narrow, what, "missing_folder_todo", action));
     }
     if copy.unread_count > 0 {
         lines.push(unread(look, copy));
@@ -378,31 +535,42 @@ fn unread<'a>(look: &Look, copy: &Copy) -> Element<'a, Message> {
         .into()
 }
 
-fn actions<'a>(app: &App, look: &Look, one: &DestinationStatus) -> Element<'a, Message> {
+fn actions<'a>(
+    app: &App,
+    look: &Look,
+    status: &Status,
+    one: &DestinationStatus,
+) -> Element<'a, Message> {
     let free = !matches!(app.activity, Activity::Running(_)) && app.home.asked.is_none();
     let id = &one.destination.id;
     let has_copy = one.last_copy.is_some();
-    let ask = |key: &str, job: Job, possible: bool| {
-        pieces::button_on(
-            look,
-            t(key),
-            (free && possible).then(|| HomeMessage::Ask(id.clone(), job).into()),
-            look.surface,
-        )
-        .into()
+    let button = |key: &str, message: Option<Message>| {
+        pieces::button_on(look, t(key), message, look.surface)
     };
+    let ask = |key: &str, job: Job, possible: bool| {
+        let message = HomeMessage::Ask(id.clone(), job).into();
+        let button = button(key, (free && possible).then_some(message));
+        let what = t_with(&format!("{key}_what"), &[("parts", &PARTS.to_string())]);
+        pieces::with_tip(look, button, what)
+    };
+    // The error of today has its own button, under what to do about it.
+    let last = status.history.last_failure(id);
+    let error = last.filter(|(_, failure)| one.verdict.reason.as_ref() != Some(*failure));
+    let details = error.map(|(entry, failure)| {
+        let details = state::details(&one.destination, entry, failure);
+        button("copy_error", Some(Message::CopyText(details)))
+    });
     row([
-        ask("copy_now", Job::Copy, true),
-        ask("test_now", Job::RestoreTest, has_copy),
-        ask("check_now", Job::ReadCheck, has_copy),
-        pieces::button_on(
-            look,
-            t("sheet_open"),
-            Some(SheetMessage::Load(id.clone()).into()),
-            look.surface,
+        button(
+            "copy_now",
+            free.then(|| HomeMessage::Ask(id.clone(), Job::Copy).into()),
         )
         .into(),
+        ask("test_now", Job::RestoreTest, has_copy),
+        ask("check_now", Job::ReadCheck, has_copy),
+        button("sheet_open", Some(SheetMessage::Load(id.clone()).into())).into(),
     ])
+    .push(details)
     .spacing(look.gap(8.0))
     .wrap()
     .vertical_spacing(look.gap(8.0))
@@ -410,9 +578,9 @@ fn actions<'a>(app: &App, look: &Look, one: &DestinationStatus) -> Element<'a, M
 }
 
 /// The timer that starts everything. Nobody hears of a dead one otherwise.
-fn automatic<'a>(app: &App, look: &Look, status: &Status) -> Element<'a, Message> {
+fn automatic<'a>(app: &App, look: &Look, status: &Status, fill: Color) -> Element<'a, Message> {
     let settings = &status.settings;
-    let dead = state::timer_is_dead(status, &app.now);
+    let dead = state::timer_is_dead(status);
     let last = status.last_pass.map_or_else(
         || t("pass_never").to_string(),
         |at| t_with("pass_last", &[("when", &date::ago(at, &app.now))]),
@@ -423,39 +591,29 @@ fn automatic<'a>(app: &App, look: &Look, status: &Status) -> Element<'a, Message
         None if dead => t("timer_silent").to_string(),
         None => t("automatic_on").to_string(),
     };
-    let color = if dead {
-        look.text_in(look.warning, look.surface)
-    } else {
-        look.text_in(look.heading, look.surface)
-    };
     let supported = status.timer != crate::engine::schedule::TimerState::Unsupported;
     let repair = (dead && supported).then(|| {
-        pieces::button_on(
-            look,
-            t("repair"),
-            Some(CopiesMessage::Repair.into()),
-            look.surface,
-        )
+        let message = Some(CopiesMessage::Repair.into());
+        pieces::button_on(look, t("repair"), message, look.surface)
     });
+    let weight = if dead { Weight::Bold } else { Weight::Plain };
     let lines = column![
-        words(look, what, 13, Weight::Bold, color),
-        words(
-            look,
-            last,
-            12,
-            Weight::Plain,
-            look.text_in(look.muted, look.surface)
-        ),
+        words(look, what, 13, weight, look.on(fill)),
+        words(look, last, 12, Weight::Plain, look.quiet_on(fill)),
     ]
-    .spacing(look.gap(3.0))
+    .spacing(look.gap(2.0))
     .width(Length::Fill);
-    pieces::paper(
-        look,
-        row![lines]
-            .push(repair)
-            .spacing(look.gap(10.0))
-            .align_y(Vertical::Center),
-    )
-    .width(Length::Fill)
-    .into()
+    let close = HomeMessage::Panel(Panel::Proof).into();
+    row![lines]
+        .push(repair)
+        .push(pieces::link(
+            look,
+            t("close"),
+            13,
+            look.on(fill),
+            Some(close),
+        ))
+        .spacing(look.gap(10.0))
+        .align_y(Vertical::Center)
+        .into()
 }

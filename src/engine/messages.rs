@@ -6,6 +6,9 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use std::borrow::Cow;
 
+/// Marks the copies Providence made, next to any the user makes by hand.
+pub const TAG: &str = "providence";
+
 /// A line of `restic backup`, on standard output.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "message_type", rename_all = "snake_case")]
@@ -28,6 +31,9 @@ pub enum BackupLine {
         files_new: u64,
         files_changed: u64,
         data_added: u64,
+        /// The same after compression.
+        #[serde(default)]
+        data_added_packed: Option<u64>,
         total_files_processed: u64,
         total_bytes_processed: u64,
         snapshot_id: String,
@@ -96,10 +102,27 @@ pub struct Snapshot {
     pub time: Timestamp,
     #[serde(default)]
     pub hostname: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// The number it had before someone changed its tags or its content.
+    #[serde(default)]
+    pub original: Option<String>,
     pub paths: Vec<String>,
     /// Absent from the copies made by restic 0.16 and older.
     #[serde(default)]
     pub summary: Option<SnapshotSummary>,
+}
+
+impl Snapshot {
+    /// Is this the copy that was given this number when it was made?
+    pub fn is(&self, number: &str) -> bool {
+        self.id == number || self.original.as_deref() == Some(number)
+    }
+
+    /// Was it made by Providence, and not by hand?
+    pub fn is_ours(&self) -> bool {
+        self.tags.iter().any(|tag| tag == TAG)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]

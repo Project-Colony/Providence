@@ -5,7 +5,7 @@
 //! does: an unplugged disk must not end with a new empty repository inside its
 //! mount point.
 
-use super::disk;
+use super::disk::{self, Space};
 use super::exclusion::Exclusion;
 use super::failure::Failure;
 use super::files;
@@ -33,7 +33,7 @@ pub struct Spot {
     pub disk: DiskKind,
     /// The copies would die with the files, on the same disk.
     pub same_disk: bool,
-    pub free: Option<u64>,
+    pub space: Option<Space>,
 }
 
 /// Why a folder cannot be used.
@@ -51,6 +51,11 @@ pub enum Refusal {
     NotARule,
     /// A folder to leave out, with a chosen folder in it.
     HoldsAChosenFolder,
+}
+
+/// Are there copies in this folder, or where Providence puts them inside it?
+pub fn has_copies(folder: &Path) -> bool {
+    repository::is_present(folder) || repository::is_present(&folder.join(NAME))
 }
 
 /// Looks at a folder for the copies. Writes nothing.
@@ -87,7 +92,7 @@ pub fn inspect(folder: &Path, settings: &Settings) -> Result<Spot, Refusal> {
             _ => DiskKind::AlwaysPlugged,
         },
         same_disk,
-        free: nearest.and_then(disk::free_space),
+        space: nearest.and_then(disk::space),
         path,
         existing,
     })
@@ -154,6 +159,7 @@ pub fn destination(name: String, path: PathBuf, disk: DiskKind) -> io::Result<De
         added: Timestamp::now(),
         repository: None,
         sheet_confirmed: false,
+        practice: Default::default(),
     })
 }
 
@@ -183,13 +189,22 @@ pub fn create_repository(
         restic,
         address: destination.path.clone(),
         password,
-        cache: places.restic_cache(),
+        cache: Some(places.restic_cache()),
     };
     if !repository::is_present(&destination.path) {
         repository::clear_unborn(&destination.path)?;
         repository.create(cancel)?;
     }
     repository.id(cancel)
+}
+
+/// Copies that were there already, once their password opened them.
+#[derive(Debug, Clone)]
+pub struct Opened {
+    /// The number to save in [`Destination::repository`].
+    pub number: String,
+    /// The settings of the computer that made them, for one that has none.
+    pub settings: Option<Settings>,
 }
 
 /// Opens copies that exist already, made by this program on another computer
@@ -199,28 +214,68 @@ pub fn open_repository(
     places: &Places,
     settings: &Settings,
     destination: &Destination,
-    password: Password,
+    typed: &str,
     cancel: &Cancel,
-) -> Result<String, Failure> {
+) -> Result<Opened, Failure> {
+    let (repository, number) = open_with(places, settings, destination, typed, cancel)?;
+    keyring::store(&destination.id, &repository.password)?;
+    let found = if settings.folders.is_empty() {
+        repository.settings(cancel).unwrap_or_else(|failure| {
+            // They are a help. The copies are open without them.
+            tracing::warn!("cannot look for settings in the copies: {failure:?}");
+            None
+        })
+    } else {
+        None
+    };
+    Ok(Opened {
+        number,
+        settings: found,
+    })
+}
+
+/// Does the password on the sheet still open the copies? The keyring takes no
+/// part in it: only the disk can tell.
+pub fn try_sheet(
+    places: &Places,
+    settings: &Settings,
+    destination: &Destination,
+    typed: &str,
+    cancel: &Cancel,
+) -> Result<(), Failure> {
+    open_with(places, settings, destination, typed, cancel).map(drop)
+}
+
+/// The repository, opened with what the user typed, and its number.
+fn open_with(
+    places: &Places,
+    settings: &Settings,
+    destination: &Destination,
+    typed: &str,
+    cancel: &Cancel,
+) -> Result<(Repository, String), Failure> {
     if !repository::is_present(&destination.path) {
         return Err(Failure::DestinationAbsent);
     }
-    let repository = Repository {
-        restic: Restic::find(settings.restic.as_deref())?,
-        address: destination.path.clone(),
-        password,
-        cache: places.restic_cache(),
-    };
-    let id = repository.id(cancel)?;
-    if destination
-        .repository
-        .as_ref()
-        .is_some_and(|known| *known != id)
-    {
-        return Err(Failure::WrongRepository);
+    let restic = Restic::find(settings.restic.as_deref())?;
+    for password in Password::readings(typed) {
+        let repository = Repository {
+            restic: restic.clone(),
+            address: destination.path.clone(),
+            password,
+            cache: Some(places.restic_cache()),
+        };
+        let number = match repository.id(cancel) {
+            Err(Failure::WrongPassword) => continue,
+            number => number?,
+        };
+        let known = destination.repository.as_ref();
+        if known.is_some_and(|known| *known != number) {
+            return Err(Failure::WrongRepository);
+        }
+        return Ok((repository, number));
     }
-    keyring::store(&destination.id, &repository.password)?;
-    Ok(id)
+    Err(Failure::WrongPassword)
 }
 
 #[cfg(test)]

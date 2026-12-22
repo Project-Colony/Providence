@@ -1,9 +1,8 @@
-//! The past of one destination, as the timeline shows it: one bar for each
-//! day, and the copy the handle is on.
+//! The past as the timeline shows it, of one destination or of all: one bar for
+//! each day, and the copy the handle is on.
 
 use crate::engine::history::{Copy, FolderCount, History, Outcome};
-use crate::engine::messages::Snapshot;
-use crate::engine::timeline::{self, Day, DayCopy};
+use crate::engine::timeline::{self, Day, DayCopy, Source};
 use crate::ui::strip::{self, Tone};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -22,14 +21,9 @@ pub struct Past {
 }
 
 impl Past {
-    pub fn new(
-        history: &History,
-        destination: &str,
-        snapshots: &[Snapshot],
-        now: &ZonedDateTime,
-    ) -> Self {
+    pub fn new(history: &History, sources: &[Source<'_>], now: &ZonedDateTime) -> Self {
         let zone: &TimeZone = now.time_zone();
-        let mut days = timeline::days(history, destination, snapshots, zone);
+        let mut days = timeline::days(history, sources, zone);
         let today = now.date();
         // A copy dated in the future comes from a clock that was wrong. All of
         // them stand on one day after today, or ten years of empty bars would
@@ -52,8 +46,8 @@ impl Past {
         past
     }
 
-    /// The same moment as in `before`, unless it was the last copy: then the
-    /// newest one.
+    /// The same copy as in `before`, or the closest day when it is not among
+    /// these. A handle on the last copy goes to the newest one.
     pub fn stay_where(&mut self, before: &Self) {
         if before.is_last() {
             return;
@@ -61,14 +55,12 @@ impl Past {
         let Some(copy) = before.copy() else {
             return;
         };
-        let found = self.days.iter().find_map(|(date, day)| {
-            let rank = day
-                .copies
-                .iter()
-                .position(|c| c.snapshot == copy.snapshot)?;
-            Some((*date, rank))
-        });
-        self.chosen = found.or(self.chosen);
+        let closest = self
+            .with_copies()
+            .min_by_key(|(date, _)| date.duration_since(copy.date).abs())
+            .map(|(date, day)| (*date, best(day)));
+        self.chosen = closest;
+        self.choose_copy(&copy.recorded);
     }
 
     pub fn copy(&self) -> Option<&DayCopy> {
@@ -86,11 +78,13 @@ impl Past {
         self.bar_of(self.chosen?.0)
     }
 
-    /// Was the day of the chosen copy a day with more than one?
+    /// Did the disk of the chosen copy get more than one that day?
     pub fn has_several(&self) -> bool {
-        self.chosen
-            .and_then(|(place, _)| self.days.get(&place))
-            .is_some_and(|day| day.copies.len() > 1)
+        let day = self.chosen.and_then(|(place, _)| self.days.get(&place));
+        day.zip(self.copy()).is_some_and(|(day, chosen)| {
+            let same = |copy: &&DayCopy| copy.destination == chosen.destination;
+            day.copies.iter().filter(same).count() > 1
+        })
     }
 
     /// The day a bar stands for.
@@ -124,7 +118,7 @@ impl Past {
         self.with_copies()
             .rfind(known)
             .or_else(|| self.with_copies().next_back())
-            .map(|(date, day)| (*date, day.copies.len() - 1))
+            .map(|(date, day)| (*date, best(day)))
     }
 
     pub fn choose_last(&mut self) {
@@ -134,6 +128,16 @@ impl Past {
     pub fn choose_first(&mut self) {
         let first = self.with_copies().next().map(|(date, _)| (*date, 0));
         self.chosen = first;
+    }
+
+    /// Goes to a copy with this number, if there is one.
+    pub fn choose_copy(&mut self, snapshot: &str) {
+        let is_it = |copy: &DayCopy| copy.snapshot == snapshot || copy.recorded == snapshot;
+        let found = self
+            .days
+            .iter()
+            .find_map(|(date, day)| Some((*date, day.copies.iter().position(is_it)?)));
+        self.chosen = found.or(self.chosen);
     }
 
     /// Goes to the last copy of a day, and on the same day again, to the one
@@ -148,7 +152,7 @@ impl Past {
             (Some((current, rank)), _) if current == date => {
                 Some((date, (rank + count - 1) % count))
             }
-            _ => Some((date, count - 1)),
+            _ => self.days.get(&date).map(|day| (date, best(day))),
         };
     }
 
@@ -180,12 +184,19 @@ impl Past {
         let closest = self
             .with_copies()
             .min_by_key(|(day, _)| day.duration_since(target).abs());
-        self.chosen = closest.map(|(day, copies)| (*day, copies.copies.len() - 1));
+        self.chosen = closest.map(|(date, day)| (*date, best(day)));
     }
 
     fn with_copies(&self) -> impl DoubleEndedIterator<Item = (&Date, &Day)> {
         self.days.iter().filter(|(_, day)| !day.copies.is_empty())
     }
+}
+
+/// The copy of a day the handle goes to: the last one that can be opened now, or
+/// the last one.
+fn best(day: &Day) -> usize {
+    let here = day.copies.iter().rposition(|copy| copy.here);
+    here.unwrap_or(day.copies.len().saturating_sub(1))
 }
 
 fn bars(days: &BTreeMap<Date, Day>, first: Date, last: Date) -> Vec<strip::Day> {
@@ -231,13 +242,14 @@ fn bars(days: &BTreeMap<Date, Day>, first: Date, last: Date) -> Vec<strip::Day> 
 }
 
 /// The report of a copy, when this computer made it.
-pub fn report<'a>(history: &'a History, snapshot: &str) -> Option<&'a Copy> {
+pub fn report<'a>(history: &'a History, copy: &DayCopy) -> Option<&'a Copy> {
+    let snapshot = &copy.recorded;
     history
         .entries
         .iter()
         .rev()
         .find_map(|entry| match &entry.outcome {
-            Outcome::Copied(copy) if copy.snapshot == snapshot => Some(copy),
+            Outcome::Copied(copy) if copy.snapshot == *snapshot => Some(copy),
             _ => None,
         })
 }
@@ -275,7 +287,13 @@ mod tests {
 
     fn past(history: &History) -> Past {
         let now = "2026-12-10T12:00[UTC]".parse().unwrap();
-        Past::new(history, "d", &[], &now)
+        let source = Source {
+            destination: "d",
+            snapshots: &[],
+            gone: &[],
+            here: true,
+        };
+        Past::new(history, &[source], &now)
     }
 
     fn at(past: &Past) -> &str {

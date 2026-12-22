@@ -4,23 +4,26 @@ use super::past::{self, Past};
 use super::ticks::Ticks;
 use super::{App, Message, Notice, pick};
 use crate::background::{self, Event};
-use crate::engine::history::{FolderCount, Task as Job};
+use crate::engine::history::{FolderCount, History, Task as Job};
 use crate::engine::messages::Snapshot;
+use crate::engine::presence::Presence;
 use crate::engine::progress::{Activity, Amount};
 use crate::engine::repository::{self, Node, NodeKind, Repository, is_inside, parent};
 use crate::engine::restic::Cancel;
 use crate::engine::restore::{self, Order, Restored, Unfinished};
 use crate::engine::settings::{Destination, Settings};
-use crate::engine::{Failure, Places, request, run};
+use crate::engine::timeline::Source;
+use crate::engine::{Failure, Places, files, request, run};
 use crate::i18n::{t, t_with};
 use crate::ui::focus;
 use crate::wording::date;
-use crate::wording::state::last_name;
+use crate::wording::state::{Mood, last_name};
 use iced::advanced::widget::operation::scrollable::AbsoluteOffset;
 use iced::time::Instant;
 use iced::widget::operation;
 use iced::{Task, window};
-use std::collections::HashMap;
+use jiff::Timestamp;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 /// The cards drawn at once. A folder can hold a hundred thousand files, and
@@ -32,8 +35,8 @@ const ROWS: usize = 3;
 
 #[derive(Debug)]
 pub struct Home {
-    /// The destination whose past is shown.
-    pub destination: Option<String>,
+    /// The destination whose copies are shown alone. `None` shows all.
+    pub only: Option<String>,
     pub past: Past,
     /// The copies each repository lists, once it was read.
     snapshots: HashMap<String, Vec<Snapshot>>,
@@ -57,18 +60,16 @@ pub struct Home {
     pub rescue: Rescue,
     /// The window to close when the restore has stopped.
     pub(super) closing: Option<window::Id>,
-    /// The repository changed, or may have.
+    /// The repositories changed, or may have.
     pub stale: bool,
-    /// The disk was there at the last reading.
-    present: bool,
     /// How many cards of a large folder are drawn.
     pub limit: usize,
     /// The last row of cards is on the screen.
     pub at_end: bool,
     /// How many rows of cards show when the whole window scrolls.
     pub rows: usize,
-    /// Opened once: it asks for the password.
-    repository: Option<(String, Repository)>,
+    /// By destination. Opened once each: it asks for the password.
+    repositories: HashMap<String, Repository>,
     pub panel: Panel,
     /// Since when a copy that was asked for has not started yet.
     pub asked: Option<Instant>,
@@ -77,7 +78,7 @@ pub struct Home {
 impl Default for Home {
     fn default() -> Self {
         Self {
-            destination: None,
+            only: None,
             past: Past::default(),
             snapshots: HashMap::new(),
             folder: None,
@@ -91,11 +92,10 @@ impl Default for Home {
             rescue: Rescue::Idle,
             closing: None,
             stale: false,
-            present: false,
             limit: PAGE,
             at_end: false,
             rows: ROWS,
-            repository: None,
+            repositories: HashMap::new(),
             panel: Panel::None,
             asked: None,
         }
@@ -113,6 +113,8 @@ pub enum Panel {
     LeftOut,
     /// The recovery sheet of a destination.
     Sheet,
+    /// Its password, asked from the paper.
+    Practice,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -133,9 +135,19 @@ pub enum Rescue {
     Failed(Unfinished),
 }
 
+/// What a look into a repository brings back.
+#[derive(Debug, Clone)]
+pub struct Looked {
+    repository: Repository,
+    snapshots: Vec<Snapshot>,
+    /// Other copies are missing than at the last look, or none any more.
+    changes_the_state: bool,
+}
+
 #[derive(Debug, Clone)]
 pub enum HomeMessage {
-    Show(String),
+    /// Shows the copies of one destination, or all of them the second time.
+    Only(String),
     Day(usize),
     Step(isize),
     Month(bool),
@@ -158,12 +170,18 @@ pub enum HomeMessage {
     PickInto,
     Into(Option<PathBuf>),
     Rescue,
+    /// Takes back one file as it is in this copy.
+    TakeBack {
+        destination: String,
+        snapshot: String,
+        path: String,
+    },
     StopRescue,
     ShowRescued,
     CopyNow,
     Ask(String, Job),
     Stop,
-    Repository(String, Result<(Repository, Vec<Snapshot>), Failure>),
+    Repository(String, Result<Looked, Failure>),
     Counted(String, Result<Vec<FolderCount>, Failure>),
     Listed {
         destination: String,
@@ -213,9 +231,9 @@ impl Home {
 }
 
 impl App {
-    /// The destination on the screen.
+    /// The destination of the copy the handle is on.
     pub fn shown(&self) -> Option<&Destination> {
-        let id = self.home.destination.as_ref()?;
+        let id = &self.home.past.copy()?.destination;
         self.settings()?.destination(id)
     }
 
@@ -227,7 +245,7 @@ impl App {
         let Some(copy) = self.home.past.copy() else {
             return Vec::new();
         };
-        let report = past::report(&status.history, &copy.snapshot);
+        let report = past::report(&status.history, copy);
         let counts: &[FolderCount] = match report {
             Some(report) if !report.folders.is_empty() => &report.folders,
             _ => self
@@ -236,18 +254,15 @@ impl App {
                 .get(&copy.snapshot)
                 .map_or(&[], Vec::as_slice),
         };
-        let snapshot = self
-            .home
-            .destination
-            .as_ref()
-            .and_then(|id| self.home.snapshots.get(id))
-            .and_then(|all| all.iter().find(|one| one.id == copy.snapshot));
+        let listed = self.home.snapshots.get(&copy.destination);
+        let snapshot = listed.and_then(|all| all.iter().find(|one| one.id == copy.snapshot));
         let paths: Vec<String> = match (counts.is_empty(), snapshot) {
             (false, _) => counts.iter().map(|count| count.path.clone()).collect(),
             (true, Some(snapshot)) => snapshot
                 .paths
                 .iter()
                 .map(|path| repository::path_in_copy(path.as_ref()))
+                .filter(|path| !repository::is_own_settings(path))
                 .collect(),
             (true, None) => status
                 .settings
@@ -280,93 +295,101 @@ impl App {
         let Some(status) = self.status() else {
             return Task::none();
         };
-        let ready = |id: &String| {
-            status
-                .destinations
-                .iter()
-                .any(|one| one.destination.id == *id)
-        };
-        let shown = self
-            .home
-            .destination
-            .clone()
-            .filter(ready)
-            .or_else(|| Some(status.destinations.first()?.destination.id.clone()));
-        let Some(id) = shown else {
-            self.home.destination = None;
-            self.home.past = Past::default();
-            return Task::none();
-        };
-
-        let snapshots = self.home.snapshots.get(&id).map_or(&[][..], Vec::as_slice);
-        let mut past = Past::new(&status.history, &id, snapshots, &self.now);
-        let same = self.home.destination.as_ref() == Some(&id);
-        if same {
-            past.stay_where(&self.home.past);
-        }
+        let only = self.home.only.clone().filter(|id| {
+            let mut all = status.destinations.iter();
+            all.any(|one| one.destination.id == *id)
+        });
+        let sources: Vec<Source<'_>> = status
+            .destinations
+            .iter()
+            .filter(|one| only.as_ref().is_none_or(|id| one.destination.id == *id))
+            .map(|one| {
+                let id = &one.destination.id;
+                Source {
+                    destination: id,
+                    snapshots: self.home.snapshots.get(id).map_or(&[], Vec::as_slice),
+                    gone: &one.gone,
+                    here: self.is_here(id),
+                }
+            })
+            .collect();
+        let mut past = Past::new(&status.history, &sources, &self.now);
+        past.stay_where(&self.home.past);
         let moved = past.copy().map(|copy| &copy.snapshot)
             != self.home.past.copy().map(|copy| &copy.snapshot);
         self.home.past = past;
-        self.home.destination = Some(id);
+        self.home.only = only;
         if moved { self.arrive() } else { Task::none() }
     }
 
-    /// Is there something new to read in the repository? Asked at each reading
-    /// of the state, and true once for a disk that was just plugged in.
-    pub(super) fn needs_repository(&mut self) -> bool {
-        let present = self
-            .shown()
-            .is_some_and(|one| repository::is_present(&one.path));
-        let appeared = present && !self.home.present;
-        self.home.present = present;
-        std::mem::take(&mut self.home.stale) || appeared
+    /// Was the disk of this destination there at the last reading?
+    pub fn is_here(&self, id: &str) -> bool {
+        self.around
+            .here
+            .as_ref()
+            .is_some_and(|here| here.contains(id))
     }
 
-    /// Reads the list of copies in the repository on the screen. The history of
-    /// this computer is not the last word: copies may come from another one.
-    pub(super) fn read_repository(&self) -> Task<Message> {
-        let Some(access) = self.access() else {
-            return Task::none();
-        };
-        if !repository::is_present(&access.destination.path) {
-            return Task::none();
-        }
-        let id = access.destination.id.clone();
-        background::once(move || {
-            let cancel = Cancel::default();
-            let repository = access.open(&cancel)?;
-            let snapshots = repository.snapshots(&cancel)?;
-            Ok((repository, snapshots))
-        })
-        .map(move |result| HomeMessage::Repository(id.clone(), result).into())
+    /// The destinations whose repository is worth reading now: all of them after
+    /// a copy or when asked, otherwise those that have just appeared. Not every
+    /// minute, since it may ask to unlock the keyring.
+    pub(super) fn unread_repositories(&mut self, before: Option<&HashSet<String>>) -> Vec<String> {
+        let all = std::mem::take(&mut self.home.stale);
+        let is_new = |id: &String| all || before.is_none_or(|before| !before.contains(id));
+        self.status()
+            .iter()
+            .flat_map(|status| &status.destinations)
+            .map(|one| one.destination.id.clone())
+            .filter(|id| self.is_here(id) && is_new(id))
+            .collect()
     }
 
-    fn access(&self) -> Option<Access> {
-        let destination = self.shown()?.clone();
+    /// Reads the list of copies in these repositories, one after the other so
+    /// that a locked keyring asks once. They have the last word over the
+    /// history: copies may come from another computer, or have disappeared.
+    pub(super) fn read_repositories(&self, ids: Vec<String>) -> Task<Message> {
+        ids.into_iter()
+            .filter_map(|id| Some((self.access(&id)?, id)))
+            .fold(Task::none(), |before, (access, id)| {
+                before.chain(
+                    Task::done(())
+                        .then(move |()| {
+                            let access = access.clone();
+                            background::once(move || access.look())
+                        })
+                        .map(move |result| HomeMessage::Repository(id.clone(), result).into()),
+                )
+            })
+    }
+
+    fn access(&self, id: &str) -> Option<Access> {
         Some(Access {
-            repository: self
-                .home
-                .repository
-                .as_ref()
-                .filter(|(id, _)| *id == destination.id)
-                .map(|(_, repository)| repository.clone()),
+            repository: self.home.repositories.get(id).cloned(),
             places: self.places.clone()?,
             settings: self.settings()?.clone(),
-            destination,
+            destination: self.settings()?.destination(id)?.clone(),
         })
+    }
+
+    /// [`Self::access`] to the copy the handle is on.
+    fn access_shown(&self) -> Option<Access> {
+        self.access(&self.shown()?.id)
     }
 
     pub(super) fn update_home(&mut self, message: HomeMessage) -> Task<Message> {
         match message {
-            HomeMessage::Show(id) => {
-                self.home.destination = Some(id);
-                self.home.repository = None;
-                self.home.past = Past::default();
-                self.home.folder = None;
-                self.home.ticks.clear();
-                self.needs_repository();
-                let read = self.read_repository();
-                Task::batch([self.refresh_past(), read])
+            HomeMessage::Only(id) => {
+                if self.home.is_rescuing() {
+                    return self.wait_for_rescue();
+                }
+                self.home.only = (self.home.only.as_ref() != Some(&id)).then_some(id);
+                // What it changes is under these.
+                self.preferences_open = false;
+                self.home.panel = Panel::None;
+                self.sheet = None;
+                self.practice = None;
+                self.forget_rescue();
+                self.refresh_past()
             }
             HomeMessage::Day(bar) => self.travel(|past| past.choose_bar(bar)),
             HomeMessage::Step(copies) => self.travel(|past| past.step(copies)),
@@ -418,6 +441,11 @@ impl App {
                 Task::none()
             }
             HomeMessage::Rescue => self.start_rescue(),
+            HomeMessage::TakeBack {
+                destination,
+                snapshot,
+                path,
+            } => self.take_back(destination, &snapshot, path),
             HomeMessage::StopRescue => {
                 if let Rescue::Counting(cancel) | Rescue::Running(_, cancel) = &self.home.rescue {
                     cancel.stop();
@@ -470,9 +498,12 @@ impl App {
             }
             HomeMessage::Repository(id, result) => {
                 match result {
-                    Ok((repository, snapshots)) => {
-                        self.home.snapshots.insert(id.clone(), snapshots);
-                        self.home.repository = Some((id, repository));
+                    Ok(looked) => {
+                        self.home.snapshots.insert(id.clone(), looked.snapshots);
+                        self.home.repositories.insert(id, looked.repository);
+                        if looked.changes_the_state {
+                            return self.read_status();
+                        }
                     }
                     Err(failure) => self.repository_unread(&failure),
                 }
@@ -497,7 +528,7 @@ impl App {
             } => {
                 let listing = match result {
                     Ok((repository, nodes)) => {
-                        self.home.repository = Some((destination, repository));
+                        self.home.repositories.insert(destination, repository);
                         Listing::Ready(nodes)
                     }
                     Err(failure) => Listing::Failed(failure),
@@ -518,8 +549,7 @@ impl App {
     /// Moves the handle. The folder that is open stays open, at the new date.
     fn travel(&mut self, to: impl FnOnce(&mut Past)) -> Task<Message> {
         if self.home.is_rescuing() {
-            self.notice = Some(Notice::information(t("rescue_first")));
-            return Task::none();
+            return self.wait_for_rescue();
         }
         let before = self.home.past.copy().map(|copy| copy.snapshot.clone());
         to(&mut self.home.past);
@@ -528,6 +558,12 @@ impl App {
         }
         self.forget_rescue();
         self.arrive()
+    }
+
+    /// The files of the date on the screen are on their way.
+    fn wait_for_rescue(&mut self) -> Task<Message> {
+        self.notice = Some(Notice::information(t("rescue_first")));
+        Task::none()
     }
 
     /// What a new date changes. The folders of the first level keep their tick:
@@ -556,9 +592,10 @@ impl App {
         {
             return Task::none();
         }
-        let (Some(snapshot), Some(access)) =
-            (self.home.snapshot().map(str::to_string), self.access())
-        else {
+        let (Some(snapshot), Some(access)) = (
+            self.home.snapshot().map(str::to_string),
+            self.access_shown(),
+        ) else {
             return Task::none();
         };
         if access.repository.is_none() {
@@ -628,7 +665,7 @@ impl App {
             .listings
             .get(&(snapshot.clone(), folder.clone()))
             .is_some_and(|listing| !matches!(listing, Listing::Failed(_)));
-        let Some(access) = self.access().filter(|_| !known) else {
+        let Some(access) = self.access_shown().filter(|_| !known) else {
             return Task::none();
         };
         self.home
@@ -675,6 +712,7 @@ impl App {
         let closes = self.home.panel == panel;
         self.home.panel = if closes { Panel::None } else { panel };
         self.sheet = None;
+        self.practice = None;
         if self.home.panel == Panel::LeftOut {
             self.see_caches();
         }
@@ -694,7 +732,7 @@ impl App {
             return Task::none();
         }
         let (Some(access), Some(copy), Some(day), Some(into)) = (
-            self.access(),
+            self.access_shown(),
             self.home.past.copy(),
             self.home.past.date(),
             self.rescue_place(),
@@ -716,6 +754,40 @@ impl App {
             restore::restore(&repository, &order, &cancel, |amount| progress.send(amount))
         })
         .map(|event| HomeMessage::Rescued(event).into())
+    }
+
+    /// Goes to a file as one copy has it, ticks it alone, and takes it back. All
+    /// on the screen: the button then leads to it like after any restore.
+    fn take_back(&mut self, destination: String, snapshot: &str, path: String) -> Task<Message> {
+        if self.home.is_rescuing() {
+            return self.wait_for_rescue();
+        }
+        self.home.panel = Panel::None;
+        if self
+            .home
+            .only
+            .as_ref()
+            .is_some_and(|only| *only != destination)
+        {
+            self.home.only = None;
+        }
+        self.home.focus_cards = false;
+        self.home.ticks.clear();
+        let refreshed = self.refresh_past();
+        self.home.past.choose_copy(snapshot);
+        if self.home.snapshot() != Some(snapshot) {
+            self.notice = Some(Notice {
+                mood: Mood::Warning,
+                what: t("copy_gone").to_string(),
+                todo: None,
+                detail: None,
+                until: None,
+            });
+            return refreshed;
+        }
+        let opened = self.open(parent(&path).map(str::to_string));
+        self.tick(&path, NodeKind::File);
+        Task::batch([refreshed, opened, self.start_rescue()])
     }
 
     /// The folder that will receive the new one: the one the user chose, the
@@ -795,6 +867,7 @@ impl App {
 }
 
 /// What it takes to open a repository, on another thread.
+#[derive(Clone)]
 struct Access {
     places: Places,
     settings: Settings,
@@ -809,6 +882,28 @@ impl Access {
             Some(repository) if repository::is_present(&repository.address) => Ok(repository),
             _ => run::open(&self.places, &self.settings, &self.destination, cancel),
         }
+    }
+
+    /// Lists the copies, and writes down which ones are missing.
+    fn look(self) -> Result<Looked, Failure> {
+        let id = self.destination.id.clone();
+        let places = self.places.clone();
+        // Before the list, see `Presence::take`.
+        let history: History = files::read(&places.history())?;
+        let before = Presence::load(&places, &id);
+        let cancel = Cancel::default();
+        let repository = self.open(&cancel)?;
+        let snapshots = repository.snapshots(&cancel)?;
+        let now = Timestamp::now();
+        let look = Presence::take(&history, &id, &snapshots, before.as_ref(), now);
+        if let Err(error) = look.save(&places, &id) {
+            tracing::warn!("cannot save the last look at the copies: {error}");
+        }
+        Ok(Looked {
+            repository,
+            snapshots,
+            changes_the_state: before.map_or(!look.gone.is_empty(), |one| one.gone != look.gone),
+        })
     }
 }
 

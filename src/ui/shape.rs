@@ -76,6 +76,68 @@ pub fn shield(frame: &mut Frame, sign: Sign, fill: Color, ink: Color) {
     }
 }
 
+/// A disk drawn for `size`, small enough to stand in a line of text, with
+/// a sign on it.
+pub fn drive(frame: &mut Frame, size: Size, sign: Sign, ink: Color) {
+    let scale = frame.width() / size.width;
+    frame.scale(scale);
+    let line = |width: f32| round_stroke(ink, width * scale);
+    let body = Path::rounded_rectangle(
+        Point::new(0.75, 0.75),
+        Size::new(size.width - 1.5, size.height - 1.5),
+        border::radius(3.5),
+    );
+    frame.stroke(&body, line(1.5));
+    frame.fill(&Path::circle(Point::new(5.0, size.height / 2.0), 1.3), ink);
+    let (x, y) = (size.width - 10.0, size.height / 2.0);
+    let signs: Vec<Path> = match sign {
+        Sign::Tick => vec![polyline(&[
+            (x - 4.0, y + 0.2),
+            (x - 1.0, y + 3.0),
+            (x + 4.0, y - 3.0),
+        ])],
+        Sign::Mark => vec![
+            polyline(&[(x, y - 3.6), (x, y + 0.6)]),
+            polyline(&[(x, y + 3.5), (x, y + 3.6)]),
+        ],
+        Sign::Pause => vec![
+            polyline(&[(x - 2.0, y - 2.8), (x - 2.0, y + 2.8)]),
+            polyline(&[(x + 2.0, y - 2.8), (x + 2.0, y + 2.8)]),
+        ],
+        Sign::Plus => vec![
+            polyline(&[(x - 3.5, y), (x + 3.5, y)]),
+            polyline(&[(x, y - 3.5), (x, y + 3.5)]),
+        ],
+        Sign::Cross => vec![
+            polyline(&[(x - 2.8, y - 2.8), (x + 2.8, y + 2.8)]),
+            polyline(&[(x + 2.8, y - 2.8), (x - 2.8, y + 2.8)]),
+        ],
+        Sign::Arrow => vec![
+            polyline(&[(x, y - 3.6), (x, y + 3.2)]),
+            polyline(&[(x - 3.0, y + 0.6), (x, y + 3.6), (x + 3.0, y + 0.6)]),
+        ],
+        Sign::Glass => vec![
+            Path::circle(Point::new(x - 0.8, y - 0.8), 2.7),
+            polyline(&[(x + 1.4, y + 1.4), (x + 3.6, y + 3.6)]),
+        ],
+    };
+    for sign in &signs {
+        frame.stroke(sign, line(1.7));
+    }
+}
+
+/// A plus in the middle of the box.
+pub fn plus(frame: &mut Frame, ink: Color) {
+    let (x, y) = (frame.width() / 2.0, frame.height() / 2.0);
+    let (arm, width) = (frame.height() * 0.24, frame.height() * 0.08);
+    for line in [
+        polyline(&[(x - arm, y), (x + arm, y)]),
+        polyline(&[(x, y - arm), (x, y + arm)]),
+    ] {
+        frame.stroke(&line, round_stroke(ink, width));
+    }
+}
+
 /// How a card looks: chosen, plain, or something apart from the others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Card {

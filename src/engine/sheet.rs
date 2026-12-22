@@ -165,6 +165,7 @@ mod tests {
             added: jiff::Timestamp::UNIX_EPOCH,
             repository: None,
             sheet_confirmed: false,
+            practice: Default::default(),
         };
         let password = Password::typed("ab2c-de3f").unwrap();
         Sheet::new(

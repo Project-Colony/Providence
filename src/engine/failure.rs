@@ -30,6 +30,11 @@ pub enum Failure {
     WrongRepository,
     /// The disk that receives the files.
     DiskFull,
+    /// A copy would start with less room than Providence keeps free there.
+    NoReserve {
+        free: u64,
+        reserve: u64,
+    },
     /// The disk of this computer, where Providence and restic keep their notes.
     HomeFull,
     ReadOnly,
@@ -39,7 +44,8 @@ pub enum Failure {
     },
     /// None of the chosen folders exists.
     NothingToCopy,
-    /// Files came back different from what they are on this computer.
+    /// Files came back different from what they are on this computer. Only in
+    /// the history of 0.1.0; now a test succeeds and names them.
     Different {
         files: Vec<String>,
     },
