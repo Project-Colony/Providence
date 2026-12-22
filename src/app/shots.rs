@@ -458,7 +458,7 @@ fn panels(shots: &Shots) {
     app.home.panel = Panel::Proof;
     shots.of("70-facts", app);
     let mut driver = Driver::new(of_the_design(), DESIGN);
-    driver.click_on("Tes fichiers sont");
+    driver.click_on("Vos fichiers sont");
     driver.point_at(Point::new(300.0, 354.0));
     shots.save("70b-facts-hover-button", &mut driver);
     let mut app = of_the_design();

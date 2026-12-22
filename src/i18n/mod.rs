@@ -127,6 +127,19 @@ mod tests {
         }
     }
 
+    /// Every Colony program says "vous" in French.
+    #[test]
+    fn french_says_vous() {
+        for (key, french) in fr::STRINGS {
+            let familiar = french
+                .to_lowercase()
+                .split(|c: char| !c.is_alphabetic())
+                .find(|word| ["tu", "te", "ton", "ta", "tes", "toi", "t"].contains(word))
+                .map(str::to_string);
+            assert_eq!(familiar, None, "{key}: {french}");
+        }
+    }
+
     /// The shared labels are not copied into these tables, yet they must
     /// still resolve through `t_in`, in the requested locale.
     #[test]
