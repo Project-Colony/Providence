@@ -28,23 +28,27 @@ open them.
 
 ## What it does
 
-- **First run.** Three questions: which folders, which disk, and a recovery
+- **First run.** Three steps: which folders, which disk, and a recovery
   sheet. The sheet holds the address of the copies, their password and the
   restic commands to type. You print it or copy it by hand, then type the
   password back; no copy is made before that.
 - **Copies.** One set of folders, one or several disks. A disk that is always
-  plugged in is copied once a day. A removable disk is copied when it is there,
+  plugged in is copied once a day, and again when a folder is added. A removable disk is copied when it is there,
   with a reminder after a week. restic stores only what changed.
 - **Automatic copies.** A systemd user timer starts `providence run` every hour.
   It does what is due and stops. Providence installs the timer, repairs it at
   each launch and removes it when you switch automatic copies off.
 - **Honest states.** Up to date, waiting, late or failed. An exit code of restic
   that Providence does not know counts as a failure. Files that could not be
-  read, folders that were not found and folders that lost more than half of
-  their files turn the banner orange, with the list. A notification comes at
-  most once a day.
+  read, folders that were not found and chosen folders that gave no file turn the
+  banner orange, with the list. So does a folder that lost more than half of its
+  files, until they are back or you say that they were meant to go.
+- **Notifications.** Late or failed: at most once a day. A sudden loss of files:
+  when it happens, then every week. Providence also says when it cannot work at
+  all, because its settings are damaged or the disk of the computer is full; in
+  the second case the copies to a disk with room go on.
 - **Checks.** Every month up to 20 files are restored and compared with the ones
-  on the computer. Every week 1/26 of the repository is read again.
+  on the computer. A test that found no file to restore does not count. Every week 1/26 of the repository is read again.
 - **Taking files back.** Into a new folder, never over existing files. restic
   reads each file again after writing it, Providence counts them, and the folder
   gets its final name at the end.
@@ -71,7 +75,7 @@ in a drawer between two copies cannot.
 | `Page Up`, `Page Down` | one month back or forward |
 | `Home`, `End` | first and last copy |
 | `Ctrl+B` | copy now |
-| `Ctrl+R` | take back what is ticked |
+| `Ctrl+R` | restore what is ticked |
 | `Ctrl+I` | the facts behind the banner: dates, checks, free space, errors |
 | `Ctrl+,` | Preferences, also behind the program's name |
 | `F5` | read everything again |
@@ -80,7 +84,7 @@ in a drawer between two copies cannot.
 ### Command line
 
 ```
-providence            opens the window
+providence            opens the window, or calls the one that is open
 providence run        makes the copies and the checks that are due, then exits
 providence status     prints the state as JSON
 ```
@@ -177,10 +181,10 @@ network code and connects to no server.
 | Preferences of the window | `preferences/preferences.json` in the config folder | theme, text size, language |
 | History | `history.json` in the data folder | dates, sizes, and the names of the files that could not be read |
 | Skipped caches, last pass | `skipped-caches.json` and `heartbeat.json` in the data folder | the list of what is left out, and proof that the timer works |
-| Logs | `providence.log` and `providence-run.log` in the data folder | warnings and errors; each launch starts its file over |
+| Logs | `providence.log` and `providence-run.log` in the data folder | warnings and errors; the window starts its file over at each launch, the passes at 1 MB |
 | Index of the copies | `restic` in the cache folder | speed; it can be deleted |
 
-These files can be read by your user only, except the logs. The password reaches
+These files can be read by your user only. The password reaches
 the clipboard only when you ask for it. It is marked as secret, so clipboard
 managers leave it out of their history, and it is cleared after 30 seconds.
 
