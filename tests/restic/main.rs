@@ -5,6 +5,10 @@
 //! a notification.
 #![cfg(target_os = "linux")]
 
+mod answers;
+mod disks;
+mod games;
+
 use providence::engine::due::State;
 use providence::engine::exclusion::Exclusion;
 use providence::engine::history::{Copy, Entry, History, Outcome, RestoreTest, Task};
@@ -17,7 +21,7 @@ use providence::engine::request::{self, Request};
 use providence::engine::restic::Cancel;
 use providence::engine::restore::{Order, restore};
 use providence::engine::restore_test::{self, Plan};
-use providence::engine::run::{self, Pass, Session};
+use providence::engine::run::{self, Heartbeat, Pass, Session};
 use providence::engine::settings::{Destination, DiskKind, Settings};
 use providence::engine::sheet::Sheet;
 use providence::engine::status::{DestinationStatus, Status};
