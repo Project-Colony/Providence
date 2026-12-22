@@ -1275,4 +1275,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("cache_kept", "A cache, copied because you asked"),
     ("next_if_plugged", "tomorrow, if it is still plugged in"),
     ("size_at_least", "over {size}"),
+    ("outside_new_card_one", "{n} new"),
+    ("outside_new_card_many", "{n} new"),
 ];

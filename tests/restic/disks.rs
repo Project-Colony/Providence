@@ -356,6 +356,16 @@ fn on_a_private_bus() {
     assert_eq!(desk.reason(), Some(Failure::DiskLocked));
     look(&desk.stick).is_locked = false;
 
+    // Something else is wrong: told once, and not at each hour.
+    desk.world
+        .wrap_restic("case \"$*\" in *backup*) exit 1;; esac\nexec \"$RESTIC\" \"$@\"");
+    let started = "Test disk: copy under way".to_string();
+    assert!(desk.pass().1.contains(&started));
+    assert!(!desk.pass().1.contains(&started));
+    let mut history = desk.world.history();
+    history.entries.clear();
+    history.save(&desk.world.places).unwrap();
+
     // Pulled out in the middle of a copy.
     let disk = desk.world.path("disk").display().to_string();
     let pull = format!(

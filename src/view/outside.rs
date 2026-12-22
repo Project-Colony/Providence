@@ -33,12 +33,15 @@ pub fn card<'a>(app: &App, look: &Look) -> Element<'a, Message> {
         kind: Kind::Folder,
         card: Card::Apart,
         name: t("outside").to_string(),
-        below: if new > 0 {
-            count("outside_new", new)
-        } else {
-            // Both numbers, one under the other.
-            size.as_ref()
-                .map_or_else(|| places.clone(), |size| format!("{places}\n{size}"))
+        // Two numbers, one under the other.
+        below: {
+            let first = if new > 0 {
+                count("outside_new_card", new)
+            } else {
+                places.clone()
+            };
+            let size = size.as_ref().map(|size| format!("\n{size}"));
+            first + &size.unwrap_or_default()
         },
         below_color: (new > 0).then_some(look.warning),
     };

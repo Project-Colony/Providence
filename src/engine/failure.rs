@@ -107,6 +107,16 @@ impl Failure {
     }
 }
 
+impl Failure {
+    /// The disk was not there, or not open.
+    pub fn is_about_absence(&self) -> bool {
+        matches!(
+            self,
+            Self::DestinationAbsent | Self::Unplugged | Self::NotMounted | Self::DiskLocked
+        )
+    }
+}
+
 impl From<io::Error> for Failure {
     fn from(error: io::Error) -> Self {
         match error.kind() {

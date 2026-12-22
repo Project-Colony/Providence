@@ -311,7 +311,8 @@ impl OnePass<'_> {
             // Someone who has just plugged in a disk waits for a word. Someone
             // who pressed a button sees the window.
             let is_passing = destination.disk == DiskKind::Removable;
-            if is_passing && !asked.has(id, Task::Copy) && reached.is_there() {
+            let is_news = is_passing && !asked.has(id, Task::Copy) && !self.has_tried(id, &now);
+            if is_news && reached.is_there() {
                 self.tell(&notice::for_start(destination));
             }
             self.attempt(&reached, Task::Copy, &mut repository);
@@ -374,6 +375,18 @@ impl OnePass<'_> {
         }
         let since = put_off.entry(destination.id.clone());
         due::waits_for_game(*since.or_insert(now.timestamp()), now.timestamp())
+    }
+
+    /// Did a copy to this disk fail today while it was there? The next tries come
+    /// every hour, and must not say so each time.
+    fn has_tried(&self, destination: &str, now: &ZonedDateTime) -> bool {
+        let last = self.history.last(destination, Task::Copy);
+        last.is_some_and(|last| match &last.outcome {
+            Outcome::Failed(failure) => {
+                !failure.is_about_absence() && due::days_since(last.ended, now) == 0
+            }
+            _ => false,
+        })
     }
 
     fn tell(&self, notice: &Notice) {

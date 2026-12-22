@@ -1271,6 +1271,7 @@ fn preferences(shots: &Shots) {
     let open = |category: usize, sections: &[&'static str]| {
         let mut app = of_the_design();
         app.around.scan = scan();
+        app.around.games = [("/g".to_string(), "Portal".to_string())].into();
         let settings = app.settings().unwrap().clone();
         app.status = Some(Ok(Box::new(status(
             Settings {
@@ -1278,6 +1279,7 @@ fn preferences(shots: &Shots) {
                     .iter()
                     .filter_map(|text| crate::engine::exclusion::Exclusion::parse(text))
                     .collect(),
+                kept_caches: vec!["/home/ada/Projets/outils".into()],
                 ..settings
             },
             sample::history(),
@@ -1296,6 +1298,9 @@ fn preferences(shots: &Shots) {
         "97-preferences-copies",
         &mut open(COPIES, &["folders", "left_out"]),
     );
+    let mut driver = open(COPIES, &["folders", "left_out"]);
+    driver.resize(Size::new(1160.0, 1300.0));
+    shots.save("97c-preferences-left-out", &mut driver);
     shots.save(
         "98-preferences-disks",
         &mut open(COPIES, &["destinations", "schedule", "restic"]),
