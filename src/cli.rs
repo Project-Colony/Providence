@@ -115,13 +115,22 @@ fn status() -> Result<ExitCode, Failure> {
         detail: error.to_string(),
     })?;
     println!("{json}");
-    Ok(ExitCode::from(match status.state() {
+    Ok(ExitCode::from(code_of(
+        status.state(),
+        status.needs_attention(),
+    )))
+}
+
+fn code_of(state: Option<State>, needs_attention: bool) -> u8 {
+    match state {
+        // The copy is made, without all the files.
+        Some(State::UpToDate) if needs_attention => 14,
         Some(State::UpToDate) => 0,
         Some(State::Waiting) => 10,
         Some(State::Late) => 11,
         Some(State::Failed) => 12,
         None => 13,
-    }))
+    }
 }
 
 fn describe(failure: &Failure) -> String {
@@ -162,6 +171,13 @@ mod tests {
 
     fn read(arguments: &[&str]) -> Command {
         parse(arguments.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn a_copy_without_all_the_files_is_not_a_plain_success() {
+        assert_eq!(code_of(Some(State::UpToDate), false), 0);
+        assert_eq!(code_of(Some(State::UpToDate), true), 14);
+        assert_eq!(code_of(Some(State::Failed), true), 12, "the worst one");
     }
 
     #[test]

@@ -129,16 +129,20 @@ impl Status {
             .max()
     }
 
+    /// Does the last copy of a destination call for a look?
+    pub fn needs_attention(&self) -> bool {
+        self.destinations
+            .iter()
+            .any(DestinationStatus::needs_attention)
+    }
+
     /// What `providence status` prints.
     pub fn report(&self) -> Report<'_> {
         Report {
             state: self
                 .state()
                 .map_or(ReportState::NotSetUp, ReportState::Known),
-            needs_attention: self
-                .destinations
-                .iter()
-                .any(DestinationStatus::needs_attention),
+            needs_attention: self.needs_attention(),
             copying: matches!(self.activity, Activity::Running(_)),
             timer: self.timer,
             last_pass: self.last_pass,
