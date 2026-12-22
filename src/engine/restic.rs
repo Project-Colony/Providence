@@ -91,7 +91,10 @@ impl Restic {
         };
         cancel.watch(child);
 
-        let errors = thread::spawn(move || read_errors(stderr));
+        let errors = thread::spawn({
+            let cancel = cancel.clone();
+            move || read_errors(stderr, &cancel)
+        });
         // An early end, such as an unknown repository, closes this pipe before
         // reading it. The exit code says why.
         let _ = send_password(stdin, password);
@@ -164,13 +167,35 @@ pub struct Errors {
     lines: Vec<String>,
 }
 
-fn read_errors(stderr: ChildStderr) -> Errors {
+fn read_errors(stderr: ChildStderr, cancel: &Cancel) -> Errors {
     let mut errors = Errors::default();
-    let read = for_each_line(stderr, |line| errors.add(line));
+    let read = for_each_line(stderr, |line| {
+        errors.add(line);
+        if is_hopeless(line) {
+            cancel.interrupt();
+        }
+    });
     if let Err(error) = read {
         tracing::warn!("cannot read the errors of restic: {error}");
     }
     errors
+}
+
+/// A disk without room for a part of the copy. restic 0.18 says so and then
+/// often goes on for a quarter of an hour, although nothing can come of it.
+fn is_hopeless(line: &str) -> bool {
+    line.starts_with("Save(") && is_about_room(line)
+}
+
+fn is_about_room(line: &str) -> bool {
+    let line = line.to_lowercase();
+    [
+        "no space left on device",
+        "disk quota exceeded",
+        "not enough space on the disk",
+    ]
+    .iter()
+    .any(|reason| line.contains(reason))
 }
 
 impl Errors {
@@ -239,15 +264,10 @@ impl Ending {
             Some(10) => Failure::DestinationAbsent,
             Some(11) => Failure::RepositoryBusy,
             Some(12) => Failure::WrongPassword,
+            _ if self.errors.lines.iter().any(|line| is_about_room(line)) => Failure::DiskFull,
             Some(130) => Failure::Interrupted,
             // 0.17.0 has no code of its own for this.
             _ if self.errors.mention("wrong password or no key found") => Failure::WrongPassword,
-            _ if self.errors.mention("no space left on device")
-                || self.errors.mention("disk quota exceeded")
-                || self.errors.mention("not enough space on the disk") =>
-            {
-                Failure::DiskFull
-            }
             _ if self.errors.mention("read-only file system") => Failure::ReadOnly,
             _ if self.errors.end_with_a_denial() => Failure::NotAllowed {
                 folder: self.address.display().to_string(),
@@ -515,6 +535,16 @@ mod tests {
     fn a_full_disk_is_recognised_in_the_text() {
         let line = r#"{"message_type":"exit_error","code":1,"message":"Fatal: unable to save snapshot: write /mnt/x: no space left on device"}"#;
         assert_eq!(ending(Some(1), &[line]).failure(), Failure::DiskFull);
+
+        let save = "Save(<data/3f2a>) failed: write /mnt/x: no space left on device";
+        assert!(is_hopeless(save));
+        // Interrupted by us, and the reason is the disk.
+        assert_eq!(ending(Some(130), &[save]).failure(), Failure::DiskFull);
+        assert_eq!(ending(Some(130), &[]).failure(), Failure::Interrupted);
+        assert!(!is_hopeless("unable to cache: no space left on device"));
+        assert!(!is_hopeless(
+            "Save(<data/3f2a>) returned error, retrying after 1s: EOF"
+        ));
     }
 
     #[test]

@@ -699,7 +699,7 @@ fn no_restore_test_today(world: &World) {
 
 #[test]
 fn a_full_disk_is_red_and_the_older_copies_stay() {
-    on_a_small_disk("full_disk", 32);
+    on_a_small_disk("full_disk", 24);
 }
 
 #[test]
