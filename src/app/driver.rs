@@ -19,6 +19,7 @@ use iced::{Event, Pixels, Point, Rectangle, Renderer, Size, Task, window};
 use iced_runtime::user_interface::{Cache, UserInterface};
 use iced_runtime::{Action, task};
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::path::Path;
 use std::sync::{Mutex, Once, PoisonError};
 
@@ -40,26 +41,51 @@ pub(crate) fn with_globals(work: impl FnOnce()) {
     colony_ui::set_reduced_motion(true);
     set_locale(Locale::En);
     work();
+    // Vulkan cannot be left while the thread ends.
+    drop(SPARE.take());
 }
 
 pub(crate) struct Driver {
     pub app: App,
     size: Size,
     cache: Option<Cache>,
-    renderer: Renderer,
+    renderer: Drawer,
     cursor: Cursor,
+}
+
+/// A renderer that the next [`Driver`] of the same test takes over. A graphics
+/// card gives about thirty of them to one process, and there are more pictures.
+struct Drawer(Option<Renderer>);
+
+thread_local! {
+    static SPARE: RefCell<Option<Renderer>> = const { RefCell::new(None) };
+}
+
+impl Drawer {
+    fn new() -> Self {
+        let spare = SPARE.take();
+        Self(Some(spare.unwrap_or_else(|| {
+            // tiny-skia needs no graphics card, so every machine draws the same.
+            let backend = std::env::var("PROVIDENCE_RENDERER").unwrap_or("tiny-skia".into());
+            let renderer = Renderer::new(colony_ui::ui_font(), Pixels(16.0), Some(&backend));
+            block_on(renderer).expect("this renderer works here")
+        })))
+    }
+}
+
+impl Drop for Drawer {
+    fn drop(&mut self) {
+        SPARE.set(self.0.take());
+    }
 }
 
 impl Driver {
     pub fn new(app: App, size: Size) -> Self {
-        // tiny-skia needs no graphics card, so every machine draws the same.
-        let backend = std::env::var("PROVIDENCE_RENDERER").unwrap_or("tiny-skia".into());
-        let renderer = Renderer::new(colony_ui::ui_font(), Pixels(16.0), Some(&backend));
         let mut driver = Self {
             app,
             size,
             cache: Some(Cache::new()),
-            renderer: block_on(renderer).expect("this renderer works here"),
+            renderer: Drawer::new(),
             cursor: Cursor::Unavailable,
         };
         driver.redraw();
@@ -76,9 +102,9 @@ impl Driver {
         work: impl FnOnce(&mut UserInterface<'_, Message, iced::Theme, Renderer>, &mut Renderer) -> T,
     ) -> T {
         let cache = self.cache.take().unwrap_or_default();
-        let mut window =
-            UserInterface::build(self.app.view(), self.size, cache, &mut self.renderer);
-        let result = work(&mut window, &mut self.renderer);
+        let renderer = self.renderer.0.as_mut().expect("kept until the end");
+        let mut window = UserInterface::build(self.app.view(), self.size, cache, renderer);
+        let result = work(&mut window, renderer);
         self.cache = Some(window.into_cache());
         result
     }

@@ -104,10 +104,13 @@ fn home<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
         let spare = (size.height - strip - height).max(0.0);
         let extra = (spare * 0.75).min(look.gap(300.0));
         let plan = plan.with_spare(spare - extra);
-        column![
+        // The two may meet between two pixels, and the colour of the banner would
+        // show through.
+        container(column![
             container(folders::view(app, &look, size, plan)).height(Length::Fill),
             container(past::view(app, &look, plan.side(), extra)).height(strip + extra),
-        ]
+        ])
+        .style(move |_theme: &Theme| container::background(look.surface))
         .into()
     })
     .into()

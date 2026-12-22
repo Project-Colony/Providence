@@ -281,10 +281,17 @@ fn when(app: &App) -> Option<String> {
     Some(date::on_day(date, app.now.date()))
 }
 
+/// There is no copy to show, and there were some.
+fn has_lost_all(app: &App) -> bool {
+    let all = app.status().map(|status| &status.destinations);
+    all.into_iter().flatten().any(|one| one.had_copies)
+}
+
 /// The title of the first level.
 fn plain_heading(app: &App) -> String {
     let key = match (when(app), app.status()) {
         (Some(when), _) => return t_with("folders_title", &[("when", &when)]),
+        (None, Some(_)) if has_lost_all(app) => "folders_none_left",
         (None, Some(_)) if is_copying(app) => "folders_copying",
         (None, Some(_)) => "folders_first",
         (None, None) => "folders_reading",
@@ -708,7 +715,7 @@ impl CardFace {
         let fill = match self.card {
             Card::Chosen => look.safe,
             Card::Plain => look.surface,
-            Card::Apart | Card::Missing => look.ground,
+            Card::Apart | Card::Missing | Card::ChosenAway => look.ground,
         };
         let (name_color, below_color) = if self.card == Card::Chosen {
             (look.on(fill), look.quiet_on(fill))
@@ -814,6 +821,7 @@ fn rescue<'a>(app: &App, look: &Look, narrow: bool) -> Element<'a, Message> {
                 let word = match app.status() {
                     None => "",
                     Some(_) if app.home.past.copy().is_some() => t("rescue_choose"),
+                    Some(_) if has_lost_all(app) => t("rescue_none_left"),
                     Some(_) => t("rescue_nothing_yet"),
                 };
                 words(look, word, 12, Weight::Plain, muted)

@@ -412,6 +412,87 @@ fn the_old_version_of_a_file_is_chosen_where_it_lies() {
     });
 }
 
+/// A disk in a drawer: its buttons would do nothing, and say nothing.
+#[test]
+fn the_buttons_of_a_disk_that_is_away_are_off() {
+    with_globals(|| {
+        let stops = |here: &[&str]| {
+            let mut app = two_disks();
+            app.around.here = Some(here.iter().map(ToString::to_string).collect());
+            app.home.panel = Panel::Proof;
+            let mut driver = Driver::new(app, Size::new(1160.0, 1200.0));
+            driver.stops().0.len()
+        };
+        let all = stops(&["games", "blue"]);
+        assert_eq!(all - stops(&["games"]), 3);
+        assert_eq!(all - stops(&[]), 6);
+    });
+}
+
+/// The last copy is recent, so the banner stays green whatever happens to a
+/// test the user asked for.
+#[test]
+fn a_task_that_could_not_run_answers_whoever_asked() {
+    use crate::engine::history::Entry;
+    with_globals(|| {
+        let after = |failure: Option<Failure>, silent: bool| {
+            let mut app = two_disks();
+            let mut awaited = home::Awaited::new(vec!["blue".into()], Job::RestoreTest);
+            awaited.silent = silent;
+            app.home.awaited = Some(awaited);
+            let mut history = sample::history();
+            let now = jiff::Timestamp::now();
+            history.entries.extend(failure.map(|failure| Entry {
+                started: now,
+                ..sample::entry("blue", Job::RestoreTest, now, Outcome::Failed(failure))
+            }));
+            let settings = app.settings().unwrap().clone();
+            let read = Box::new(sample::status(settings, history));
+            let mut driver = Driver::new(app, DESIGN);
+            driver.send(Message::Read(Ok(read), Box::default()));
+            (driver.app.home.awaited.is_some(), driver.app.notice)
+        };
+        let (waits, notice) = after(Some(Failure::KeyringLocked), false);
+        let notice = notice.unwrap();
+        assert!(!waits && notice.what.starts_with("Blue\u{a0}: "));
+        assert_eq!(notice.todo.unwrap(), "Unlock it, then try again.");
+        assert_eq!(notice.until, None);
+        let stopped = after(Some(Failure::Stopped), false).1.unwrap();
+        assert!(stopped.until.is_some(), "no news for whoever stopped it");
+
+        assert_eq!(after(None, false), (true, None), "not written down yet");
+        let nothing = after(None, true).1.unwrap();
+        assert_eq!(nothing.what, "Nothing started.");
+    });
+}
+
+/// It lies in a new folder, and the damaged one is still in its place.
+#[test]
+fn an_old_version_comes_back_with_what_to_do_next() {
+    with_globals(|| {
+        let mut driver = Driver::new(two_disks(), DESIGN);
+        driver.send(HomeMessage::TakeBack {
+            destination: "games".into(),
+            snapshot: "copy40".into(),
+            path: "/home/ada/Projets/LICENSE".into(),
+        });
+        // Without an engine the restore did not start.
+        driver.app.home.rescue = home::Rescue::Counting(Default::default());
+        let done = crate::engine::restore::Restored {
+            folder: "/home/ada/back".into(),
+            files: 1,
+            bytes: 1,
+        };
+        driver.send(HomeMessage::Rescued(background::Event::Done(Ok(done))));
+        let notice = driver.app.notice.unwrap();
+        assert!(notice.what.contains("LICENSE") && notice.until.is_none());
+        let folder = std::path::Path::new("/home/ada/Projets")
+            .display()
+            .to_string();
+        assert!(cfg!(windows) || notice.todo.unwrap().contains(&folder));
+    });
+}
+
 #[test]
 fn the_sheet_is_asked_for_and_can_wait() {
     with_globals(|| {
@@ -740,20 +821,36 @@ mod with_restic {
             fs::rename(&files, root.join("moved")).unwrap();
             let mut other = Driver::new(new, Size::new(1160.0, 700.0));
             other.send(Message::Minute);
+            // A folder chosen first must not hide the list of the old computer.
+            let ticked = root.join("Here");
+            fs::create_dir(&ticked).unwrap();
+            fs::write(ticked.join("new.txt"), "new").unwrap();
+            other.send(SetupMessage::FolderPicked(Some(ticked.clone())));
             other.click_on("I already have a copy");
             assert_eq!(step(&other), Step::Disk);
             other.send(SetupMessage::DiskPicked(Some(root.join("moved"))));
             assert!(other.find("There is no copy made by Providence").is_some());
             other.send(SetupMessage::DiskPicked(Some(root.join("disk"))));
+            other.send(SetupMessage::Password("not this one".into()));
+            other.click_on("Continue");
+            assert_eq!(step(&other), Step::Disk);
+            let saved = Settings::load(other.app.places.as_ref().unwrap()).unwrap();
+            assert!(saved.destinations.is_empty(), "nothing is half done");
             other.send(SetupMessage::Password(password.replace('-', " ")));
             other.click_on("Continue");
             assert_eq!(step(&other), Step::Folders);
+            assert!(other.find("This is what these copies protected").is_some());
             assert!(other.find("Letters").is_some() && other.find("not here").is_some());
+            let Page::Setup(setup) = &other.app.page else {
+                panic!("the setup is over");
+            };
+            assert_eq!(setup.draft.folders, [files.clone(), ticked.clone()]);
+            other.send(SetupMessage::Toggle(ticked));
             other.click_on("Continue");
             assert_eq!(step(&other), Step::Sheet);
             assert!(other.find("That is the one").is_some());
             assert!(other.find("See my copies").is_some());
-            // Nothing to copy from here, so this starts no program.
+            // Without a timer to touch, this starts no program.
             other.click_on("See my copies");
             other.send(Message::Again);
             assert_eq!(other.app.home.asked, None);

@@ -124,7 +124,7 @@ pub fn view<'a>(app: &'a App, look: &Look, size: Size) -> Element<'a, Message> {
 }
 
 /// How far the corner on the right may reach under the shield.
-const LOWER: f32 = 13.0;
+const LOWER: f32 = 8.0;
 
 /// Asks from time to time for the password on the paper. A quiet line: nothing
 /// waits for the answer.
@@ -191,7 +191,9 @@ fn sentence(app: &App) -> Sentence {
             second: t("running_starts_what").to_string(),
             repair: false,
         },
-        (Page::Home, Some(Ok(status))) => state::sentence(status, &app.activity, &app.now),
+        (Page::Home, Some(Ok(status))) => {
+            state::sentence(status, &app.activity, &|id| app.is_here(id), &app.now)
+        }
     }
 }
 

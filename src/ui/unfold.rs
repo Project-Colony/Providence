@@ -6,9 +6,14 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Renderer as _, Shell, mouse, overlay, renderer};
 use iced::time::{Duration, Instant};
-use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector, window};
+use iced::{
+    Background, Color, Element, Event, Length, Radians, Rectangle, Renderer, Size, Theme, Vector,
+    gradient, window,
+};
 
 const LASTS: Duration = Duration::from_millis(200);
+/// The height of the shadow under the panel.
+const SHADOW: f32 = 8.0;
 
 pub struct Unfold<'a, Message> {
     content: Element<'a, Message>,
@@ -136,6 +141,24 @@ impl<Message> Widget<Message, Theme, Renderer> for Unfold<'_, Message> {
                 viewport,
             );
         };
+        // The shadow under its lower edge, which moves with it. Not the shadow
+        // of a container: the software renderer draws that one outside of any
+        // layer, so all the room the panel will take turned grey at once.
+        let edge = Rectangle {
+            y: bounds.y + visible.height,
+            height: SHADOW,
+            ..bounds
+        };
+        let fade = gradient::Linear::new(Radians(std::f32::consts::PI))
+            .add_stop(0.0, Color::from_rgba(0.0, 0.0, 0.0, 0.16))
+            .add_stop(1.0, Color::TRANSPARENT);
+        renderer.fill_quad(
+            renderer::Quad {
+                bounds: edge,
+                ..renderer::Quad::default()
+            },
+            Background::Gradient(fade.into()),
+        );
         if left == 0.0 {
             draw(renderer);
         } else {

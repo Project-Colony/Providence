@@ -7,7 +7,7 @@
 //! With `PROVIDENCE_RENDERER=wgpu`, the graphics card draws them.
 
 use super::driver::{Driver, with_globals};
-use super::home::{Listing, Panel, Rescue};
+use super::home::{HomeMessage, Listing, Panel, Rescue};
 use super::practice::PracticeMessage;
 use super::sample::{self, destination, entry, of_the_design, settings, status};
 use super::setup::{Counting, Drive, Setup, Step};
@@ -477,6 +477,7 @@ fn panels(shots: &Shots) {
     app.home.panel = Panel::LeftOut;
     shots.of("72-left-out", app);
     proof(shots);
+    several_problems(shots);
     sheet_asked(shots);
     let mut app = of_the_design();
     app.home.panel = Panel::Sheet;
@@ -609,6 +610,74 @@ fn proof(shots: &Shots) {
     });
     let app = nearly(1_400_000_000, Some(full.clone()), Panel::Proof);
     shots.of("68b-full", app);
+}
+
+/// More than one thing is wrong, or the timer is dead as well.
+fn several_problems(shots: &Shots) {
+    let two = |games: Option<Outcome>, blue: Option<Outcome>| {
+        let mut two = settings();
+        let kind = DiskKind::AlwaysPlugged;
+        let path = "/run/media/ada/Bleu/Providence";
+        two.destinations
+            .push(destination("blue", "Disque bleu", path, kind));
+        let mut history = sample::history();
+        let copied = Copy {
+            snapshot: "blue".into(),
+            ..Copy::default()
+        };
+        let old = sample::night(sample::date("2026-12-01"));
+        history.add(entry("blue", Task::Copy, old, Outcome::Copied(copied)));
+        let now = sample::now().timestamp();
+        for (id, outcome) in [("games", games), ("blue", blue)] {
+            if let Some(outcome) = outcome {
+                history.add(entry(id, Task::Copy, now, outcome));
+            }
+        }
+        status(two, history)
+    };
+    let lost = Outcome::Copied(Copy {
+        snapshot: "lost".into(),
+        files: 3761,
+        drops: vec![Drop {
+            path: "/home/ada/Photos".into(),
+            before: 8911,
+            after: 12,
+            since: sample::now().timestamp(),
+        }],
+        ..Copy::default()
+    });
+    shots.of(
+        "69-loss-and-late",
+        sample::app(two(Some(lost.clone()), None)),
+    );
+    let narrow = sample::app(two(Some(lost), None));
+    shots.sized("69b-loss-and-late-520", narrow, 520.0, 760.0);
+    shots.of("69c-safe-on-one", sample::app(two(None, None)));
+    let failed = |failure| Some(Outcome::Failed(failure));
+    let both = two(failed(Failure::ReadOnly), failed(Failure::DiskFull));
+    shots.of("69d-both-fail", sample::app(both));
+
+    let mut history = sample::history();
+    history.entries.truncate(58);
+    let mut dead = status(settings(), history.clone());
+    dead.timer = TimerState::Stopped;
+    shots.of("71b-timer-dead-and-late", sample::app(dead));
+    let mut new = settings();
+    new.destinations[0].added = sample::now().timestamp();
+    let mut waiting = status(new, History::default());
+    waiting.destinations[0].verdict.reason = Some(Failure::FoldersNotBack);
+    shots.of("44b-folders-not-back", sample::app(waiting));
+
+    // Half way: the banner grows for a fifth of a second.
+    colony_ui::set_reduced_motion(false);
+    let mut driver = Driver::new(of_the_design(), DESIGN);
+    // The bars of the timeline have risen by then.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    driver.redraw();
+    driver.send(Message::Home(HomeMessage::Panel(Panel::Proof)));
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    shots.save("70e-facts-half-open", &mut driver);
+    colony_ui::set_reduced_motion(true);
 }
 
 /// The question about the recovery sheet, two months later.

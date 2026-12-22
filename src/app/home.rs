@@ -4,7 +4,7 @@ use super::past::{self, Past};
 use super::ticks::Ticks;
 use super::{App, Message, Notice, pick};
 use crate::background::{self, Event};
-use crate::engine::history::{FolderCount, History, Task as Job};
+use crate::engine::history::{FolderCount, History, Outcome, Task as Job};
 use crate::engine::messages::Snapshot;
 use crate::engine::presence::Presence;
 use crate::engine::progress::{Activity, Amount};
@@ -17,7 +17,7 @@ use crate::engine::{Failure, Places, files, request, run};
 use crate::i18n::{t, t_with};
 use crate::ui::focus;
 use crate::wording::date;
-use crate::wording::state::{Mood, last_name};
+use crate::wording::state::{Mood, last_name, lower_first, timer_is_dead};
 use iced::advanced::widget::operation::scrollable::AbsoluteOffset;
 use iced::time::Instant;
 use iced::widget::operation;
@@ -73,6 +73,31 @@ pub struct Home {
     pub panel: Panel,
     /// Since when a copy that was asked for has not started yet.
     pub asked: Option<Instant>,
+    /// What the user asked for, until its result is known.
+    pub(super) awaited: Option<Awaited>,
+    /// The file whose old version is on its way back, as a path in the copy.
+    taking_back: Option<String>,
+}
+
+/// A task the user asked for, at these destinations.
+#[derive(Debug)]
+pub(super) struct Awaited {
+    ids: Vec<String>,
+    job: Job,
+    since: Timestamp,
+    /// Nothing was seen to start.
+    pub silent: bool,
+}
+
+impl Awaited {
+    pub fn new(ids: Vec<String>, job: Job) -> Self {
+        Self {
+            ids,
+            job,
+            since: Timestamp::now(),
+            silent: false,
+        }
+    }
 }
 
 impl Default for Home {
@@ -98,6 +123,8 @@ impl Default for Home {
             repositories: HashMap::new(),
             panel: Panel::None,
             asked: None,
+            awaited: None,
+            taking_back: None,
         }
     }
 }
@@ -492,6 +519,7 @@ impl App {
             HomeMessage::Asked(result) => {
                 if let Err(failure) = result {
                     self.home.asked = None;
+                    self.home.awaited = None;
                     self.notice = Some(Notice::failure(&failure));
                 }
                 Task::none()
@@ -731,6 +759,7 @@ impl App {
         if self.home.ticks.is_empty() || self.home.is_rescuing() {
             return Task::none();
         }
+        self.home.taking_back = None;
         let (Some(access), Some(copy), Some(day), Some(into)) = (
             self.access_shown(),
             self.home.past.copy(),
@@ -787,7 +816,33 @@ impl App {
         }
         let opened = self.open(parent(&path).map(str::to_string));
         self.tick(&path, NodeKind::File);
-        Task::batch([refreshed, opened, self.start_rescue()])
+        let started = self.start_rescue();
+        self.home.taking_back = Some(path);
+        Task::batch([refreshed, opened, started])
+    }
+
+    /// The file is in a new folder, like after any restore, and the other one is
+    /// still where it was.
+    fn say_where_it_goes(&mut self) {
+        let Some(path) = self.home.taking_back.take() else {
+            return;
+        };
+        let folder = parent(&path).map(repository::path_on_disk);
+        let folder = folder.unwrap_or_default().display().to_string();
+        let runs_alone = self
+            .status()
+            .is_some_and(|status| status.settings.automatic && !timer_is_dead(status));
+        let todo = if runs_alone {
+            "take_back_done_todo"
+        } else {
+            "take_back_done_by_hand"
+        };
+        let what = t_with("take_back_done", &[("name", last_name(&path))]);
+        self.notice = Some(Notice {
+            todo: Some(t_with(todo, &[("folder", &folder)])),
+            until: None,
+            ..Notice::information(&what)
+        });
     }
 
     /// The folder that will receive the new one: the one the user chose, the
@@ -809,6 +864,7 @@ impl App {
             Event::Progress(amount) => Rescue::Running(amount, cancel),
             Event::Done(Ok(done)) => {
                 self.home.ticks.clear();
+                self.say_where_it_goes();
                 Rescue::Done(done)
             }
             Event::Done(Err(unfinished)) if unfinished.failure == Failure::Stopped => {
@@ -830,6 +886,7 @@ impl App {
             return Task::none();
         }
         self.home.asked = Some(Instant::now());
+        self.home.awaited = Some(Awaited::new(ids.clone(), job));
         self.notice = None;
         let (last, others) = (last.clone(), others.to_vec());
         background::once(move || {
@@ -839,6 +896,62 @@ impl App {
             request::start(&places, &last, job)
         })
         .map(|result| HomeMessage::Asked(result).into())
+    }
+
+    /// Tells how a task the user asked for ended, when nothing else on the
+    /// screen does: waiting for a disk or for the keyring changes no state as
+    /// long as the last copy is recent.
+    pub(super) fn answer(&mut self) {
+        let Some(awaited) = self.home.awaited.take_if(|_| self.home.asked.is_none()) else {
+            return;
+        };
+        let Some(status) = self
+            .status()
+            .filter(|_| !matches!(self.activity, Activity::Running(_)))
+        else {
+            self.home.awaited = Some(awaited);
+            return;
+        };
+        let ended: Vec<_> = awaited
+            .ids
+            .iter()
+            .filter_map(|id| Some((id, status.history.last(id, awaited.job)?)))
+            .filter(|(_, entry)| entry.ended >= awaited.since)
+            .collect();
+        if ended.is_empty() {
+            if awaited.silent {
+                self.notice = Some(Notice {
+                    mood: Mood::Warning,
+                    what: t("not_started").to_string(),
+                    todo: Some(t("not_started_todo").to_string()),
+                    detail: None,
+                    until: None,
+                });
+            } else {
+                // Read before the pass wrote it down.
+                self.home.awaited = Some(awaited);
+            }
+            return;
+        }
+        let waits = ended.into_iter().find_map(|(id, entry)| {
+            let name = &status.settings.destination(id)?.name;
+            match &entry.outcome {
+                Outcome::Failed(failure) if failure.is_wait() => Some((name, failure)),
+                _ => None,
+            }
+        });
+        if let Some((name, failure)) = waits {
+            self.notice = Some(if *failure == Failure::Stopped {
+                Notice::information(t("failure_stopped"))
+            } else {
+                let notice = Notice::failure(failure);
+                Notice {
+                    mood: Mood::Warning,
+                    what: format!("{name}\u{a0}: {}", lower_first(&notice.what)),
+                    ..notice
+                }
+            });
+        }
     }
 
     /// The name of the open folder and of those around it, from the first

@@ -199,7 +199,7 @@ fn folder_card<'a>(look: &Look, setup: &Setup, folder: &Path) -> Element<'a, Mes
     let card = CardFace {
         kind: Kind::Folder,
         card: match (chosen, is_absent) {
-            (true, true) => Card::Missing,
+            (true, true) => Card::ChosenAway,
             (true, false) => Card::Chosen,
             (false, true) => Card::Apart,
             (false, false) => Card::Plain,
@@ -210,7 +210,7 @@ fn folder_card<'a>(look: &Look, setup: &Setup, folder: &Path) -> Element<'a, Mes
             .to_string_lossy()
             .into_owned(),
         below,
-        below_color: (chosen && is_absent).then_some(look.warning),
+        below_color: None,
     };
     let message = SetupMessage::Toggle(folder.to_path_buf());
     let mut hint = folder.display().to_string();

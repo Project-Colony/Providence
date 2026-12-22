@@ -8,9 +8,10 @@ use crate::app::home::{HomeMessage, Panel};
 use crate::app::sheet::SheetMessage;
 use crate::app::{App, Message};
 use crate::engine::due::{self, State};
-use crate::engine::history::{Copy, Different, Outcome, Task as Job};
+use crate::engine::history::{Copy, Different, Entry, Outcome, Task as Job};
 use crate::engine::progress::Activity;
 use crate::engine::repository::PARTS;
+use crate::engine::schedule::TimerState;
 use crate::engine::settings::DiskKind;
 use crate::engine::status::{DestinationStatus, Status};
 use crate::engine::{Failure, practice, room};
@@ -54,15 +55,6 @@ pub fn view<'a>(app: &'a App, look: &Look, size: Size) -> Element<'a, Message> {
         .width(Length::Fill)
         .style(move |_theme: &Theme| container::Style {
             background: Some(fill.into()),
-            shadow: iced::Shadow {
-                color: Color {
-                    a: 0.2,
-                    ..Color::BLACK
-                },
-                // Low enough to leave the banner above it alone.
-                offset: iced::Vector::new(0.0, 5.0),
-                blur_radius: 5.0,
-            },
             ..container::Style::default()
         })
         .into()
@@ -103,7 +95,7 @@ fn destination<'a>(
     };
 
     let block = column![head, facts(app, look, status, one, narrow)]
-        .push(problem(look, one))
+        .push(problem(look, status, one))
         .extend(gone(app, look, one, narrow))
         .extend(different(app, look, one, narrow))
         .extend(missing(look, one, narrow))
@@ -211,12 +203,16 @@ fn last_test(app: &App, status: &Status, one: &DestinationStatus) -> Fact {
         return Fact::new("fact_test", t("never"));
     };
     let mut parts = vec![count("test_files", test.files)];
-    if test.compared > 0 {
-        parts.push(count("test_compared", test.compared));
-    }
-    if test.from_oldest > 0 {
-        parts.push(count("test_oldest", test.from_oldest));
-    }
+    // They add up to the first number, except the last one.
+    let numbers = [
+        ("test_compared", test.compared),
+        ("test_different", test.different.len() as u64),
+        ("test_changed", test.changed_since()),
+        ("test_recent", test.recent),
+        ("test_oldest", test.from_oldest),
+    ];
+    let known = numbers.into_iter().filter(|(_, number)| *number > 0);
+    parts.extend(known.map(|(key, number)| count(key, number)));
     Fact::new("fact_test", date::ago(ended, &app.now)).note(parts.join(", "))
 }
 
@@ -234,13 +230,21 @@ fn last_check(app: &App, status: &Status, one: &DestinationStatus) -> Fact {
 }
 
 fn next_copy(app: &App, status: &Status, one: &DestinationStatus) -> Fact {
+    let is_dead = state::timer_is_dead(status);
+    let is_due = one.next_copy.is_none_or(|day| day <= app.now.date());
     let next = match one.next_copy {
-        _ if !status.settings.automatic => "next_by_hand",
-        None => "next_plugged",
-        Some(day) if day <= app.now.date() => "next_hour",
-        Some(_) => "tomorrow",
+        _ if !status.settings.automatic || status.timer == TimerState::Unsupported => {
+            "next_by_hand"
+        }
+        _ if is_dead => "next_repair",
+        Some(_) if !is_due => "tomorrow",
+        Some(_) if app.is_here(&one.destination.id) => "next_hour",
+        _ => "next_plugged",
     };
-    Fact::new("fact_next", t(next))
+    Fact {
+        warns: next == "next_repair",
+        ..Fact::new("fact_next", t(next))
+    }
 }
 
 fn room_left(app: &App, status: &Status, one: &DestinationStatus) -> Fact {
@@ -295,9 +299,13 @@ fn last_error(app: &App, status: &Status, one: &DestinationStatus) -> Fact {
 }
 
 /// Why the state is not green, and what to do.
-fn problem<'a>(look: &Look, one: &DestinationStatus) -> Option<Element<'a, Message>> {
+fn problem<'a>(
+    look: &Look,
+    status: &Status,
+    one: &DestinationStatus,
+) -> Option<Element<'a, Message>> {
     let failure = one.verdict.reason.as_ref()?;
-    let explanation = explain(failure);
+    let explanation = state::explain_for(status, failure);
     let color = match one.verdict.state {
         State::Failed => look.error,
         _ => look.warning,
@@ -319,9 +327,15 @@ fn problem<'a>(look: &Look, one: &DestinationStatus) -> Option<Element<'a, Messa
         ),
     ]
     .spacing(look.gap(3.0));
-    let copy = explanation.detail.map(|detail| {
-        let message = Some(Message::CopyText(detail));
-        pieces::button_on(look, t("copy_details"), message, look.surface)
+    // A command is to be run, and everything else to be reported.
+    let command = matches!(failure, Failure::NotAllowed { .. })
+        .then_some(explanation.detail)
+        .flatten()
+        .map(|command| ("copy_command", command));
+    let copy = command.or_else(|| Some(("copy_details", report(status, one, failure)?)));
+    let copy = copy.map(|(label, text)| {
+        let message = Some(Message::CopyText(text));
+        pieces::button_on(look, t(label), message, look.surface)
     });
     // Only the user has the other copy of this password.
     let retype = matches!(failure, Failure::PasswordMissing | Failure::WrongPassword).then(|| {
@@ -356,6 +370,16 @@ fn problem<'a>(look: &Look, one: &DestinationStatus) -> Option<Element<'a, Messa
         .wrap()
         .vertical_spacing(look.gap(8.0));
     Some(column![lines, buttons].spacing(look.gap(8.0)).into())
+}
+
+/// The error on the screen with its date, its disk and its task. Waiting for a
+/// disk is no error.
+fn report(status: &Status, one: &DestinationStatus, failure: &Failure) -> Option<String> {
+    let id = &one.destination.id;
+    let is_it =
+        |entry: &&Entry| matches!(&entry.outcome, Outcome::Failed(other) if other == failure);
+    let entry = status.history.of(id).find(is_it)?;
+    (!failure.is_wait()).then(|| state::details(&one.destination, entry, failure))
 }
 
 /// Something to know about the copies: what, what to do, and the buttons that
@@ -541,7 +565,9 @@ fn actions<'a>(
     status: &Status,
     one: &DestinationStatus,
 ) -> Element<'a, Message> {
+    let is_here = app.is_here(&one.destination.id);
     let free = !matches!(app.activity, Activity::Running(_)) && app.home.asked.is_none();
+    let free = free && is_here;
     let id = &one.destination.id;
     let has_copy = one.last_copy.is_some();
     let button = |key: &str, message: Option<Message>| {
@@ -550,7 +576,11 @@ fn actions<'a>(
     let ask = |key: &str, job: Job, possible: bool| {
         let message = HomeMessage::Ask(id.clone(), job).into();
         let button = button(key, (free && possible).then_some(message));
-        let what = t_with(&format!("{key}_what"), &[("parts", &PARTS.to_string())]);
+        let what = if is_here {
+            t_with(&format!("{key}_what"), &[("parts", &PARTS.to_string())])
+        } else {
+            t("disk_first").to_string()
+        };
         pieces::with_tip(look, button, what)
     };
     // The error of today has its own button, under what to do about it.
@@ -561,11 +591,7 @@ fn actions<'a>(
         button("copy_error", Some(Message::CopyText(details)))
     });
     row([
-        button(
-            "copy_now",
-            free.then(|| HomeMessage::Ask(id.clone(), Job::Copy).into()),
-        )
-        .into(),
+        ask("copy_now", Job::Copy, true),
         ask("test_now", Job::RestoreTest, has_copy),
         ask("check_now", Job::ReadCheck, has_copy),
         button("sheet_open", Some(SheetMessage::Load(id.clone()).into())).into(),
@@ -591,7 +617,7 @@ fn automatic<'a>(app: &App, look: &Look, status: &Status, fill: Color) -> Elemen
         None if dead => t("timer_silent").to_string(),
         None => t("automatic_on").to_string(),
     };
-    let supported = status.timer != crate::engine::schedule::TimerState::Unsupported;
+    let supported = status.timer != TimerState::Unsupported;
     let repair = (dead && supported).then(|| {
         let message = Some(CopiesMessage::Repair.into());
         pieces::button_on(look, t("repair"), message, look.surface)

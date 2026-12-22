@@ -147,6 +147,8 @@ pub enum Card {
     Apart,
     /// Dashed in the colour of a warning.
     Missing,
+    /// Chosen, and not on this computer: dashed, with the tick.
+    ChosenAway,
 }
 
 /// What the card is the picture of.
@@ -168,7 +170,7 @@ pub fn card(frame: &mut Frame, look: &Look, kind: Kind, card: Card, crowded: boo
     let resting = match card {
         Card::Chosen => look.safe,
         Card::Plain => look.surface,
-        Card::Apart | Card::Missing => look.ground,
+        Card::Apart | Card::Missing | Card::ChosenAway => look.ground,
     };
     let strength = if status.pressed {
         0.16
@@ -178,6 +180,7 @@ pub fn card(frame: &mut Frame, look: &Look, kind: Kind, card: Card, crowded: boo
     let fill = super::look::mix(resting, look.ink, strength);
     let edge = match card {
         Card::Chosen => fill,
+        Card::ChosenAway => look.safe,
         Card::Missing => look.warning,
         // Dashes need more colour than a line to be seen as much.
         Card::Apart => super::look::mix(look.line, look.muted, 0.6 + 0.4 * status.hover),
@@ -191,7 +194,7 @@ pub fn card(frame: &mut Frame, look: &Look, kind: Kind, card: Card, crowded: boo
         &outline,
         Stroke {
             line_dash: match card {
-                Card::Apart | Card::Missing => LineDash {
+                Card::Apart | Card::Missing | Card::ChosenAway => LineDash {
                     segments: &[6.0, 5.0],
                     offset: 0,
                 },
@@ -237,7 +240,12 @@ pub fn card(frame: &mut Frame, look: &Look, kind: Kind, card: Card, crowded: boo
         Kind::Disk | Kind::Folder => {}
     }
 
-    if card == Card::Chosen {
+    if matches!(card, Card::Chosen | Card::ChosenAway) {
+        let ink = if card == Card::Chosen {
+            look.on(fill)
+        } else {
+            look.safe
+        };
         let (y, part) = if crowded { (21.0, 0.6) } else { (22.0, 1.0) };
         let x = size.width - 8.0 - 20.0 * part;
         let tick = polyline(&[
@@ -248,7 +256,7 @@ pub fn card(frame: &mut Frame, look: &Look, kind: Kind, card: Card, crowded: boo
         frame.stroke(
             &tick,
             Stroke::default()
-                .with_color(look.on(fill))
+                .with_color(ink)
                 .with_width(3.5 * part.sqrt() * scale),
         );
     }

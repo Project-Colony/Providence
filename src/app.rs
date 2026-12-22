@@ -448,6 +448,7 @@ impl App {
         if matches!(self.page, Page::Setup(_)) {
             return Task::none();
         }
+        self.answer();
         let mut tasks = vec![self.refresh_past()];
         let ids = self.unread_repositories(before);
         tasks.push(self.read_repositories(ids));
@@ -535,6 +536,9 @@ impl App {
             .home
             .asked
             .is_some_and(|asked| asked.elapsed() > PATIENCE);
+        if silent && let Some(awaited) = &mut self.home.awaited {
+            awaited.silent = true;
+        }
         if ended || silent {
             self.home.asked = None;
             self.home.stale = true;
@@ -578,10 +582,18 @@ impl App {
             } => key_message(&key, physical_key, modifiers),
             _ => None,
         });
+        // The open proof asks for the disks that are away. Their buttons must
+        // follow when one is plugged in.
+        let is_watched = self.home.panel == Panel::Proof
+            && self.status().is_some_and(|status| {
+                let mut all = status.destinations.iter();
+                !all.all(|one| self.is_here(&one.destination.id))
+            });
+        let pace = if is_watched { 3 } else { 60 };
         Subscription::batch([
             keys,
             time::every(Duration::from_millis(500)).map(|_| Message::Look),
-            time::every(Duration::from_secs(60)).map(|_| Message::Minute),
+            time::every(Duration::from_secs(pace)).map(|_| Message::Minute),
             window::close_requests().map(Message::Close),
         ])
     }
