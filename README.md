@@ -9,7 +9,7 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20windows%20%7C%20macOS-lightgrey)](#installation)
 
-<img src="assets/screenshots/main.png" alt="The window: a green banner that says the files are safe, five folders as they were on 12 December, two of them ticked, and a timeline with one bar for each day.">
+<img src="assets/screenshots/main.png" alt="The window: a green banner that says the files are safe, five folders as they were on 12 December, two of them ticked, a dashed card for what is not in the copy, and a timeline with one bar for each day.">
 
 Providence copies the folders you choose to another disk, every day, encrypted.
 Its window tells whether your files are safe and when that was last checked.
@@ -135,6 +135,8 @@ There is no copy to a server, and no removal of old copies: a disk that fills up
 has to be replaced or completed by another one.
 
 <img src="assets/screenshots/proof.png" alt="The banner opened over the folders: for the disk Jeux, the dates of the last copy, restore test and read check, the next copy, 145 GB free, the recovery sheet checked 22 days ago and no error, with four buttons.">
+
+<img src="assets/screenshots/outside.png" alt="The page of what is not in the copy: dashed cards for the folders never chosen, other disks, links and exclusions, each with its size. The downloads are chosen, with the reason and the size on the right under the button Protect this place.">
 
 <img src="assets/screenshots/recovery-sheet.png" alt="The last step of the setup: a sheet with the password, the address of the copies and four numbered instructions with restic commands. On the right, the password is being typed back and the third group is reported as different.">
 
