@@ -201,20 +201,29 @@ impl OnePass<'_> {
         &mut self,
         destination: &Destination,
         task: Task,
-        repository: &mut Option<Repository>,
+        open_repository: &mut Option<Repository>,
     ) -> io::Result<()> {
         let started = Timestamp::now();
         let mut reporter = Reporter::start(self.places, &destination.id, task, started);
         tracing::info!("{task:?} on {} starts", destination.path.display());
 
-        let result = match repository.take() {
+        let result = match open_repository.take() {
             Some(open) => Ok(open),
             None => open(self.places, self.settings, destination, self.cancel),
         }
         .and_then(|open| {
             let result = self.perform(destination, task, &open, &mut reporter);
-            *repository = Some(open);
+            *open_repository = Some(open);
             result
+        })
+        .map_err(|failure| {
+            // A disk unplugged in the middle makes restic report missing
+            // files, which would pass for a damaged repository.
+            if !failure.is_wait() && !repository::is_present(&destination.path) {
+                Failure::DestinationAbsent
+            } else {
+                failure
+            }
         });
         match &result {
             Ok(_) => tracing::info!("{task:?} done"),

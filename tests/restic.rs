@@ -432,6 +432,23 @@ fn an_absent_disk_waits_and_receives_nothing() {
 }
 
 #[test]
+fn a_disk_unplugged_during_a_check_is_absent_and_not_damaged() {
+    let mut world = World::ready();
+    world.copy();
+    let (disk, drawer) = (world.path("disk"), world.path("drawer"));
+    world.wrap_restic(&format!(
+        "case \"$*\" in *' check '*) mv '{}' '{}'; exit 1;; esac\nexec \"$RESTIC\" \"$@\"",
+        disk.display(),
+        drawer.display()
+    ));
+
+    let check = world.perform(Task::ReadCheck);
+
+    assert_eq!(check, Outcome::Failed(Failure::DestinationAbsent));
+    assert_eq!(world.state(), State::UpToDate);
+}
+
+#[test]
 fn another_disk_at_the_same_place_is_refused() {
     let world = World::ready();
     let mut other = World::ready();
