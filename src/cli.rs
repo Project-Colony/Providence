@@ -1,9 +1,9 @@
 //! The command line: `providence run`, `providence status` and the options.
 
 use crate::engine::due::State;
-use crate::engine::run::{self, Pass};
+use crate::engine::run::{self, Pass, Session};
 use crate::engine::status::Status;
-use crate::engine::{Failure, Places, keyring, notice};
+use crate::engine::{Failure, Places, keyring, notice, playing};
 use crate::i18n::{self, t_with};
 use crate::{NAME, logging, preferences, wording};
 use std::ffi::OsString;
@@ -93,7 +93,11 @@ fn speak_the_chosen_language() {
 
 fn run() -> Result<Pass, Failure> {
     keyring::connect();
-    run::run(&Places::of_user()?, &notice::show)
+    let session = Session {
+        notify: &notice::show,
+        is_playing: &playing::is_playing,
+    };
+    run::run(&Places::of_user()?, session)
 }
 
 fn exit_code_of_run(result: Result<Pass, Failure>) -> ExitCode {

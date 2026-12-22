@@ -4,6 +4,7 @@ use super::disk;
 use super::failure::Failure;
 use super::messages::ErrorLine;
 use super::password::Password;
+use super::unread::{Reason, Unread};
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -160,7 +161,7 @@ const KEPT_LINES: usize = 20;
 #[derive(Debug, Default)]
 pub struct Errors {
     /// The files it could not read or write, the first [`NAMED_FILES`].
-    pub files: Vec<String>,
+    pub files: Vec<Unread>,
     /// How many there were in all.
     pub file_count: u64,
     /// Everything else, one line each, the last [`KEPT_LINES`].
@@ -205,7 +206,11 @@ impl Errors {
             Ok(ErrorLine::Error { error, item, .. }) if !item.is_empty() => {
                 self.file_count += 1;
                 if self.files.len() < NAMED_FILES {
-                    self.files.push(item);
+                    self.files.push(Unread {
+                        reason: Reason::of(&item, &error.message),
+                        path: item,
+                        since: None,
+                    });
                 }
                 error.message
             }

@@ -132,7 +132,10 @@ pub fn restore(
             ),
             Err(error) => (error.into(), Vec::new()),
         },
-        Ok(ending) => (ending.failure(), ending.errors.files),
+        Ok(ending) => {
+            let files = ending.errors.files.iter().map(|one| one.path.clone());
+            (ending.failure(), files.collect())
+        }
         Err(failure) => (failure, Vec::new()),
     };
 

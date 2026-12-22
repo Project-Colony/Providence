@@ -26,8 +26,9 @@ const SHARE: u64 = BYTES / FILES as u64;
 pub struct Plan<'a> {
     /// The copy to test, the last one.
     pub snapshot: &'a str,
-    /// The chosen folders in it. Each one that holds a file gives one.
-    pub folders: Vec<&'a str>,
+    /// The chosen folders in it, and the saves of all games as one. Each that
+    /// holds a file gives one.
+    pub folders: Vec<Vec<&'a str>>,
     /// What the last test found different, looked at again.
     pub different: Vec<Different>,
     /// The changes the user finds normal, and when they said so.
@@ -48,7 +49,7 @@ impl<'a> Plan<'a> {
     ) -> Self {
         Self {
             snapshot: &copy.snapshot,
-            folders: copy.folders.iter().map(|one| one.path.as_str()).collect(),
+            folders: folders(copy),
             different: history.different(destination).to_vec(),
             accepted: &settings.accepted_changes,
             now,
@@ -63,6 +64,20 @@ impl<'a> Plan<'a> {
             .iter()
             .find(|one| one.path == path && !one.is_accepted(self.accepted))
     }
+}
+
+fn folders(copy: &Copy) -> Vec<Vec<&str>> {
+    let paths = |of_games: bool| {
+        let folders = copy.folders.iter();
+        folders
+            .filter(move |one| one.game.is_some() == of_games)
+            .map(|one| one.path.as_str())
+    };
+    let games: Vec<&str> = paths(true).collect();
+    paths(false)
+        .map(|path| vec![path])
+        .chain((!games.is_empty()).then_some(games))
+        .collect()
 }
 
 /// Restores the sample into `folder`, which is emptied before and after: the
@@ -153,7 +168,7 @@ fn pick(
             return;
         }
         for (folder, share) in plan.folders.iter().zip(&mut of_folders) {
-            if luck.is_ok() && is_inside(&node.path, folder) {
+            if luck.is_ok() && folder.iter().any(|one| is_inside(&node.path, one)) {
                 luck = share.offer(&node);
             }
         }

@@ -9,11 +9,12 @@ use super::history::{Copy, Different, History, Task};
 use super::places::Places;
 use super::presence::{self, Gone, Presence};
 use super::progress::{self, Activity};
-use super::repository;
-use super::run::Heartbeat;
+use super::run::{Departure, Heartbeat};
 use super::schedule::{Schedule, TimerState};
 use super::settings::{Destination, Settings};
+use super::sources;
 use super::uptime::Awake;
+use super::volume::Devices;
 use jiff::civil::Date;
 use jiff::{Timestamp, ZonedDateTime};
 use serde::Serialize;
@@ -32,14 +33,18 @@ pub struct Status {
     pub silent: bool,
     /// One per ready destination, in the order of the settings.
     pub destinations: Vec<DestinationStatus>,
+    /// The copies that wait for the end of a game, by destination.
+    pub put_off: BTreeMap<String, Timestamp>,
+    /// How each disk was left after its last copy.
+    pub left: BTreeMap<String, Departure>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DestinationStatus {
     pub destination: Destination,
     pub verdict: Verdict,
-    /// The last copy that was made, and when. Without the losses of files the
-    /// user accepted.
+    /// The last copy that was made, and when. Without the losses, the changes
+    /// and the unread files the user accepted.
     pub last_copy: Option<(Timestamp, Copy)>,
     /// Copies were made there from here, even if none is left.
     pub had_copies: bool,
@@ -66,7 +71,7 @@ impl DestinationStatus {
         looks: &BTreeMap<String, Presence>,
         now: &ZonedDateTime,
     ) -> Vec<Self> {
-        let folders = repository::expected(settings);
+        let folders = sources::expected(settings);
         let all = history;
         let history = presence::still_there(history, looks);
         settings
@@ -112,6 +117,12 @@ impl DestinationStatus {
                 let mut copy = copy.clone();
                 copy.drops
                     .retain(|drop| !drop.is_accepted(&settings.accepted_drops));
+                copy.upheavals
+                    .retain(|one| !one.is_accepted(&settings.accepted_upheavals));
+                let named = copy.unread.len();
+                copy.unread
+                    .retain(|one| !one.is_accepted(&settings.accepted_unread));
+                copy.unread_count -= (named - copy.unread.len()) as u64;
                 (at, copy)
             }),
             had_copies: history.last_copy(id).is_some(),
@@ -132,7 +143,8 @@ impl DestinationStatus {
     /// read, a folder that is gone or lost most of its files, older copies that
     /// disappeared, files that changed behind their dates.
     pub fn needs_attention(&self) -> bool {
-        let is_partial = |copy: &Copy| copy.is_partial() || !copy.drops.is_empty();
+        let is_partial =
+            |copy: &Copy| copy.is_partial() || !copy.drops.is_empty() || !copy.upheavals.is_empty();
         !self.gone.is_empty()
             || !self.different.is_empty()
             || self
@@ -155,7 +167,8 @@ impl Status {
         now: &ZonedDateTime,
         timer: TimerState,
     ) -> Result<Self, Failure> {
-        let settings = Settings::load(places)?;
+        let mut settings = Settings::load(places)?;
+        Devices::default().follow(&mut settings);
         let mut history: History = super::files::read(&places.history())?;
         let activity = progress::activity(places);
         if let Activity::CutShort(running) = &activity {
@@ -171,6 +184,8 @@ impl Status {
             silent: !matches!(activity, Activity::Running(_))
                 && heartbeat.is_silent(now.timestamp(), Awake::now().as_ref()),
             last_pass: heartbeat.last_pass,
+            put_off: heartbeat.put_off,
+            left: heartbeat.left,
             history: presence::still_there(&history, &looks),
             settings,
             activity,
@@ -233,6 +248,12 @@ impl Status {
                             .flat_map(|(_, copy)| &copy.drops)
                             .map(|drop| drop.path.as_str())
                             .collect(),
+                        folders_changed_at_once: copy
+                            .iter()
+                            .flat_map(|(_, copy)| &copy.upheavals)
+                            .map(|one| one.path.as_str())
+                            .collect(),
+                        waits_for_game: self.put_off.contains_key(&status.destination.id),
                         last_restore_test: status.last_restore_test,
                         last_read_check: status.last_read_check,
                         last_seen: status.last_seen,
@@ -283,6 +304,8 @@ struct ReportDestination<'a> {
     missing_folders: &'a [String],
     folders_not_copied: Vec<&'a str>,
     folders_that_shrank: Vec<&'a str>,
+    folders_changed_at_once: Vec<&'a str>,
+    waits_for_game: bool,
     last_restore_test: Option<Timestamp>,
     last_read_check: Option<Timestamp>,
     last_seen: Option<Timestamp>,
@@ -318,6 +341,7 @@ mod tests {
             repository: Some("r".into()),
             sheet_confirmed: true,
             practice: Default::default(),
+            volume: None,
         };
         let settings = Settings {
             folders: vec!["/home/ada/Docs".into()],
@@ -336,6 +360,7 @@ mod tests {
                     before: 10,
                     after: 1,
                     since: "2026-12-10T08:00:00Z".parse().unwrap(),
+                    game: None,
                 }],
                 ..Copy::default()
             }),
@@ -382,6 +407,7 @@ mod tests {
                 repository: Some("r".into()),
                 sheet_confirmed: true,
                 practice: Default::default(),
+                volume: None,
             }],
             ..Settings::default()
         }
@@ -424,8 +450,8 @@ mod tests {
             r#"[{"destination":"d","task":"copy","started":"2026-12-09T08:00:00Z",
                 "ended":"2026-12-09T08:01:00Z","outcome":{"copied":{"snapshot":"s","files":4,
                 "bytes":10,"changed_files":1,"added_bytes":5,
-                "folders":[{"path":"/home/ada/Docs","files":4,"bytes":10}],"unread":[],
-                "unread_count":0,"missing":[],"nothing_from":[],"drops":[]}},"attempts":1},
+                "folders":[{"path":"/home/ada/Docs","files":4,"bytes":10}],"unread":["/home/ada/Docs/lock"],
+                "unread_count":1,"missing":[],"nothing_from":[],"drops":[]}},"attempts":1},
                 {"destination":"d","task":"restore_test","started":"2026-12-10T08:00:00Z",
                 "ended":"2026-12-10T08:01:00Z","outcome":{"tested":{"files":4,"bytes":10,
                 "compared":4}},"attempts":1},
@@ -446,6 +472,10 @@ mod tests {
         assert_eq!(one.last_copy.as_ref().unwrap().1.taken_on_disk(), 5);
         let seen = one.last_seen.unwrap().to_string();
         assert_eq!(seen, "2026-12-10T08:03:00Z", "the last success there");
+        assert_eq!(
+            one.last_copy.as_ref().unwrap().1.unread[0].path,
+            "/home/ada/Docs/lock"
+        );
         assert!(one.gone.is_empty() && one.different.is_empty() && !status.silent);
         assert_eq!(one.destination.practice, Default::default());
         // Red until the test is made again, which is at once.

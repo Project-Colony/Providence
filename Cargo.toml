@@ -45,6 +45,9 @@ rustix = { version = "1.1.6", features = ["fs", "process", "time"] }
 # Scheduled copies, and so their notifications, exist on Linux only.
 [target.'cfg(target_os = "linux")'.dependencies]
 notify-rust = "4.19.0"
+# Mounts and unmounts a removable disk, through udisks. Already in the tree
+# through notify-rust and keyring.
+zbus = "6.6.0"
 
 [dev-dependencies]
 # The tests draw the window without a display, press its keys and save it as a

@@ -5,6 +5,7 @@ pub mod copies;
 #[cfg(test)]
 pub(crate) mod driver;
 pub mod home;
+pub mod outside;
 pub mod past;
 mod pick;
 pub mod practice;
@@ -23,13 +24,17 @@ use crate::engine::caches::Scan;
 use crate::engine::disk::Space;
 use crate::engine::due;
 use crate::engine::history::Task as Job;
+use crate::engine::outside::{Place, Sizes, Surroundings};
+use crate::engine::presence::Presence;
 use crate::engine::progress::{self, Activity};
 use crate::engine::repository;
+use crate::engine::request::Request;
 use crate::engine::restore::Unfinished;
 use crate::engine::schedule::Schedule;
-use crate::engine::settings::Settings;
+use crate::engine::settings::{Destination, Settings};
 use crate::engine::status::Status;
-use crate::engine::{Failure, Places, disk, files, keyring};
+use crate::engine::volume::{Devices, Standing, Volume};
+use crate::engine::{Failure, Places, disk, files, keyring, sources};
 use crate::i18n::{self, t, t_with};
 use crate::preferences::{self, Language, Prefs};
 use crate::ui::focus;
@@ -42,7 +47,8 @@ use home::{Home, HomeMessage, Panel};
 use iced::keyboard::{self, Key, key::Named};
 use iced::time::{self, Duration, Instant};
 use iced::{Element, Subscription, Task, Theme, window};
-use jiff::ZonedDateTime;
+use jiff::{Timestamp, ZonedDateTime};
+use outside::{Outside, OutsideMessage};
 use practice::{PracticeMessage, PracticeView};
 use setup::{Setup, SetupMessage};
 use sheet::{SheetMessage, SheetView};
@@ -76,6 +82,8 @@ pub struct App {
     pub activity: Activity,
     pub around: Around,
     pub home: Home,
+    /// What is chosen on the page of what is not in the copies.
+    pub outside: Outside,
     /// The recovery sheet on the screen.
     pub sheet: Option<SheetView>,
     /// The password of a sheet, typed to prove that it can be read.
@@ -94,15 +102,27 @@ pub enum Page {
 /// window if it were asked while drawing.
 #[derive(Debug, Clone, Default)]
 pub struct Around {
-    /// The caches the last copy left out.
+    /// What the last copy met in the chosen folders.
     pub scan: Scan,
     /// The chosen folders that are not there.
     pub gone: HashSet<PathBuf>,
-    /// The size of the disk of each destination and what is free, by id.
+    /// Everything that is not in the copies.
+    pub outside: Vec<Place>,
+    /// The disk that receives the copies and holds the games too, by its name.
+    pub games_beside: Option<String>,
+    /// The names of the games of this computer, by the path of their saves
+    /// inside a copy.
+    pub games: HashMap<String, String>,
+    /// The size of the disk of each destination and what is free, by id. The
+    /// last one known for a disk that is not there.
     pub space: HashMap<String, Space>,
     /// The destinations whose copies are there, by id. `None` before the first
     /// reading.
     pub here: Option<HashSet<String>>,
+    /// Where the disks of the others are, by id.
+    pub standing: HashMap<String, Standing>,
+    /// The file systems the settings do not know yet, by id.
+    pub volumes: Vec<(String, Volume)>,
 }
 
 impl Around {
@@ -113,7 +133,48 @@ impl Around {
         });
         let folders = settings.map_or(&[][..], |settings| &settings.folders);
         let destinations = settings.map_or(&[][..], |settings| &settings.destinations);
+        let surroundings = Surroundings::now();
+        let is_here = |one: &Destination| repository::is_present(&one.path);
+        let devices = Devices::default();
+        let saves = &surroundings.steam.saves;
+        let disks_of_games: HashSet<String> = saves
+            .iter()
+            .map(|one| &one.library)
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .filter_map(|library| Some(disk::of(library)?.name))
+            .collect();
+        let shares_a_disk = |one: &&Destination| {
+            disk::of(&one.path).is_some_and(|disk| disks_of_games.contains(&disk.name))
+        };
         Self {
+            outside: settings.map_or_else(Vec::new, |settings| {
+                let sizes = Sizes::load(places);
+                let now = Timestamp::now();
+                crate::engine::outside::list(settings, &surroundings, &scan, &sizes, now)
+            }),
+            games_beside: destinations
+                .iter()
+                .find(shares_a_disk)
+                .map(|one| one.name.clone()),
+            games: saves
+                .iter()
+                .map(|one| (repository::path_in_copy(&one.path), one.game.clone()))
+                .collect(),
+            standing: destinations
+                .iter()
+                .filter(|one| !is_here(one))
+                .filter_map(|one| Some((one.id.clone(), devices.standing(one.volume.as_ref()?))))
+                .collect(),
+            volumes: destinations
+                .iter()
+                .filter(|one| one.is_ready() && is_here(one))
+                .filter_map(|one| {
+                    let now = devices.volume_of(&one.path)?;
+                    let is_known = one.volume.as_ref().is_some_and(|old| old.is_same(&now));
+                    (!is_known).then(|| (one.id.clone(), now))
+                })
+                .collect(),
             scan,
             gone: folders
                 .iter()
@@ -122,12 +183,16 @@ impl Around {
                 .collect(),
             space: destinations
                 .iter()
-                .filter_map(|one| Some((one.id.clone(), disk::space(&one.path)?)))
+                .filter_map(|one| {
+                    let now = is_here(one).then(|| disk::space(&one.path)).flatten();
+                    let seen = || Presence::load(places, &one.id)?.space;
+                    Some((one.id.clone(), now.or_else(seen)?))
+                })
                 .collect(),
             here: Some(
                 destinations
                     .iter()
-                    .filter(|one| repository::is_present(&one.path))
+                    .filter(|one| is_here(one))
                     .map(|one| one.id.clone())
                     .collect(),
             ),
@@ -220,6 +285,7 @@ pub enum Message {
     /// Looks at the work under way.
     Look,
     Home(HomeMessage),
+    Outside(OutsideMessage),
     /// A key that acts on the main screen, wherever the user is.
     Shortcut(HomeMessage),
     Setup(Box<SetupMessage>),
@@ -250,6 +316,7 @@ impl Default for App {
             activity: Activity::Idle,
             around: Around::default(),
             home: Home::default(),
+            outside: Outside::default(),
             sheet: None,
             practice: None,
             notice: None,
@@ -338,7 +405,7 @@ impl App {
             Message::Read(result, around) => {
                 let before = std::mem::replace(&mut self.around, *around);
                 let followed = self.follow(result, before.here.as_ref());
-                return Task::batch([followed, self.welcome(&before)]);
+                return Task::batch([followed, self.welcome(&before), self.learn_volumes()]);
             }
             Message::Minute => return self.read_status(),
             Message::Again => {
@@ -348,10 +415,15 @@ impl App {
             Message::Close(id) => return self.close(id),
             Message::Look => return self.look(),
             Message::Home(message) => return self.update_home(message),
+            Message::Outside(message) => return self.update_outside(message),
             Message::Shortcut(message) => {
                 let is_on_screen = matches!(self.page, Page::Home)
                     && !self.preferences_open
-                    && (self.home.panel == Panel::None || matches!(message, HomeMessage::Panel(_)));
+                    && match self.home.panel {
+                        Panel::None => true,
+                        Panel::Outside if matches!(message, HomeMessage::Up) => true,
+                        _ => matches!(message, HomeMessage::Panel(_)),
+                    };
                 if is_on_screen {
                     return self.update_home(message);
                 }
@@ -394,6 +466,8 @@ impl App {
                 setup.caches_open = false;
             }
             Task::none()
+        } else if self.home.panel == Panel::Outside {
+            self.update(HomeMessage::Up.into())
         } else if self.home.panel != Panel::None {
             self.home.panel = Panel::None;
             self.sheet = None;
@@ -466,20 +540,39 @@ impl App {
         if matches!(self.page, Page::Setup(_)) || self.home.asked.is_some() {
             return Task::none();
         }
-        // On a new computer the folders may only be in the copies yet.
-        let has_files = self
-            .settings()
-            .is_some_and(|settings| !repository::expected(settings).is_empty());
         let ids = self.arrived(before);
-        if ids.is_empty() || !has_files {
+        // On a new computer the folders may only be in the copies yet.
+        let has_files = || {
+            let settings = self.settings();
+            settings.is_some_and(|settings| !sources::expected(settings).is_empty())
+        };
+        if ids.is_empty() || !has_files() {
             return Task::none();
         }
-        self.ask(ids, Job::Copy)
+        self.ask(ids, Request::Do(Job::Copy))
+    }
+
+    /// Writes down the file system of each disk the first time it is there, and
+    /// has the copies start when it is plugged in.
+    fn learn_volumes(&mut self) -> Task<Message> {
+        let found = std::mem::take(&mut self.around.volumes);
+        if found.is_empty() || matches!(self.page, Page::Setup(_)) {
+            return Task::none();
+        }
+        let saved = self.change(move |settings| {
+            for (id, volume) in &found {
+                let mut all = settings.destinations.iter_mut();
+                if let Some(one) = all.find(|one| one.id == *id) {
+                    one.volume = Some(volume.clone());
+                }
+            }
+        });
+        Task::batch([saved, self.follow_schedule()])
     }
 
     /// The destinations that were not there at the last reading and are due.
     fn arrived(&self, before: &Around) -> Vec<String> {
-        let (Some(status), Some(before), Some(here)) =
+        let (Some(status), Some(before_here), Some(here)) =
             (self.status(), &before.here, &self.around.here)
         else {
             return Vec::new();
@@ -487,12 +580,25 @@ impl App {
         if !status.settings.automatic {
             return Vec::new();
         }
-        let folders = repository::expected(&status.settings);
-        status
+        // Nobody mounts a disk on some desktops. The pass then does.
+        let is_there = |here: &HashSet<String>, around: &Around, id: &String| {
+            here.contains(id) || around.standing.get(id) == Some(&Standing::Plugged)
+        };
+        let has_arrived = |one: &&Destination| {
+            is_there(here, &self.around, &one.id) && !is_there(before_here, before, &one.id)
+        };
+        let arrived: Vec<_> = status
             .destinations
             .iter()
             .map(|one| &one.destination)
-            .filter(|one| here.contains(&one.id) && !before.contains(&one.id))
+            .filter(has_arrived)
+            .collect();
+        if arrived.is_empty() {
+            return Vec::new();
+        }
+        let folders = sources::expected(&status.settings);
+        arrived
+            .into_iter()
             .filter(|one| due::copy_is_due(one, &status.history, &folders, &self.now))
             .map(|one| one.id.clone())
             .collect()

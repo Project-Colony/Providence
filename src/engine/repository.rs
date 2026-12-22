@@ -8,12 +8,14 @@ use super::exclusion::{escape, literal};
 use super::failure::Failure;
 use super::files;
 use super::history::{Copy, FolderCount};
-use super::messages::{BackupLine, Config, ListLine, RestoreLine, Snapshot, TAG};
+use super::messages::{BackupLine, Config, DiffLine, ListLine, RestoreLine, Snapshot, TAG};
 use super::password::Password;
 use super::places::SETTINGS_FILE;
 use super::progress::Amount;
 use super::restic::{Cancel, Ending, Restic};
 use super::settings::Settings;
+use super::sources::Sources;
+use super::unread::Reason;
 use crate::NAME;
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
@@ -75,30 +77,45 @@ impl Repository {
         Ok(config.id)
     }
 
-    /// Copies the folders of `settings` that exist, and the file these settings
-    /// are kept in. Files that could not be read are part of the report, not a
-    /// failure.
+    /// Copies the `sources`, and the file these settings are kept in. Files that
+    /// could not be read are part of the report, not a failure.
     pub fn copy(
         &self,
         settings: &Settings,
+        sources: &Sources,
         extras: Extras<'_>,
         cancel: &Cancel,
         mut on_progress: impl FnMut(Amount),
     ) -> Result<Copy, Failure> {
-        let present = present_folders(settings);
+        let present = sources.paths();
         if present.is_empty() {
             return Err(Failure::NothingToCopy);
         }
-        let missing = settings.folders.iter().filter(|folder| !folder.is_dir());
 
         // Without this, a change in the list of folders makes restic compare
         // with nothing and read every file again.
         let mut arguments: Vec<OsString> = ["backup", "--tag", TAG, "--group-by", "host,tags"]
             .map(OsString::from)
             .into();
-        if settings.skip_caches {
-            arguments.push("--exclude-caches".into());
+        let literals = |folders: &[PathBuf]| -> Vec<String> {
+            let paths = folders.iter().filter_map(|folder| folder.to_str());
+            paths.map(literal).collect()
+        };
+        let mut skipped = Vec::new();
+        match extras.caches {
+            _ if !settings.skip_caches => {}
+            // restic leaves out all of them or none. The empty folder stays, as
+            // it does when restic chooses.
+            Some(caches) if !settings.kept_caches.is_empty() => {
+                skipped = literals(caches);
+                let separator = std::path::MAIN_SEPARATOR;
+                skipped
+                    .iter_mut()
+                    .for_each(|one| one.extend([separator, '*']));
+            }
+            _ => arguments.push("--exclude-caches".into()),
         }
+        skipped.extend(literals(&caches::remade(&sources.present)));
         if extras.read_all {
             arguments.push("--force".into());
         }
@@ -110,7 +127,7 @@ impl Repository {
             .exclusions
             .iter()
             .flat_map(|rule| rule.patterns(&present));
-        for pattern in own.chain(chosen) {
+        for pattern in own.chain(chosen).chain(skipped) {
             arguments.push("--exclude".into());
             arguments.push(pattern.into());
         }
@@ -169,21 +186,31 @@ impl Repository {
         };
 
         let paths: Vec<_> = present.iter().map(|folder| path_in_copy(folder)).collect();
-        let folders = self
+        let mut folders = self
             .count(&snapshot_id, &paths, cancel)
             .unwrap_or_else(|failure| {
                 // The copy is made. Only the numbers next to it are missing.
                 tracing::warn!("cannot count the copied files: {failure:?}");
                 Vec::new()
             });
-        let unread = ending.errors.files;
+        for (count, source) in folders.iter_mut().zip(&sources.present) {
+            count.game.clone_from(&source.game);
+        }
+        // A file that was deleted while restic walked through its folder is not
+        // missing from the copy.
+        let mut unread = ending.errors.files;
+        let named = unread.len();
+        unread.retain(|one| {
+            one.reason != Reason::Vanished || path_on_disk(&one.path).symlink_metadata().is_ok()
+        });
+        let deleted = (named - unread.len()) as u64;
         let nothing_from = folders
             .iter()
             .zip(&present)
             .filter(|(count, folder)| {
                 count.files == 0
-                    && (unread.contains(&count.path)
-                        || caches::holds_a_file(folder, settings, cancel))
+                    && (unread.iter().any(|one| one.path == count.path)
+                        || caches::holds_a_file(folder, settings, &sources.present, cancel))
             })
             .map(|(count, _)| count.path.clone())
             .collect();
@@ -201,13 +228,34 @@ impl Repository {
             packed_bytes: data_added_packed,
             // A folder that does not exist gives code 3 too, and is reported
             // on its own line below.
-            unread_count: ending.errors.file_count,
+            unread_count: ending.errors.file_count - deleted,
             unread,
-            missing: missing.map(|folder| folder.display().to_string()).collect(),
+            missing: sources
+                .missing
+                .iter()
+                .map(|folder| folder.display().to_string())
+                .collect(),
             nothing_from,
             folders,
             drops: Vec::new(),
+            upheavals: Vec::new(),
         })
+    }
+
+    /// Hands every difference between two copies to `on_line`.
+    pub fn diff(
+        &self,
+        before: &str,
+        after: &str,
+        cancel: &Cancel,
+        mut on_line: impl FnMut(&DiffLine),
+    ) -> Result<(), Failure> {
+        self.run(["--no-lock", "diff", before, after], cancel, |line| {
+            if let Ok(line) = serde_json::from_str(line) {
+                on_line(&line);
+            }
+        })?
+        .check()
     }
 
     /// Every copy in the repository, the oldest first.
@@ -290,6 +338,7 @@ impl Repository {
                 path: path.clone(),
                 files: 0,
                 bytes: 0,
+                game: None,
             })
             .collect();
         self.walk(snapshot, folders, cancel, |node| {
@@ -466,6 +515,8 @@ pub struct Extras<'a> {
     pub settings_file: &'a Path,
     /// Read every file again, even those whose dates did not change.
     pub read_all: bool,
+    /// The caches found a moment ago, needed when the user wants some of them.
+    pub caches: Option<&'a [PathBuf]>,
 }
 
 /// Is this the settings file of Providence, inside a copy of any computer?
@@ -473,25 +524,6 @@ pub fn is_own_settings(path: &str) -> bool {
     path.strip_suffix(SETTINGS_FILE)
         .and_then(|folder| folder.strip_suffix('/')?.rsplit('/').next())
         == Some(NAME)
-}
-
-/// The chosen folders that exist, under their real address: restic would copy a
-/// symbolic link and nothing behind it.
-fn present_folders(settings: &Settings) -> Vec<PathBuf> {
-    settings
-        .folders
-        .iter()
-        .filter(|folder| folder.is_dir())
-        .map(|folder| files::real_path(folder).unwrap_or_else(|_| folder.clone()))
-        .collect()
-}
-
-/// What a copy made now would hold, as paths inside it.
-pub fn expected(settings: &Settings) -> Vec<String> {
-    present_folders(settings)
-        .iter()
-        .map(|folder| path_in_copy(folder))
-        .collect()
 }
 
 /// restic replaces what is not UTF-8 in a name, and then does not know the name

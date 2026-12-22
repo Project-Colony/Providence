@@ -10,6 +10,8 @@ use crate::engine::progress::{Activity, Amount, Running};
 use crate::engine::schedule::TimerState;
 use crate::engine::settings::{Destination, DiskKind};
 use crate::engine::status::{DestinationStatus, Status};
+use crate::engine::steam;
+use crate::engine::upheaval::Upheaval;
 use crate::i18n::{t, t_with};
 use jiff::ZonedDateTime;
 use std::cmp::Reverse;
@@ -81,7 +83,23 @@ pub fn sentence(
         },
         (suspects, _) => none_is_whole(suspects, status, here, now),
     };
-    with_timer(sentence, status)
+    with_timer(with_game(sentence, status), status)
+}
+
+/// A copy that waits for the end of a game explains itself. The first thing to
+/// know stays first.
+fn with_game(sentence: Sentence, status: &Status) -> Sentence {
+    if status.put_off.is_empty() {
+        return sentence;
+    }
+    let second = match sentence.mood {
+        Mood::Waiting => format!("{} {}", t("state_game"), sentence.second),
+        _ => format!("{} {}", sentence.second, t("state_game")),
+    };
+    Sentence {
+        second: second.trim().to_string(),
+        ..sentence
+    }
 }
 
 /// The timer should run and does not, or has not been heard of.
@@ -377,7 +395,12 @@ pub fn attention(one: &DestinationStatus) -> Vec<String> {
     let missing = copy.missing.len() as u64;
     gone.into_iter()
         .chain(copy.drops.iter().map(drop))
-        .chain(copy.nothing_from.iter().map(|path| nothing_from(path)))
+        .chain(copy.upheavals.iter().map(upheaval))
+        .chain(
+            copy.nothing_from
+                .iter()
+                .map(|path| nothing_from(path, copy.game_at(path))),
+        )
         .chain(different)
         .chain((missing > 0).then(|| count("state_missing", missing)))
         .chain((copy.unread_count > 0).then(|| count("state_unread", copy.unread_count)))
@@ -433,21 +456,45 @@ pub fn drop(drop: &Drop) -> String {
     t_with(
         "state_drop",
         &[
-            ("name", last_name(&drop.path)),
+            (
+                "name",
+                drop.game
+                    .as_deref()
+                    .unwrap_or_else(|| last_name(&drop.path)),
+            ),
             ("before", &number(drop.before)),
             ("after", &number(drop.after)),
         ],
     )
 }
 
-pub fn nothing_from(path: &str) -> String {
-    t_with("state_nothing_from", &[("name", last_name(path))])
+/// `game` is the name of the game whose saves these are.
+pub fn nothing_from(path: &str, game: Option<&str>) -> String {
+    let name = game.unwrap_or_else(|| last_name(path));
+    t_with("state_nothing_from", &[("name", name)])
+}
+
+/// `Photos : 8 600 fichiers sur 8 911 ont changé d'un coup`.
+pub fn upheaval(one: &Upheaval) -> String {
+    let name = one.game.as_deref().unwrap_or_else(|| last_name(&one.path));
+    let (changed, files) = (number(one.changed), number(one.files));
+    let vars = [("name", name), ("changed", &changed), ("files", &files)];
+    t_with("state_upheaval", &vars)
+}
+
+/// The name of a folder of the copies: all the saves together have one too.
+pub fn folder_name(path: &str) -> &str {
+    if path == steam::ALL {
+        t("games")
+    } else {
+        last_name(path)
+    }
 }
 
 /// Why the next copy is awaited: a new folder, or nothing in particular.
 fn waits(one: &DestinationStatus) -> String {
     match one.verdict.not_copied.first() {
-        Some(path) => t_with("state_not_copied", &[("name", last_name(path))]),
+        Some(path) => t_with("state_not_copied", &[("name", folder_name(path))]),
         // It waits for someone, not for the next hour.
         None if one.destination.disk == DiskKind::Removable && one.verdict.reason.is_none() => {
             let days = u64::try_from(one.verdict.days).unwrap_or(0);
@@ -651,6 +698,7 @@ mod tests {
                 before: 8911,
                 after: 12,
                 since: now,
+                game: None,
             }],
             ..Copy::default()
         };

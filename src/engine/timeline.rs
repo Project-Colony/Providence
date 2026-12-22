@@ -3,6 +3,7 @@
 use super::history::{Drop, History, Outcome};
 use super::messages::Snapshot;
 use super::presence::Gone;
+use super::upheaval::Upheaval;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -53,6 +54,8 @@ pub struct DayCopy {
     pub nothing_from: u64,
     /// The folders that had just lost most of their files.
     pub drops: Vec<Drop>,
+    /// The folders whose files had just changed all at once.
+    pub upheavals: Vec<Upheaval>,
 }
 
 impl Day {
@@ -72,10 +75,15 @@ impl Day {
         self.copies.iter().find_map(|copy| copy.drops.first())
     }
 
+    pub fn upheaval(&self) -> Option<&Upheaval> {
+        self.copies.iter().find_map(|copy| copy.upheavals.first())
+    }
+
     /// Something about this day calls for a look.
     pub fn needs_a_look(&self) -> bool {
         self.unread() + self.missing() + self.nothing_from() + self.gone > 0
             || self.drop().is_some()
+            || self.upheaval().is_some()
     }
 
     /// Two days seen as one.
@@ -156,6 +164,12 @@ fn add(days: &mut BTreeMap<Date, Day>, history: &History, source: &Source<'_>, z
                             .filter(|drop| drop.since == entry.started)
                             .cloned()
                             .collect(),
+                        upheavals: copy
+                            .upheavals
+                            .iter()
+                            .filter(|one| one.since == entry.started)
+                            .cloned()
+                            .collect(),
                     });
             }
             Outcome::Failed(failure) if !failure.is_wait() => {
@@ -184,6 +198,7 @@ fn add(days: &mut BTreeMap<Date, Day>, history: &History, source: &Source<'_>, z
                 missing: 0,
                 nothing_from: 0,
                 drops: Vec::new(),
+                upheavals: Vec::new(),
             });
     }
 

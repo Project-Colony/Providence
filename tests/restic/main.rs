@@ -13,14 +13,16 @@ use providence::engine::password::Password;
 use providence::engine::presence::{self, Presence};
 use providence::engine::progress::{self, Activity};
 use providence::engine::repository::{self, NodeKind};
+use providence::engine::request::{self, Request};
 use providence::engine::restic::Cancel;
 use providence::engine::restore::{Order, restore};
 use providence::engine::restore_test::{self, Plan};
-use providence::engine::run::{self, Pass};
+use providence::engine::run::{self, Pass, Session};
 use providence::engine::settings::{Destination, DiskKind, Settings};
 use providence::engine::sheet::Sheet;
 use providence::engine::status::{DestinationStatus, Status};
-use providence::engine::{Failure, Places, caches::Scan, disk, due, keyring, request, setup};
+use providence::engine::unread::Reason;
+use providence::engine::{Failure, Places, caches::Scan, disk, due, keyring, setup, sources};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
@@ -32,6 +34,14 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Once;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
+
+/// Nobody plays during the tests, whatever runs on this computer.
+fn session<'a>(notify: &'a dyn Fn(&Notice) -> Result<(), String>) -> Session<'a> {
+    Session {
+        notify,
+        is_playing: &|| false,
+    }
+}
 
 /// A user with files, a disk and Providence set up.
 struct World {
@@ -114,7 +124,7 @@ impl World {
     }
 
     fn pass(&self) -> Pass {
-        run::run(&self.places, &|_| Ok(())).unwrap()
+        run::run(&self.places, session(&|_| Ok(()))).unwrap()
     }
 
     /// Asks for a copy, due or not, and returns how it went.
@@ -123,7 +133,7 @@ impl World {
     }
 
     fn perform(&self, task: Task) -> Outcome {
-        request::ask(&self.places, &self.destination().id, task).unwrap();
+        request::ask(&self.places, &self.destination().id, Request::Do(task)).unwrap();
         self.pass();
         self.last(task)
     }
@@ -168,7 +178,7 @@ impl World {
 
     fn state(&self) -> State {
         let now = jiff::ZonedDateTime::now();
-        let folders = repository::expected(&self.settings);
+        let folders = sources::expected(&self.settings);
         due::verdict(self.destination(), &self.history(), &folders, &now).state
     }
 
@@ -391,7 +401,10 @@ fn unreadable_and_missing_files_are_told_and_the_rest_is_copied() {
 
     let copy = copied(world.last(Task::Copy));
     assert_eq!(copy.files, 5);
-    assert_eq!(copy.unread, [secret.display().to_string()]);
+    assert_eq!(copy.unread.len(), 1);
+    assert_eq!(copy.unread[0].path, secret.display().to_string());
+    assert_eq!(copy.unread[0].reason, Reason::NotAllowed);
+    assert!(copy.unread[0].since.is_some());
     assert_eq!(copy.unread_count, 1);
     assert_eq!(copy.missing, [gone.display().to_string()]);
     assert!(copy.is_partial());
@@ -474,7 +487,7 @@ fn a_disk_unplugged_during_a_check_is_absent_and_not_damaged() {
 
     let check = world.perform(Task::ReadCheck);
 
-    assert_eq!(check, Outcome::Failed(Failure::DestinationAbsent));
+    assert_eq!(check, Outcome::Failed(Failure::Unplugged));
     assert_eq!(world.state(), State::UpToDate);
 }
 
@@ -610,7 +623,7 @@ fn pass_in_another_process() {
     let password = Password::typed(&std::env::var("PROVIDENCE_TEST_PASSWORD").unwrap()).unwrap();
     keyring::store(&settings.destinations[0].id, &password).unwrap();
     drop(world);
-    run::run(&places, &|_| Ok(())).unwrap();
+    run::run(&places, session(&|_| Ok(()))).unwrap();
 }
 
 #[test]
@@ -1279,9 +1292,15 @@ fn a_failure_is_told_once_a_day() {
         Ok(())
     };
 
-    assert_eq!(run::run(&world.places, &deaf).unwrap(), Pass::Failed);
+    assert_eq!(
+        run::run(&world.places, session(&deaf)).unwrap(),
+        Pass::Failed
+    );
     for _ in 0..3 {
-        assert_eq!(run::run(&world.places, &heard).unwrap(), Pass::Failed);
+        assert_eq!(
+            run::run(&world.places, session(&heard)).unwrap(),
+            Pass::Failed
+        );
     }
 
     let notices = notices.into_inner();
@@ -1295,7 +1314,12 @@ fn nothing_is_copied_before_the_sheet_is_confirmed() {
     world.settings.destinations[0].sheet_confirmed = false;
     world.save();
 
-    request::ask(&world.places, &world.destination().id, Task::Copy).unwrap();
+    request::ask(
+        &world.places,
+        &world.destination().id,
+        Request::Do(Task::Copy),
+    )
+    .unwrap();
     assert_eq!(world.pass(), Pass::Fine);
 
     assert_eq!(world.history(), History::default());
@@ -1308,10 +1332,11 @@ fn nothing_is_copied_before_the_sheet_is_confirmed() {
 /// Runs a pass that remembers what it told the user.
 fn pass_and_listen(world: &World) -> (Result<Pass, Failure>, Vec<Notice>) {
     let notices = RefCell::new(Vec::new());
-    let pass = run::run(&world.places, &|notice| {
+    let listen = |notice: &Notice| {
         notices.borrow_mut().push(notice.clone());
         Ok(())
-    });
+    };
+    let pass = run::run(&world.places, session(&listen));
     (pass, notices.into_inner())
 }
 
@@ -1348,7 +1373,10 @@ fn a_folder_that_gives_nothing_is_told() {
 
     let files = world.files().display().to_string();
     assert_eq!(copy.nothing_from, std::slice::from_ref(&files));
-    assert_eq!((copy.unread_count, copy.unread), (1, vec![files]));
+    assert_eq!(
+        (copy.unread_count, copy.unread[0].path.as_str()),
+        (1, files.as_str())
+    );
     assert_eq!((copy.drops[0].before, copy.drops[0].after), (6, 0));
 }
 
@@ -1431,7 +1459,12 @@ fn full_home() {
 
     let mut told = Vec::new();
     for _ in 0..3 {
-        request::ask(&world.places, &world.destination().id, Task::Copy).unwrap();
+        request::ask(
+            &world.places,
+            &world.destination().id,
+            Request::Do(Task::Copy),
+        )
+        .unwrap();
         let (pass, notices) = pass_and_listen(&world);
         assert_eq!(pass, Err(Failure::HomeFull));
         told.extend(notices);
@@ -1473,7 +1506,14 @@ fn a_loss_of_files_is_told_and_does_not_fade() {
     let mut world = World::ready();
     world.copy();
     fs::remove_dir_all(world.files().join("notes")).unwrap();
-    let ask = || request::ask(&world.places, &world.destination().id, Task::Copy).unwrap();
+    let ask = || {
+        request::ask(
+            &world.places,
+            &world.destination().id,
+            Request::Do(Task::Copy),
+        )
+        .unwrap()
+    };
 
     ask();
     let (_, first) = pass_and_listen(&world);

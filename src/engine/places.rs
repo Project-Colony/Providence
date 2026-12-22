@@ -61,6 +61,11 @@ impl Places {
         self.data.join("skipped-caches.json")
     }
 
+    /// The size of what is not copied: [`crate::engine::outside::Sizes`].
+    pub fn sizes(&self) -> PathBuf {
+        self.data.join("sizes.json")
+    }
+
     /// What a repository was seen to hold:
     /// [`crate::engine::presence::Presence`]. One file for each destination, as
     /// the window and a pass may look at two of them at once.

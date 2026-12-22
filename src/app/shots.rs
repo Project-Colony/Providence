@@ -4,28 +4,39 @@
 //! PROVIDENCE_SHOTS=folder cargo test --lib -- --ignored draw_every_screen
 //! ```
 //!
-//! With `PROVIDENCE_RENDERER=wgpu`, the graphics card draws them.
+//! With `PROVIDENCE_RENDERER=wgpu`, the graphics card draws them. With
+//! `PROVIDENCE_ONLY=72,80b`, only those whose name starts like this.
 
 use super::driver::{Driver, with_globals};
-use super::home::{HomeMessage, Listing, Panel, Rescue};
+use super::home::{HomeMessage, Listing, Panel, Rescue, may_leave};
+
 use super::practice::PracticeMessage;
 use super::sample::{self, destination, entry, of_the_design, settings, status};
 use super::setup::{Counting, Drive, Setup, Step};
 use super::sheet::SheetMessage;
-use super::{App, Message, Notice, Page};
+use super::{App, Message, Notice, Page, outside};
 use crate::engine::Failure;
 use crate::engine::caches::{Scan, SkippedCache};
 use crate::engine::disk::Space;
+use crate::engine::due::State;
 use crate::engine::files::Stamp;
 use crate::engine::history::{
     Copy, Different, Drop, FolderCount, History, Outcome, RestoreTest, Task,
 };
+use crate::engine::outside::Why;
 use crate::engine::presence::{Gone, Presence};
 use crate::engine::progress::{Activity, Amount, Running};
+use crate::engine::reach::Left;
+use crate::engine::repository::NodeKind;
 use crate::engine::restore::Restored;
 use crate::engine::schedule::TimerState;
 use crate::engine::settings::{DiskKind, Settings};
 use crate::engine::setup::Spot;
+use crate::engine::steam;
+use crate::engine::udisks;
+use crate::engine::unread::{Reason, Unread};
+use crate::engine::upheaval::Upheaval;
+use crate::engine::volume::{Standing, Volume};
 use crate::i18n::{Locale, set_locale};
 use crate::view::COPIES;
 use colony_ui::preferences::{Change, StandardPreferences};
@@ -38,11 +49,19 @@ const DESIGN: Size = Size::new(1160.0, 560.0);
 
 struct Shots {
     folder: PathBuf,
+    /// The beginnings of the names to draw, all of them when empty.
+    only: Vec<String>,
 }
 
 impl Shots {
     fn save(&self, name: &str, driver: &mut Driver) {
-        driver.save(&self.folder.join(format!("{name}.png")), 1.5);
+        if self.wants(name) {
+            driver.save(&self.folder.join(format!("{name}.png")), 1.5);
+        }
+    }
+
+    fn wants(&self, name: &str) -> bool {
+        self.only.is_empty() || self.only.iter().any(|one| name.starts_with(one))
     }
 
     fn of(&self, name: &str, app: App) {
@@ -60,6 +79,10 @@ fn draw_every_screen() {
     let folder = std::env::var_os("PROVIDENCE_SHOTS").expect("PROVIDENCE_SHOTS names a folder");
     let shots = Shots {
         folder: folder.into(),
+        only: std::env::var("PROVIDENCE_ONLY").map_or_else(
+            |_| Vec::new(),
+            |names| names.split(',').map(str::to_string).collect(),
+        ),
     };
     with_globals(|| {
         set_locale(Locale::Fr);
@@ -241,7 +264,7 @@ fn states(shots: &Shots) {
         bytes: 40_000_000_000,
         folders: vec![],
         unread: (0..40)
-            .map(|n| format!("/home/ada/.config/base-{n}.sqlite-wal"))
+            .map(|n| sample::unread(&format!("/home/ada/.config/base-{n}.sqlite-wal")))
             .collect(),
         unread_count: 40,
         missing: vec!["/mnt/Disque externe/Vidéos de famille".into()],
@@ -250,6 +273,7 @@ fn states(shots: &Shots) {
             before: 8911,
             after: 12,
             since: sample::now().timestamp(),
+            game: None,
         }],
         ..Copy::default()
     };
@@ -381,6 +405,7 @@ fn states(shots: &Shots) {
                     path: (*path).into(),
                     files: 3_428_919,
                     bytes: 1,
+                    game: None,
                 })
                 .collect(),
             ..Copy::default()
@@ -450,6 +475,7 @@ fn scan() -> Scan {
                 12_000,
             ),
         ],
+        ..Scan::default()
     }
 }
 
@@ -474,8 +500,12 @@ fn panels(shots: &Shots) {
     shots.of("71-timer-dead", app);
     let mut app = of_the_design();
     app.around.scan = scan();
-    app.home.panel = Panel::LeftOut;
-    shots.of("72-left-out", app);
+    app.home.panel = Panel::Outside;
+    shots.of("72-outside", app);
+    what_is_outside(shots);
+    games(shots);
+    disks_that_come_and_go(shots);
+    answers(shots);
     proof(shots);
     several_problems(shots);
     sheet_asked(shots);
@@ -489,6 +519,240 @@ fn panels(shots: &Shots) {
     lost.sheet = Some(Err(Failure::PasswordMissing));
     app.sheet = Some(lost);
     shots.of("74-password-lost", app);
+}
+
+/// The page of what is not in the copies.
+fn what_is_outside(shots: &Shots) {
+    let page = |chosen: &[usize]| {
+        let mut app = of_the_design();
+        app.home.panel = Panel::Outside;
+        let places = app.around.outside.iter();
+        let all: Vec<_> = places.map(|place| place.subject.clone()).collect();
+        app.outside.chosen = chosen.iter().map(|index| all[*index].clone()).collect();
+        app
+    };
+    shots.sized("72b-outside-1920", page(&[1, 2]), 1920.0, 1080.0);
+    shots.sized("72c-outside-520", page(&[3]), 520.0, 760.0);
+    shots.of("72d-outside-games", {
+        let mut app = page(&[0]);
+        app.around.games_beside = Some("Jeux".into());
+        app
+    });
+    shots.of("72e-outside-link", page(&[7]));
+    shots.sized("72f-outside-rebuildable", page(&[11, 12]), 1160.0, 900.0);
+    let mut hidden = page(&[]);
+    hidden.outside.in_group = true;
+    shots.of("72g-outside-hidden", hidden);
+    let mut large = page(&[1]);
+    let space = Space {
+        free: 12_000_000_000,
+        total: 500_000_000_000,
+    };
+    large.around.space.insert("games".into(), space);
+    shots.of("72h-outside-too-large", large);
+    let mut counting = page(&[]);
+    for place in &mut counting.around.outside {
+        if place.why == Why::NeverChosen {
+            place.size = None;
+        }
+    }
+    counting.outside.counting = Some(outside::Counting::made_up(4, 23));
+    shots.of("72i-outside-counting", counting);
+    let mut empty = page(&[]);
+    empty.around.outside.clear();
+    shots.of("72j-outside-empty", empty);
+    for (name, change) in [
+        (
+            "72k-outside-tokyonight",
+            Change::Theme {
+                family: "tokyonight",
+                variant: "night",
+            },
+        ),
+        ("72l-outside-high-contrast", Change::HighContrast(true)),
+        ("72m-outside-large-text", Change::TextSize(TextSize::XLarge)),
+        ("72n-outside-dyslexia", Change::DyslexiaFont(true)),
+    ] {
+        with(&[change], || shots.of(name, page(&[1])));
+    }
+    let mut driver = Driver::new(page(&[]), DESIGN);
+    driver.click_on("Vidéos");
+    driver.point_at(Point::new(260.0, 260.0));
+    shots.save("72o-outside-hover", &mut driver);
+
+    // More folders than fit in one row: the last card becomes a line.
+    let mut many = settings();
+    many.folders.push("/home/ada/Vidéos".into());
+    let mut history = sample::history();
+    for entry in &mut history.entries {
+        if let Outcome::Copied(copy) = &mut entry.outcome {
+            for name in ["Vidéos", "Bureau"] {
+                let mut one = copy.folders[0].clone();
+                one.path = format!("/home/ada/{name}");
+                copy.folders.push(one);
+            }
+        }
+    }
+    shots.of("53b-outside-line", sample::app(status(many, history)));
+}
+
+/// A copy with the saves of games in it.
+fn with_games() -> App {
+    let mut settings = settings();
+    settings.game_saves = true;
+    let mut history = sample::history();
+    let saves = [
+        ("620", "Portal 2", 4),
+        ("1245620", "ELDEN RING", 12),
+        ("367520", "Hollow Knight", 31),
+        ("3405691582", "3405691582", 2),
+        ("105600", "Terraria", 220),
+    ];
+    for entry in &mut history.entries {
+        if let Outcome::Copied(copy) = &mut entry.outcome {
+            copy.folders
+                .extend(saves.map(|(number, name, files)| FolderCount {
+                    path: format!(
+                        "/mnt/Jeux/SteamLibrary/steamapps/compatdata/{number}/pfx/drive_c/users"
+                    ),
+                    files,
+                    bytes: files * 90_000,
+                    game: Some(name.into()),
+                }));
+        }
+    }
+    sample::app(status(settings, history))
+}
+
+fn games(shots: &Shots) {
+    shots.of("78-games", with_games());
+    let mut app = with_games();
+    app.home.folder = Some(steam::ALL.into());
+    app.around.games_beside = Some("Jeux".into());
+    let mut driver = Driver::new(app, DESIGN);
+    driver.click_on("Terraria");
+    shots.save("78b-games-open", &mut driver);
+    let inside = "/mnt/Jeux/SteamLibrary/steamapps/compatdata/620/pfx/drive_c/users/steamuser";
+    let mut app = with_games();
+    let nodes = [("Documents", "2026-12-20"), ("Saved Games", "2026-12-21")];
+    let nodes = nodes
+        .map(|(name, day)| sample::node(&format!("{inside}/{name}"), NodeKind::Folder, 0, day));
+    app.home.set_listing(inside, Listing::Ready(nodes.into()));
+    shots.of("78c-inside-a-game", app);
+
+    let mut waiting = of_the_design();
+    let status = waiting
+        .status
+        .as_mut()
+        .and_then(|one| one.as_mut().ok())
+        .unwrap();
+    let since = sample::now().timestamp();
+    status.put_off.insert("games".into(), since);
+    shots.of("79-waits-for-game", waiting);
+    let mut waiting = of_the_design();
+    let status = waiting
+        .status
+        .as_mut()
+        .and_then(|one| one.as_mut().ok())
+        .unwrap();
+    status.put_off.insert("games".into(), since);
+    waiting.home.panel = Panel::Proof;
+    shots.of("79b-waits-for-game-facts", waiting);
+}
+
+/// A removable disk, mounted, not mounted, locked, just ejected.
+fn disks_that_come_and_go(shots: &Shots) {
+    let with = |standing: Option<Standing>, panel| {
+        let mut settings = settings();
+        let mut blue = destination(
+            "games",
+            "Disque bleu",
+            "/run/media/ada/Bleu/Providence",
+            DiskKind::Removable,
+        );
+        blue.volume = Some(Volume {
+            uuid: "AB12-CD34".into(),
+            container: None,
+            inside: "Providence".into(),
+        });
+        settings.destinations = vec![blue];
+        let mut app = sample::app(status(settings, sample::history()));
+        if let Some(standing) = standing {
+            app.around.here = Some(Default::default());
+            app.around.standing.insert("games".into(), standing);
+        }
+        app.home.panel = panel;
+        app
+    };
+    shots.of("80-disk-here", with(None, Panel::Proof));
+    let plugged = with(Some(Standing::Plugged), Panel::Proof);
+    shots.of("80b-disk-to-mount", plugged);
+    let locked = with(Some(Standing::Locked), Panel::Proof);
+    shots.of("80c-disk-locked", locked);
+    let mut free = with(Some(Standing::Plugged), Panel::None);
+    free.notice = Some(may_leave("Disque bleu", Left::Free));
+    shots.of("80d-ejected", free);
+    let mut busy = with(None, Panel::None);
+    busy.notice = Some(may_leave("Disque bleu", Left::Busy));
+    shots.of("80e-busy", busy);
+    let mut pulled = with(Some(Standing::Away), Panel::None);
+    let status = pulled
+        .status
+        .as_mut()
+        .and_then(|one| one.as_mut().ok())
+        .unwrap();
+    status.destinations[0].verdict.state = State::Waiting;
+    status.destinations[0].verdict.reason = Some(Failure::Unplugged);
+    shots.of("80f-unplugged", pulled);
+}
+
+/// What the user can say about files that could not be read, and about a folder
+/// whose files all changed.
+fn answers(shots: &Shots) {
+    let now = sample::now().timestamp();
+    let unread = |path: String, reason| Unread {
+        path,
+        reason,
+        since: Some(now),
+    };
+    let names = 0..140;
+    let mut files: Vec<_> = names
+        .map(|n| {
+            unread(
+                format!("/home/ada/Documents/base-{n}.sqlite-wal"),
+                Reason::InUse,
+            )
+        })
+        .collect();
+    let of_root = "/home/ada/Projets/serveur/clés/privé.pem";
+    files.push(unread(of_root.into(), Reason::NotAllowed));
+    let cloud = "/home/ada/Documents/nuage/rapport.odt";
+    let said = "transport endpoint is not connected";
+    files.push(unread(cloud.into(), Reason::Other(said.into())));
+    let copy = Copy {
+        snapshot: "answers".into(),
+        files: 12_000,
+        unread_count: files.len() as u64,
+        unread: files,
+        upheavals: vec![Upheaval {
+            path: "/home/ada/Photos".into(),
+            changed: 8_600,
+            files: 8_911,
+            since: now,
+            before: "copy60".into(),
+            made: now,
+            game: None,
+        }],
+        ..Copy::default()
+    };
+    let app = |panel| {
+        let mut app = after(settings(), [Outcome::Copied(copy.clone())]);
+        app.home.panel = panel;
+        app
+    };
+    shots.of("47b-upheaval", app(Panel::None));
+    shots.sized("47c-answers", app(Panel::Proof), 1160.0, 900.0);
+    shots.sized("47d-answers-520", app(Panel::Proof), 520.0, 900.0);
 }
 
 /// What the repositories themselves have to say.
@@ -526,6 +790,7 @@ fn proof(shots: &Shots) {
 
     let gone = |lost: std::ops::Range<usize>, panel| {
         let look = Presence {
+            space: None,
             seen: sample::now().timestamp(),
             gone: lost
                 .map(|index| Gone {
@@ -565,6 +830,7 @@ fn proof(shots: &Shots) {
                     path: "/home/ada/Photos".into(),
                     files: 8811,
                     bytes: 35_000_000_000,
+                    game: None,
                 }],
                 ..Copy::default()
             };
@@ -643,6 +909,7 @@ fn several_problems(shots: &Shots) {
             before: 8911,
             after: 12,
             since: sample::now().timestamp(),
+            game: None,
         }],
         ..Copy::default()
     });
@@ -742,7 +1009,7 @@ fn choose(setup: &mut Setup) {
         Counting::Done(Scan {
             files: 2104,
             bytes: 3_400_000_000,
-            caches: vec![],
+            ..Scan::default()
         }),
     );
 }
@@ -781,6 +1048,36 @@ fn first_run(shots: &Shots) {
         }),
     );
     shots.of("83-setup-disk", setup(Step::Disk, choose));
+    let games = |setup: &mut Setup| {
+        choose(setup);
+        setup.has_games = true;
+        setup.draft.game_saves = true;
+        let count = Scan {
+            files: 9_410,
+            bytes: 8_700_000_000,
+            ..Scan::default()
+        };
+        setup.scans.insert(steam::ALL.into(), Counting::Done(count));
+    };
+    shots.of("81b-setup-games", setup(Step::Folders, games));
+    shots.of(
+        "83b-setup-disk-to-mount",
+        setup(Step::Disk, |setup| {
+            choose(setup);
+            let disk = |uuid: &str, label: &str, size| udisks::Disk {
+                uuid: uuid.into(),
+                label: label.into(),
+                kind: "ntfs".into(),
+                size,
+                internal: true,
+            };
+            setup.unmounted = vec![
+                disk("a", "Archives", 1_800_000_000_000),
+                disk("b", "", 2_700_000_000_000),
+            ];
+            setup.mounting = Some("b".into());
+        }),
+    );
     shots.of(
         "84-setup-disk-chosen",
         setup(Step::Disk, |setup| {

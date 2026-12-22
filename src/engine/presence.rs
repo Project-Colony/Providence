@@ -2,6 +2,7 @@
 //! made; only the repository says which ones are still there, and it has the
 //! last word.
 
+use super::disk::Space;
 use super::files;
 use super::history::{History, Outcome};
 use super::messages::Snapshot;
@@ -19,6 +20,9 @@ pub struct Presence {
     /// The copies this computer made that are no longer there, the oldest
     /// first.
     pub gone: Vec<Gone>,
+    /// The room there was. The disk may be unmounted most of the time.
+    #[serde(default)]
+    pub space: Option<Space>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,7 +71,11 @@ impl Presence {
             })
             .collect();
         gone.reverse();
-        Self { seen: now, gone }
+        Self {
+            seen: now,
+            gone,
+            space: before.and_then(|before| before.space),
+        }
     }
 
     /// The last look at a repository. `None` before the first one. A damaged

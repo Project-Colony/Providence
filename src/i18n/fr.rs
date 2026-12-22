@@ -150,7 +150,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("open_folder", "Ouvrir"),
     ("copy_details", "Copier les détails"),
     ("copy_command", "Copier la commande"),
-    ("copy_names", "Copier les noms"),
     ("cannot_show", "Impossible d’ouvrir {folder}."),
     ("list_unread", "La liste des copies n’a pas pu être lue."),
     (
@@ -183,19 +182,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("card_link", "lien"),
     ("card_modified", "Modifié le {day}"),
     ("card_more", "Afficher la suite"),
-    ("left_out_link", "Laissés de côté\u{a0}: {size}"),
-    (
-        "left_out_link_new_one",
-        "Laissés de côté\u{a0}: {n} nouveau",
-    ),
-    (
-        "left_out_link_new_many",
-        "Laissés de côté\u{a0}: {n} nouveaux",
-    ),
-    (
-        "card_left_out_what",
-        "Les dossiers de cache qui ne sont pas dans les copies",
-    ),
     ("ticked_inside_one", "{n} dedans"),
     ("ticked_inside_many", "{n} dedans"),
     ("listing_reads", "Ouverture du dossier"),
@@ -267,7 +253,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("fact_check", "Dernier contrôle de lecture"),
     ("fact_free", "Place libre"),
     ("free_unknown", "inconnue, le disque n’est pas là"),
-    ("next_plugged", "dans l’heure où vous le branchez"),
+    ("next_plugged", "quand vous le brancherez"),
     ("next_by_hand", "quand vous la demandez"),
     ("next_hour", "dans l’heure"),
     ("word_up_to_date", "À jour"),
@@ -285,7 +271,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "drop_todo",
         "Si vous n’avez pas retiré ces fichiers vous-même, revenez à une date plus ancienne pour les retrouver.",
     ),
-    ("drop_accept", "C’est voulu"),
     (
         "nothing_from_todo",
         "Ce dossier contient des fichiers, et la dernière copie n’en a aucun. Vérifiez que vous avez le droit de le lire, et ce que les Préférences laissent de côté.",
@@ -293,10 +278,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "not_copied_todo",
         "Il est dans la liste depuis la dernière copie. La prochaine le prendra.",
-    ),
-    (
-        "unread_todo",
-        "Un autre programme les tenait, ou vous n’avez pas le droit de les lire. La prochaine copie réessaie.",
     ),
     ("test_now", "Tester maintenant"),
     ("check_now", "Vérifier maintenant"),
@@ -407,7 +388,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "disk_removable_what",
-        "Une copie dans l’heure où vous le branchez, et un rappel après une semaine. Hors d’atteinte le reste du temps, il survit aussi à un logiciel malveillant.",
+        "Copié dans l’heure où vous le branchez, ou aussitôt quand Providence le connaît, avec un rappel après une semaine. Providence le monte pour la copie et le démonte après. Hors d’atteinte le reste du temps, il survit aussi à un logiciel malveillant.",
     ),
     ("preparing", "Préparation du disque et de son mot de passe"),
     ("ask_sheet", "Votre fiche de secours"),
@@ -874,7 +855,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "La copie a l’ancien contenu. Un disque qui s’abîme fait cela, et parfois un programme qui a gardé le fichier ouvert. Si vous ne savez pas d’où vient ce changement, récupérez l’ancienne version et mettez-la à la place de celle-ci.",
     ),
     ("different_take", "Récupérer l’ancienne version"),
-    ("different_accept", "C’est normal"),
     ("copy_gone", "Cette copie n’est plus sur le disque."),
     ("word_copying", "Copie en cours"),
     ("word_checking", "Contrôle en cours"),
@@ -1087,4 +1067,318 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("rescue_none_left", "après la prochaine copie"),
     ("state_no_copy", "Vous n’avez plus aucune copie"),
+    (
+        "failure_unplugged",
+        "Le disque a été débranché avant la fin.",
+    ),
+    (
+        "failure_unplugged_todo",
+        "Rebranchez-le. La prochaine copie reprend là où celle-ci en était.",
+    ),
+    (
+        "unplugged_todo",
+        "Rien n’est perdu. La prochaine copie reprend là où celle-ci en était.",
+    ),
+    (
+        "failure_not_mounted",
+        "Le disque est branché, mais il n’est pas monté.",
+    ),
+    (
+        "failure_not_mounted_todo",
+        "Ouvrez les dates et les contrôles de ce disque et choisissez Monter. Le système peut demander le mot de passe de l’administrateur.",
+    ),
+    (
+        "failure_disk_locked",
+        "Le disque est chiffré, et il est encore verrouillé.",
+    ),
+    (
+        "failure_disk_locked_todo",
+        "Ouvrez-le d’abord avec son propre mot de passe, dans votre gestionnaire de fichiers. La copie démarre ensuite dans l’heure.",
+    ),
+    (
+        "here_disk_locked",
+        "Ouvrez-le avec son propre mot de passe dans votre gestionnaire de fichiers, puis réessayez.",
+    ),
+    (
+        "failure_cannot_mount",
+        "Le disque est là et le système n’arrive pas à le monter.",
+    ),
+    (
+        "failure_cannot_mount_todo",
+        "Les détails disent pourquoi. Un disque que Windows n’a pas bien refermé doit y être ouvert une fois.",
+    ),
+    (
+        "state_upheaval",
+        "{name}\u{a0}: {changed} fichiers sur {files} ont changé d’un coup",
+    ),
+    (
+        "upheaval_todo",
+        "Si vous les avez triés ou modifiés, tout va bien. Sinon, un programme est peut-être en train de chiffrer vos fichiers\u{a0}: débranchez le disque des copies et regardez la copie d’avant.",
+    ),
+    ("upheaval_before", "Voir la copie d’avant"),
+    ("normal", "C’est normal"),
+    ("games", "Sauvegardes de\u{a0}jeux"),
+    ("notice_started", "{name}\u{a0}: copie en cours"),
+    (
+        "notice_started_todo",
+        "Laissez le disque branché. Providence dira quand vous pourrez l’enlever.",
+    ),
+    ("notice_unplugged", "{name} a été débranché avant la fin"),
+    ("notice_free", "Vous pouvez débrancher {name}"),
+    (
+        "notice_free_what",
+        "La copie est faite et le disque est démonté.",
+    ),
+    ("notice_done", "{name}\u{a0}: la copie est faite"),
+    (
+        "notice_done_todo",
+        "Le disque était monté avant la copie, il l’est toujours. Éjectez-le avant de le débrancher.",
+    ),
+    (
+        "notice_busy",
+        "{name}\u{a0}: copié, ne l’enlevez pas encore",
+    ),
+    (
+        "notice_busy_todo",
+        "Un programme utilise encore le disque, il reste donc monté. Fermez ce qui est ouvert dessus, puis éjectez-le.",
+    ),
+    ("disk_left", "{name} n’est plus branché."),
+    ("outside", "Pas dans la copie"),
+    ("outside_places_one", "{n} endroit"),
+    ("outside_places_many", "{n} endroits"),
+    ("outside_link", "Pas dans la copie\u{a0}: {size}"),
+    ("outside_new_one", "{n} nouveau cache"),
+    ("outside_new_many", "{n} nouveaux caches"),
+    (
+        "outside_card_what",
+        "Les dossiers jamais choisis, vos règles et les caches. Les liens, les sauvegardes de jeux et les autres disques y sont aussi, sans que leur taille compte ici.",
+    ),
+    (
+        "outside_choose",
+        "cliquez sur une carte pour savoir pourquoi, et quoi faire",
+    ),
+    ("outside_counts", "Calcul des tailles, {done} sur {total}"),
+    ("outside_all_in", "Tout est dans les copies."),
+    ("outside_never", "Jamais choisis"),
+    (
+        "outside_never_what",
+        "Dans votre dossier personnel, et dans aucune copie.",
+    ),
+    ("outside_elsewhere", "Ailleurs"),
+    (
+        "outside_elsewhere_what",
+        "Les autres disques, et ce que montrent les liens de vos dossiers.",
+    ),
+    ("outside_rules", "Vos règles"),
+    (
+        "outside_rules_what",
+        "Vous avez demandé de les laisser de côté.",
+    ),
+    ("outside_caches", "Caches"),
+    (
+        "outside_caches_what",
+        "Un programme peut les refaire. Certains le disent par erreur, alors jetez un œil.",
+    ),
+    ("outside_rebuildable", "Copiés, et faciles à refaire"),
+    (
+        "outside_rebuildable_what",
+        "Les laisser de côté allège les copies. Rien n’est choisi à votre place.",
+    ),
+    ("outside_hidden", "Dossiers cachés"),
+    ("outside_loose", "Fichiers isolés"),
+    ("outside_game_caches", "Caches des jeux"),
+    (
+        "why_never",
+        "Vous n’avez jamais choisi ce dossier, et aucune copie ne l’a.",
+    ),
+    (
+        "why_partly",
+        "Un dossier qu’il contient est copié, et le reste ne l’est pas. Cette taille est celle du reste.",
+    ),
+    (
+        "why_partly_disk",
+        "Un dossier de ce disque est copié, et le reste ne l’est pas.",
+    ),
+    (
+        "why_games",
+        "Les sauvegardes des jeux Windows lancés par Steam, jeu par jeu, et ce que Steam garde lui-même. Un nouveau jeu est pris sans rien vous demander. Un jeu qui enregistre ailleurs n’est pas couvert.",
+    ),
+    (
+        "why_games_beside",
+        "Les jeux et les copies de {name} sont sur le même disque\u{a0}: s’il lâche, les deux sont perdus.",
+    ),
+    (
+        "why_loose",
+        "Ces fichiers sont posés à même votre dossier personnel. Providence copie des dossiers\u{a0}: rangez-les dans l’un d’eux.",
+    ),
+    (
+        "why_disk",
+        "Un autre disque de cet ordinateur. Rien de ce qu’il contient n’est copié.",
+    ),
+    (
+        "why_link",
+        "Le lien {link} mène ici. Les copies ont le lien, et pas ce qu’il montre.",
+    ),
+    (
+        "why_link_file",
+        "Le lien {link} mène à ce fichier. Les copies n’ont que le lien. Choisissez le dossier du fichier pour le copier.",
+    ),
+    (
+        "why_rule",
+        "Votre règle laisse de côté tout ce qui a ce nom ou cette adresse.",
+    ),
+    (
+        "why_cache",
+        "Un programme a marqué ce dossier comme un cache, qu’il peut refaire.",
+    ),
+    (
+        "why_game_caches",
+        "Des fichiers temporaires et des shaders à côté des sauvegardes. Les jeux les refont.",
+    ),
+    (
+        "why_node_modules",
+        "npm le refait à partir des fichiers du projet. Il est copié pour l’instant.",
+    ),
+    (
+        "why_python",
+        "Un environnement Python. Il peut être refait si le projet a la liste de ses paquets. Il est copié pour l’instant.",
+    ),
+    (
+        "why_download",
+        "Un programme télécharge à nouveau son contenu quand il en a besoin. Il est copié pour l’instant.",
+    ),
+    (
+        "why_work",
+        "Un programme refait son contenu, un peu plus lentement la première fois. Il est copié pour l’instant.",
+    ),
+    ("protect", "Protéger"),
+    ("protect_one", "Protéger cet endroit"),
+    ("protect_many", "Protéger {n} endroits"),
+    ("leave_out_one", "L’exclure"),
+    ("leave_out_many", "En exclure {n}"),
+    (
+        "now_copied_one",
+        "C’est noté. La prochaine copie prend aussi cet endroit.",
+    ),
+    (
+        "now_copied_many",
+        "C’est noté. La prochaine copie prend aussi ces {n} endroits.",
+    ),
+    (
+        "now_left_out_one",
+        "C’est noté. Les copies déjà faites le gardent, les prochaines le laissent de côté.",
+    ),
+    (
+        "now_left_out_many",
+        "C’est noté. Les copies déjà faites les gardent, les prochaines les laissent de côté.",
+    ),
+    ("size_counted", "compté {when}"),
+    ("size_unknown", "taille pas encore comptée"),
+    ("size_used", "{size} occupés"),
+    (
+        "no_room_for_it",
+        "Plus que la place libre du disque qui reçoit les copies.",
+    ),
+    (
+        "games_files_what",
+        "Un jeu qui enregistre hors de ces dossiers n’est pas couvert.",
+    ),
+    ("card_unknown_size", "taille inconnue"),
+    ("card_open_group", "Cliquez pour les voir un par un"),
+    (
+        "unread_not_allowed_one",
+        "{n} fichier que vous n’avez pas le droit de lire",
+    ),
+    (
+        "unread_not_allowed_many",
+        "{n} fichiers que vous n’avez pas le droit de lire",
+    ),
+    (
+        "unread_in_use_one",
+        "{n} fichier tenu par un autre programme",
+    ),
+    (
+        "unread_in_use_many",
+        "{n} fichiers tenus par un autre programme",
+    ),
+    (
+        "unread_damaged_one",
+        "{n} fichier que son propre disque n’arrive pas à lire",
+    ),
+    (
+        "unread_damaged_many",
+        "{n} fichiers que leur propre disque n’arrive pas à lire",
+    ),
+    ("unread_other_one", "{n} fichier qui n’a pas pu être lu"),
+    (
+        "unread_other_many",
+        "{n} fichiers qui n’ont pas pu être lus",
+    ),
+    (
+        "unread_not_allowed_todo",
+        "À un autre utilisateur ou au système. À exclure si vous n’en avez pas besoin.",
+    ),
+    ("unread_in_use_todo", "Fermez ce programme, puis réessayez."),
+    (
+        "unread_damaged_todo",
+        "Ce disque est peut-être en train de lâcher. Copiez ailleurs ce qui se lit encore, et cherchez le reste dans une copie plus ancienne.",
+    ),
+    ("unread_other_todo", "La prochaine copie réessaie."),
+    ("exclude", "Exclure"),
+    ("exclude_all", "Tout exclure"),
+    (
+        "unread_unnamed_one",
+        "{n} de plus, dont le nom n’a pas été gardé",
+    ),
+    (
+        "unread_unnamed_many",
+        "{n} de plus, dont les noms n’ont pas été gardés",
+    ),
+    ("mount", "Monter"),
+    ("mounting", "Montage"),
+    (
+        "mount_what",
+        "Le système peut demander le mot de passe de l’administrateur.",
+    ),
+    ("copy_and_eject", "Copier et éjecter"),
+    (
+        "copy_and_eject_what",
+        "Copie ce qui a changé, puis démonte le disque pour que vous puissiez l’enlever.",
+    ),
+    ("disk_plugged", "branché, pas monté"),
+    ("disk_locked", "branché, encore verrouillé"),
+    (
+        "disk_locked_first",
+        "Ouvrez d’abord ce disque, avec son propre mot de passe.",
+    ),
+    ("free_seen", "au dernier passage"),
+    ("next_game", "à la fin du jeu"),
+    ("next_game_note", "à {when} au plus tard"),
+    ("state_game", "La copie attend la fin du jeu."),
+    ("show_names", "Afficher d’autres noms"),
+    (
+        "card_games_what",
+        "Les sauvegardes des jeux Windows lancés par Steam, et ce que Steam garde lui-même. Un nouveau jeu est pris sans rien vous demander.",
+    ),
+    ("card_mount", "à monter"),
+    (
+        "card_mount_what",
+        "Ce disque est branché et n’est pas monté. Cliquez pour le monter.",
+    ),
+    (
+        "card_mount_internal",
+        "C’est un disque de l’ordinateur\u{a0}: le système demandera le mot de passe de l’administrateur.",
+    ),
+    (
+        "card_mount_windows",
+        "Un disque de Windows. Si Windows ne l’a pas bien refermé, il ne peut être que lu.",
+    ),
+    ("card_disk_unnamed", "Disque de {size}"),
+    ("game_saves", "Copier les sauvegardes des jeux Steam"),
+    (
+        "game_saves_what",
+        "Une seule source, établie à nouveau à chaque copie\u{a0}: un nouveau jeu est donc pris aussi. Un jeu qui enregistre ailleurs n’est pas couvert.",
+    ),
+    ("cache_kept", "Un cache, copié à votre demande"),
+    ("next_if_plugged", "demain, s’il est encore branché"),
 ];

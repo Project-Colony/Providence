@@ -4,6 +4,7 @@ mod banner;
 mod disks;
 pub mod folders;
 mod left_out;
+mod outside;
 mod past;
 mod pieces;
 pub mod practice;
@@ -66,7 +67,7 @@ fn body<'a>(app: &'a App, look: &Look, size: Size) -> Element<'a, Message> {
             stack![Still::new(under), column![banner, below.on_press(close)]].into()
         }
         Panel::Practice => Unfold::new(practice::panel(app, look, side)).into(),
-        Panel::LeftOut => Unfold::new(left_out::view(app, look, side)).into(),
+        Panel::Outside => Unfold::new(outside::page(app, look, size)).into(),
         Panel::Sheet => Unfold::new(sheet::panel(app, look, side)).into(),
     }
 }

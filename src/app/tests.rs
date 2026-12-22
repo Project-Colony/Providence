@@ -437,7 +437,8 @@ fn a_task_that_could_not_run_answers_whoever_asked() {
     with_globals(|| {
         let after = |failure: Option<Failure>, silent: bool| {
             let mut app = two_disks();
-            let mut awaited = home::Awaited::new(vec!["blue".into()], Job::RestoreTest);
+            let mut awaited =
+                home::Awaited::new(vec!["blue".into()], Request::Do(Job::RestoreTest));
             awaited.silent = silent;
             app.home.awaited = Some(awaited);
             let mut history = sample::history();
@@ -728,7 +729,7 @@ fn closing_the_window_stops_a_restore_first() {
 #[cfg(target_os = "linux")]
 mod with_restic {
     use super::*;
-    use crate::engine::run::{self, Pass};
+    use crate::engine::run::{self, Pass, Session};
     use crate::engine::settings::DiskKind;
     use setup::Step;
     use std::fs;
@@ -792,7 +793,11 @@ mod with_restic {
             let mut settings = settings;
             settings.destinations[0].sheet_confirmed = true;
             settings.save(&places).unwrap();
-            assert_eq!(run::run(&places, &|_| Ok(())).unwrap(), Pass::Fine);
+            let session = Session {
+                notify: &|_| Ok(()),
+                is_playing: &|| false,
+            };
+            assert_eq!(run::run(&places, session).unwrap(), Pass::Fine);
             driver.app.page = Page::Home;
             driver.app.sheet = None;
             driver.send(Message::Again);

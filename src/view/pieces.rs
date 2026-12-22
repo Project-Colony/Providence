@@ -2,6 +2,7 @@
 
 use crate::app::{Message, Notice};
 use crate::i18n::t;
+use crate::ui::fit::measure;
 use crate::ui::look::mix;
 use crate::ui::{Look, Press, shape};
 use crate::wording::state::Mood;
@@ -257,8 +258,19 @@ pub fn notice<'a>(look: &Look, notice: &'a Notice) -> Element<'a, Message> {
         )
     });
     let close = link(look, t("close"), 12, color, Some(Message::DismissNotice));
+    // Texts that wrap would leave no room for the words on their right.
+    let longest = [Some(&notice.what), notice.todo.as_ref()]
+        .into_iter()
+        .flatten()
+        .map(|text| measure(text, look.typo.bold, size, f32::INFINITY).width)
+        .fold(0.0, f32::max);
+    let width = if longest > look.px(500.0) {
+        Length::Fill
+    } else {
+        Length::Shrink
+    };
     let bar = container(
-        row![container(lines).width(Length::Shrink)]
+        row![container(lines).width(width)]
             .push(copy)
             .push(close)
             .spacing(look.gap(14.0))

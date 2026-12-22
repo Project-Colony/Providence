@@ -4,7 +4,9 @@
 use super::failure::Failure;
 use super::files::{self, Stamp};
 use super::places::Places;
-use super::repository::path_on_disk;
+use super::repository::{is_inside, path_in_copy, path_on_disk};
+use super::unread::Unread;
+use super::upheaval::Upheaval;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
@@ -12,6 +14,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::mem::discriminant;
+use std::path::PathBuf;
 
 /// About five years of daily copies with their checks. The copies themselves
 /// stay in the repository, which lists them.
@@ -75,7 +78,7 @@ pub struct Copy {
     pub folders: Vec<FolderCount>,
     /// The files that could not be read, the first thousand. Only the last copy
     /// of a destination keeps their names.
-    pub unread: Vec<String>,
+    pub unread: Vec<Unread>,
     pub unread_count: u64,
     /// The chosen folders that no longer exist.
     pub missing: Vec<String>,
@@ -84,6 +87,9 @@ pub struct Copy {
     /// The folders that lost more than half of their files. A loss stays here,
     /// copy after copy, until the files are back or the user accepts it.
     pub drops: Vec<Drop>,
+    /// The folders where most files were changed at once. Each one stays here,
+    /// copy after copy, until the user accepts it.
+    pub upheavals: Vec<Upheaval>,
 }
 
 /// What a copy holds in one of the chosen folders.
@@ -92,6 +98,9 @@ pub struct FolderCount {
     pub path: String,
     pub files: u64,
     pub bytes: u64,
+    /// The name of the game whose saves these are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +110,9 @@ pub struct Drop {
     pub after: u64,
     /// The copy that saw it first.
     pub since: Timestamp,
+    /// The name of the game that lost its saves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -153,6 +165,12 @@ impl Copy {
     /// Made, but something is missing from it.
     pub fn is_partial(&self) -> bool {
         self.unread_count > 0 || !self.missing.is_empty() || !self.nothing_from.is_empty()
+    }
+
+    /// The name of the game whose saves are at `path`.
+    pub fn game_at(&self, path: &str) -> Option<&str> {
+        let folder = self.folders.iter().find(|one| one.path == path)?;
+        folder.game.as_deref()
     }
 }
 
@@ -292,11 +310,16 @@ impl History {
     /// their files. A folder is compared with itself, so a disk that is not
     /// mounted shows even when the other folders are ten times larger, and with
     /// the last copy that counted it.
+    ///
+    /// Nobody chose the saves of a game one by one, so nobody would miss them.
+    /// `libraries` holds the Steam libraries that are not there now, or `None`
+    /// when no saves are wanted.
     pub fn drops(
         &self,
         destination: &str,
         copy: &Copy,
         accepted: &BTreeMap<String, Timestamp>,
+        libraries: Option<&[PathBuf]>,
         now: Timestamp,
     ) -> Vec<Drop> {
         let find = |folder: &FolderCount| {
@@ -322,9 +345,84 @@ impl History {
                 before,
                 after: folder.files,
                 since,
+                game: folder.game.clone(),
             })
         };
-        copy.folders.iter().filter_map(find).collect()
+        let mut drops: Vec<Drop> = copy.folders.iter().filter_map(find).collect();
+        if let Some(libraries) = libraries {
+            drops.extend(self.lost_saves(destination, copy, accepted, libraries, now));
+        }
+        drops
+    }
+
+    /// The games of the last copy that are not in this one, or the library they
+    /// were in when all of it is gone.
+    fn lost_saves(
+        &self,
+        destination: &str,
+        copy: &Copy,
+        accepted: &BTreeMap<String, Timestamp>,
+        libraries: &[PathBuf],
+        now: Timestamp,
+    ) -> Vec<Drop> {
+        // One that could not be counted says nothing.
+        let counted = |copy: &&Copy| !copy.folders.is_empty();
+        let last = self.of(destination).find_map(|entry| match &entry.outcome {
+            Outcome::Copied(copy) => Some(copy).filter(counted),
+            _ => None,
+        });
+        let Some(last) = last.filter(|_| counted(&copy)) else {
+            return Vec::new();
+        };
+        let is_back = |path: &str| copy.folders.iter().any(|one| is_inside(&one.path, path));
+        let of_games = |drop: &&Drop| last.folders.iter().all(|one| one.path != drop.path);
+        let mut lost: Vec<Drop> = last
+            .drops
+            .iter()
+            .filter(of_games)
+            .filter(|drop| !drop.is_accepted(accepted) && !is_back(&drop.path))
+            .cloned()
+            .collect();
+        for old in last.folders.iter().filter(|one| one.files > 0) {
+            let Some(game) = old.game.as_ref().filter(|_| !is_back(&old.path)) else {
+                continue;
+            };
+            let mut around = libraries.iter().map(|library| path_in_copy(library));
+            let library = around.find(|library| is_inside(&old.path, library));
+            let game = library.is_none().then(|| game.clone());
+            let path = library.unwrap_or_else(|| old.path.clone());
+            // It may have lost most of them already.
+            let open = last
+                .drops
+                .iter()
+                .find(|drop| drop.path == old.path && !drop.is_accepted(accepted));
+            let before = open.map_or(old.files, |drop| drop.before);
+            match lost.iter_mut().find(|drop| drop.path == path) {
+                Some(drop) => drop.before += before,
+                None => lost.push(Drop {
+                    path,
+                    before,
+                    after: 0,
+                    since: now,
+                    game,
+                }),
+            }
+        }
+        lost
+    }
+
+    /// Since when each of these files cannot be read: the last copy may have met
+    /// them too.
+    pub fn date_unread(&self, destination: &str, unread: &mut [Unread], now: Timestamp) {
+        let known: BTreeMap<&str, Option<Timestamp>> = self
+            .last_copy(destination)
+            .iter()
+            .flat_map(|(_, copy)| &copy.unread)
+            .map(|one| (one.path.as_str(), one.since))
+            .collect();
+        for one in unread {
+            one.since = known.get(one.path.as_str()).copied().unwrap_or(Some(now));
+        }
     }
 }
 
@@ -352,6 +450,7 @@ pub mod tests {
                     path: path.to_string(),
                     files: *files,
                     bytes: 0,
+                    game: None,
                 })
                 .collect(),
             ..Copy::default()
@@ -397,7 +496,11 @@ pub mod tests {
         let mut history = History::default();
         for day in 1..=2 {
             let copy = Copy {
-                unread: vec!["/a/locked".into()],
+                unread: vec![Unread {
+                    path: "/a/locked".into(),
+                    reason: crate::engine::unread::Reason::NotAllowed,
+                    since: None,
+                }],
                 unread_count: 1,
                 ..Copy::default()
             };
@@ -424,7 +527,9 @@ pub mod tests {
             let at = format!("2026-12-{:02}T12:00:00Z", self.day);
             let mut copy = copy_of(folders);
             let now = at.parse().unwrap();
-            copy.drops = self.history.drops("d", &copy, &self.accepted, now);
+            copy.drops = self
+                .history
+                .drops("d", &copy, &self.accepted, Some(&[]), now);
             let drops = copy.drops.clone();
             self.history
                 .add(entry(&at, Task::Copy, Outcome::Copied(copy)));

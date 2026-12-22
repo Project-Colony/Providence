@@ -6,7 +6,7 @@ use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 /// A path, which leaves out that file or folder, or a name such as `*.iso` or
 /// `node_modules`, which leaves out everything called that. In a name, `*`
 /// stands for any text and `?` for one character.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Exclusion(String);
 

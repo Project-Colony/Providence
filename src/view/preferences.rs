@@ -170,8 +170,14 @@ fn folders<'a>(
         CopiesMessage::TypedFolder(text).into()
     })
     .on_submit_maybe(message.clone());
+    // Nothing to offer on a computer without Steam.
+    let games = (settings.game_saves || !app.around.games.is_empty()).then(|| {
+        let message = CopiesMessage::GameSaves(!settings.game_saves).into();
+        pieces::switch(look, "game_saves", settings.game_saves, message)
+    });
     body(look, t("folders_desc"))
         .extend(lines)
+        .push(games)
         .push(add(look, narrow, field, message, CopiesMessage::PickFolder))
         .push(refusal(app, look))
         .push(line(look, t("folders_removed_desc")))
@@ -202,6 +208,15 @@ fn left_out<'a>(
         });
         Column::with_children(list).spacing(look.gap(6.0))
     });
+    let kept = settings.kept_caches.iter().map(|path| {
+        let message = CopiesMessage::SkipCache(path.clone()).into();
+        entry(
+            look,
+            &path.display().to_string(),
+            Some(t("cache_kept").to_string()),
+            Some((t("exclude"), message)),
+        )
+    });
     let rules = settings.exclusions.iter().map(|rule| {
         entry(
             look,
@@ -223,6 +238,7 @@ fn left_out<'a>(
     body(look, t("left_out_desc"))
         .push(toggle)
         .push(caches)
+        .extend(kept)
         .extend(rules)
         .push(add(
             look,

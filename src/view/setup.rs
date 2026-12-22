@@ -10,6 +10,8 @@ use crate::app::{App, Message};
 use crate::engine::Failure;
 use crate::engine::restic::{OLDEST, install_command};
 use crate::engine::settings::DiskKind;
+use crate::engine::steam;
+use crate::engine::udisks::Disk;
 use crate::i18n::{t, t_with};
 use crate::ui::Look;
 use crate::ui::fit::fit;
@@ -158,6 +160,7 @@ fn folders<'a>(look: &Look, setup: &'a Setup) -> Element<'a, Message> {
         .chain(others)
         .map(|folder| folder_card(look, setup, folder))
         .collect();
+    cards.extend(setup.has_games.then(|| games_card(look, setup)));
     let add = CardFace {
         kind: Kind::Folder,
         card: Card::Apart,
@@ -218,6 +221,28 @@ fn folder_card<'a>(look: &Look, setup: &Setup, folder: &Path) -> Element<'a, Mes
         hint = format!("{hint}\n{}", t("card_not_here_what"));
     }
     card.show(look, Some(hint), |press| press.on_press(message.into()))
+}
+
+/// The saves of the Steam games, all together.
+fn games_card<'a>(look: &Look, setup: &Setup) -> Element<'a, Message> {
+    let chosen = setup.draft.game_saves;
+    let below = match setup.scans.get(Path::new(steam::ALL)) {
+        Some(Counting::Running(files, _)) => format!("{}…", number(*files)),
+        Some(Counting::Done(scan)) => files_on_card(look, scan.files),
+        None if chosen => "…".to_string(),
+        None => t("card_not_chosen").to_string(),
+    };
+    let card = CardFace {
+        kind: Kind::Folder,
+        card: if chosen { Card::Chosen } else { Card::Plain },
+        name: t("games").to_string(),
+        below,
+        below_color: None,
+    };
+    let hint = t("card_games_what").to_string();
+    card.show(look, Some(hint), |press| {
+        press.on_press(SetupMessage::GameSaves.into())
+    })
 }
 
 /// A field for an address, for whoever prefers to type it, or has no window
@@ -324,6 +349,8 @@ fn disk<'a>(look: &Look, setup: &'a Setup) -> Element<'a, Message> {
         };
         cards.push(disk_card(look, picked, &drive));
     }
+    let unmounted = setup.unmounted.iter();
+    cards.extend(unmounted.map(|disk| unmounted_card(look, setup, disk)));
     let other = CardFace {
         kind: Kind::Disk,
         card: Card::Apart,
@@ -344,7 +371,7 @@ fn disk<'a>(look: &Look, setup: &'a Setup) -> Element<'a, Message> {
     } else {
         ("ask_disk", "ask_disk_what")
     };
-    let what = if setup.disks.is_empty() {
+    let what = if setup.disks.is_empty() && setup.unmounted.is_empty() {
         format!("{} {}", t(what), t("no_disk"))
     } else {
         t(what).to_string()
@@ -377,6 +404,37 @@ fn disk_card<'a>(look: &Look, picked: Option<&Place>, drive: &Drive) -> Element<
     let message = SetupMessage::DiskPicked(Some(path.to_path_buf()));
     card.show(look, Some(path.display().to_string()), |press| {
         press.on_press(message.into())
+    })
+}
+
+/// A disk that nobody mounted: some desktops do not.
+fn unmounted_card<'a>(look: &Look, setup: &Setup, disk: &Disk) -> Element<'a, Message> {
+    let is_mounting = setup.mounting.as_ref() == Some(&disk.uuid);
+    let card = CardFace {
+        kind: Kind::Disk,
+        card: Card::Apart,
+        name: if disk.label.trim().is_empty() {
+            t_with("card_disk_unnamed", &[("size", &size_of(disk.size))])
+        } else {
+            disk.label.clone()
+        },
+        below: if is_mounting {
+            format!("{}…", t("mounting"))
+        } else {
+            t("card_mount").to_string()
+        },
+        below_color: None,
+    };
+    let is_of_windows = matches!(disk.kind.as_str(), "ntfs" | "ntfs3");
+    let mut hint = vec![t("card_mount_what")];
+    hint.extend(disk.internal.then(|| t("card_mount_internal")));
+    hint.extend(is_of_windows.then(|| t("card_mount_windows")));
+    let message = setup
+        .mounting
+        .is_none()
+        .then(|| SetupMessage::Mount(disk.uuid.clone()));
+    card.show(look, Some(hint.join(" ")), |press| {
+        press.on_press_maybe(message.map(Into::into))
     })
 }
 
@@ -632,20 +690,18 @@ fn next<'a>(look: &Look, setup: &'a Setup, app: &'a App, narrow: bool) -> Elemen
         .as_ref()
         .is_some_and(|sheet| sheet.is_typed_back());
     let possible = setup.can_continue() && (setup.step != Step::Sheet || typed_back);
-    let only_copies = setup
-        .draft
-        .folders
-        .iter()
-        .all(|one| setup.absent.contains(one));
+    let mut folders = setup.draft.folders.iter();
+    let only_copies = !setup.draft.game_saves && folders.all(|one| setup.absent.contains(one));
     let label = t(match setup.step {
         Step::Sheet if only_copies => "see_my_copies",
         Step::Sheet => "start_first_copy",
         _ => "continue",
     });
     let (files, bytes, over) = setup.total();
-    let below = if setup.draft.folders.is_empty() && setup.has_copies {
+    let has_something = setup.draft.has_something();
+    let below = if !has_something && setup.has_copies {
         String::new()
-    } else if setup.draft.folders.is_empty() {
+    } else if !has_something {
         t("nothing_chosen").to_string()
     } else if over {
         format!("{}, {}", count("files", files), size_of(bytes))

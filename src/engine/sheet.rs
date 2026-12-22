@@ -166,6 +166,7 @@ mod tests {
             repository: None,
             sheet_confirmed: false,
             practice: Default::default(),
+            volume: None,
         };
         let password = Password::typed("ab2c-de3f").unwrap();
         Sheet::new(

@@ -5,6 +5,7 @@ use super::failure::Failure;
 use super::files;
 use super::places::Places;
 use super::practice::Practice;
+use super::volume::Volume;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,11 +19,21 @@ pub struct Settings {
     pub exclusions: Vec<Exclusion>,
     /// Leave out the folders that programs mark as a cache (`CACHEDIR.TAG`).
     pub skip_caches: bool,
+    /// The caches to copy all the same, under their real address.
+    pub kept_caches: Vec<PathBuf>,
+    /// Copy the saves of Steam games, wherever they are at that moment.
+    pub game_saves: bool,
     /// The skipped caches the user has already been told about.
     pub seen_caches: Vec<PathBuf>,
     /// The folders whose loss of files the user knows about, by path inside a
     /// copy, and when they said so.
     pub accepted_drops: BTreeMap<String, Timestamp>,
+    /// The folders whose files were changed all at once, for a reason the user
+    /// knows, by path inside a copy, and when they said so.
+    pub accepted_upheavals: BTreeMap<String, Timestamp>,
+    /// The files the user knows cannot be read, by path inside a copy, and when
+    /// they said so.
+    pub accepted_unread: BTreeMap<String, Timestamp>,
     /// The files that changed while their dates stayed the same, and that the
     /// user finds normal, by path inside a copy, and when they said so.
     pub accepted_changes: BTreeMap<String, Timestamp>,
@@ -41,8 +52,12 @@ impl Default for Settings {
             folders: Vec::new(),
             exclusions: Vec::new(),
             skip_caches: true,
+            kept_caches: Vec::new(),
+            game_saves: false,
             seen_caches: Vec::new(),
             accepted_drops: BTreeMap::new(),
+            accepted_upheavals: BTreeMap::new(),
+            accepted_unread: BTreeMap::new(),
             accepted_changes: BTreeMap::new(),
             known_gone: BTreeSet::new(),
             destinations: Vec::new(),
@@ -71,6 +86,10 @@ pub struct Destination {
     /// Whether the sheet can still be read, asked from time to time.
     #[serde(default)]
     pub practice: Practice,
+    /// The file system `path` is on, to find it when it is plugged in and not
+    /// mounted. `None` until it was seen, and where the system does not tell.
+    #[serde(default)]
+    pub volume: Option<Volume>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,7 +118,12 @@ impl Settings {
 
     /// Is there something to copy, and somewhere to put it?
     pub fn is_ready(&self) -> bool {
-        !self.folders.is_empty() && self.destinations.iter().any(Destination::is_ready)
+        self.has_something() && self.destinations.iter().any(Destination::is_ready)
+    }
+
+    /// Did the user choose anything to copy?
+    pub fn has_something(&self) -> bool {
+        !self.folders.is_empty() || self.game_saves
     }
 
     pub fn destination(&self, id: &str) -> Option<&Destination> {

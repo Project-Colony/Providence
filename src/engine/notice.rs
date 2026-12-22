@@ -3,6 +3,8 @@
 
 use super::due::{State, Verdict, days_since};
 use super::failure::Failure;
+use super::history::Outcome;
+use super::reach::Left;
 use super::room;
 use super::settings::{Destination, DiskKind};
 use super::status::DestinationStatus;
@@ -103,15 +105,49 @@ fn losses(status: &DestinationStatus) -> Vec<(Option<Timestamp>, String, &'stati
         let title = wording::state::drop(drop);
         news.push((Some(drop.since), title, "drop_todo"));
     }
+    for one in copy.iter().flat_map(|copy| &copy.upheavals) {
+        let title = wording::state::upheaval(one);
+        news.push((Some(one.since), title, "upheaval_todo"));
+    }
     for one in &status.different {
         let title = wording::state::different(&one.path);
         news.push((Some(one.since), title, "different_todo"));
     }
     for folder in copy.iter().flat_map(|copy| &copy.nothing_from) {
-        let title = wording::state::nothing_from(folder);
+        let game = copy.and_then(|copy| copy.game_at(folder));
+        let title = wording::state::nothing_from(folder, game);
         news.push((None, title, "nothing_from_todo"));
     }
     news
+}
+
+/// What to tell when a copy starts because a disk was plugged in.
+pub fn for_start(destination: &Destination) -> Notice {
+    Notice {
+        title: t_with("notice_started", &[("name", &destination.name)]),
+        body: t("notice_started_todo").to_string(),
+        urgent: false,
+    }
+}
+
+/// What to tell when the work on a removable disk is over. Nothing when the copy
+/// failed: that is told once a day, with its reason.
+pub fn for_end(destination: &Destination, outcome: &Outcome, how: Left) -> Option<Notice> {
+    let vars = [("name", destination.name.as_str())];
+    let notice = |title: &str, body: &str| {
+        Some(Notice {
+            title: t_with(title, &vars),
+            body: t(body).to_string(),
+            urgent: false,
+        })
+    };
+    match (outcome, how) {
+        (Outcome::Failed(Failure::Unplugged), _) => notice("notice_unplugged", "unplugged_todo"),
+        (Outcome::Copied(_), Left::Free) => notice("notice_free", "notice_free_what"),
+        (Outcome::Copied(_), Left::Mounted) => notice("notice_done", "notice_done_todo"),
+        (Outcome::Copied(_), Left::Busy) => notice("notice_busy", "notice_busy_todo"),
+        _ => None,
+    }
 }
 
 /// What to tell about a disk that will be full in `days`, if that is soon.
@@ -193,6 +229,7 @@ mod tests {
             repository: None,
             sheet_confirmed: true,
             practice: Default::default(),
+            volume: None,
         };
         let verdict = Verdict {
             state,
@@ -235,6 +272,7 @@ mod tests {
             repository: Some("r".into()),
             sheet_confirmed: true,
             practice: Default::default(),
+            volume: None,
         };
         let settings = Settings {
             destinations: vec![destination],
@@ -262,6 +300,7 @@ mod tests {
             before: 8911,
             after: 12,
             since: "2026-12-15T03:00:00Z".parse().unwrap(),
+            game: None,
         });
         let first = for_losses(&status, None, &now).unwrap();
         assert!(first.title.contains("Photos") && first.title.contains("12"));
@@ -297,6 +336,20 @@ mod tests {
                 .title
                 .contains("Blue disk")
         );
+    }
+
+    #[test]
+    fn a_disk_that_may_leave_says_so() {
+        let disk = status().destination;
+        let copied = Outcome::Copied(Copy::default());
+        let title = |outcome: &Outcome, how| for_end(&disk, outcome, how).map(|one| one.title);
+        let all = [Left::Free, Left::Mounted, Left::Busy].map(|how| title(&copied, how).unwrap());
+        assert!(all.iter().all(|title| title.contains("Blue disk")));
+        assert!(all[0] != all[1] && all[1] != all[2]);
+        let pulled = Outcome::Failed(Failure::Unplugged);
+        assert!(title(&pulled, Left::Gone).is_some());
+        let failed = Outcome::Failed(Failure::ReadOnly);
+        assert_eq!(title(&failed, Left::Free), None, "said once a day");
     }
 
     #[test]

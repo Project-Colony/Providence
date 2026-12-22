@@ -8,13 +8,16 @@ use super::failure::Failure;
 use super::history::{Different, History, Outcome, Task};
 use super::repository::PARTS;
 use super::settings::{Destination, DiskKind};
+use super::steam;
 use jiff::civil::Date;
-use jiff::{Timestamp, ToSpan, ZonedDateTime};
+use jiff::{SignedDuration, Timestamp, ToSpan, ZonedDateTime};
 use serde::Serialize;
 use std::collections::HashSet;
 
 /// Days between two restore tests.
 const RESTORE_TEST_EVERY: i32 = 30;
+/// How long what is due waits for a game to end.
+pub const LONGEST_GAME: SignedDuration = SignedDuration::from_hours(6);
 /// Days between two read checks.
 const READ_CHECK_EVERY: i32 = 7;
 
@@ -79,13 +82,36 @@ pub fn copy_is_due(
         || !not_copied(destination, history, folders).is_empty()
 }
 
+/// Does a copy or a check that is due wait for the end of a game? Not longer than
+/// [`LONGEST_GAME`], counted from the first pass that could have made it: a computer that
+/// is on only to play would never get one.
+pub fn waits_for_game(put_off: Timestamp, now: Timestamp) -> bool {
+    // A clock that went back must not make it wait for a year.
+    (0..LONGEST_GAME.as_secs()).contains(&(now.as_second() - put_off.as_second()))
+}
+
+/// Is this a disk that may be gone before the end of the game? One that comes
+/// now and then does not wait when its last copy is a week old.
+pub fn is_passing_by(destination: &Destination, history: &History, now: &ZonedDateTime) -> bool {
+    let kind = destination.disk;
+    kind == DiskKind::Removable
+        && history
+            .last_copy(&destination.id)
+            .is_none_or(|(at, _)| !(0..kind.every()).contains(&days_since(at, now)))
+}
+
 /// Which of the `folders` are not in the last copy. None when there is no copy,
 /// or when its folders could not be counted.
 fn not_copied(destination: &Destination, history: &History, folders: &[String]) -> Vec<String> {
     let Some((_, copy)) = history.last_copy(&destination.id) else {
         return Vec::new();
     };
-    let is_new = |folder: &&String| !copy.folders.iter().any(|known| known.path == **folder);
+    let is_new = |folder: &&String| {
+        !copy.folders.iter().any(|known| match folder.as_str() {
+            steam::ALL => known.game.is_some(),
+            folder => known.path == folder,
+        })
+    };
     folders
         .iter()
         .filter(|_| !copy.folders.is_empty())
@@ -244,6 +270,7 @@ mod tests {
             repository: Some("r".into()),
             sheet_confirmed: true,
             practice: Default::default(),
+            volume: None,
         }
     }
 
@@ -522,6 +549,47 @@ mod tests {
         assert!(due("2026-12-02T09:00[UTC]"));
         std::fs::write(&path, "the good one").unwrap();
         assert!(due("2026-12-01T09:00[UTC]"));
+    }
+
+    #[test]
+    fn a_game_delays_a_copy_for_a_few_hours_only() {
+        let waits = |put_off: &str, now: &str| {
+            waits_for_game(put_off.parse().unwrap(), now.parse().unwrap())
+        };
+        let start = "2026-12-10T18:00:00Z";
+        assert!(waits(start, start));
+        assert!(waits(start, "2026-12-10T23:59:00Z"));
+        assert!(!waits(start, "2026-12-11T00:00:00Z"));
+        assert!(!waits("2030-01-01T00:00:00Z", start), "a wrong clock");
+
+        let history = copied("2026-12-10T08:00:00Z");
+        let passing = |kind, at: &str| is_passing_by(&disk(kind), &history, &now(at));
+        assert!(!passing(DiskKind::Removable, "2026-12-16T08:00[UTC]"));
+        assert!(passing(DiskKind::Removable, "2026-12-17T08:00[UTC]"));
+        assert!(!passing(DiskKind::AlwaysPlugged, "2026-12-17T08:00[UTC]"));
+    }
+
+    #[test]
+    fn a_new_game_calls_for_no_copy_of_its_own() {
+        let disk = disk(DiskKind::AlwaysPlugged);
+        let wanted = ["/home/ada/Docs".to_string(), steam::ALL.to_string()];
+        let with = |games: &[&str]| {
+            let mut copy = copy_of(&[("/home/ada/Docs", 3)]);
+            for game in games {
+                let mut saves = copy_of(&[(*game, 3)]).folders.remove(0);
+                saves.game = Some("Portal".into());
+                copy.folders.push(saves);
+            }
+            let mut history = History::default();
+            let at = "2026-12-10T08:00:00Z";
+            history.add(entry(at, Task::Copy, Outcome::Copied(copy)));
+            not_copied(&disk, &history, &wanted)
+        };
+        assert_eq!(with(&[]), [steam::ALL]);
+        assert_eq!(
+            with(&["/games/400/pfx/drive_c/users"]),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

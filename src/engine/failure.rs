@@ -8,6 +8,12 @@ use std::io;
 pub enum Failure {
     /// The disk is not plugged in, or the copies are no longer on it.
     DestinationAbsent,
+    /// It was taken away while a task was under way.
+    Unplugged,
+    /// It is plugged in and not mounted, and mounting it takes a password.
+    NotMounted,
+    /// It is encrypted, and nobody opened it since it was plugged in.
+    DiskLocked,
     /// The keyring is locked, as it is before the session opens.
     KeyringLocked,
     /// No keyring answers.
@@ -40,6 +46,10 @@ pub enum Failure {
     /// The disk of this computer, where Providence and restic keep their notes.
     HomeFull,
     ReadOnly,
+    /// The disk is there and the system cannot mount it.
+    CannotMount {
+        detail: String,
+    },
     /// The user may not write to the folder of the copies.
     NotAllowed {
         folder: String,
@@ -84,6 +94,9 @@ impl Failure {
         matches!(
             self,
             Self::DestinationAbsent
+                | Self::Unplugged
+                | Self::NotMounted
+                | Self::DiskLocked
                 | Self::KeyringLocked
                 | Self::KeyringUnavailable
                 | Self::RepositoryBusy

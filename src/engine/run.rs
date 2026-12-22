@@ -9,20 +9,24 @@ use super::disk::{self, Space};
 use super::due::{self, State};
 use super::failure::Failure;
 use super::files;
-use super::history::{Entry, History, Outcome, Task};
+use super::history::{Copy, Entry, History, Outcome, Task};
 use super::keyring;
 use super::notice::{self, Notice};
 use super::places::Places;
 use super::presence::{self, Presence};
 use super::progress::{self, Reporter};
+use super::reach::{Left, Reached};
 use super::repository::{self, Extras, Repository};
-use super::request;
+use super::request::{self, Asked};
 use super::restic::{Cancel, Restic};
 use super::restore_test::{self, Plan};
 use super::room;
-use super::settings::{Destination, Settings};
+use super::settings::{Destination, DiskKind, Settings};
+use super::sources::{self, Sources};
 use super::status::DestinationStatus;
+use super::upheaval::{self, Differences};
 use super::uptime::Awake;
+use super::volume::{Devices, Standing};
 use jiff::{Timestamp, ZonedDateTime};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -48,6 +52,17 @@ pub struct Heartbeat {
     /// When the user heard that a disk is nearly full. Forgotten once it has
     /// room again.
     pub filling: BTreeMap<String, Timestamp>,
+    /// The copies that wait for the end of a game, and since when.
+    pub put_off: BTreeMap<String, Timestamp>,
+    /// How each disk was left after its last copy.
+    pub left: BTreeMap<String, Departure>,
+}
+
+/// The end of the work on a disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Departure {
+    pub at: Timestamp,
+    pub how: Left,
 }
 
 impl Heartbeat {
@@ -81,25 +96,34 @@ pub enum Pass {
 /// Shows a notification.
 type Notify<'a> = &'a dyn Fn(&Notice) -> Result<(), String>;
 
+/// The session a pass runs in. The tests have their own.
+#[derive(Clone, Copy)]
+pub struct Session<'a> {
+    pub notify: Notify<'a>,
+    /// Is a game running?
+    pub is_playing: &'a dyn Fn() -> bool,
+}
+
 /// Runs one pass, and more while the window asks for more.
 ///
 /// An error means that Providence cannot work on this computer: settings that
 /// cannot be read, notes that cannot be written. Nobody reads the log of a
 /// timer, so the user hears of that too.
-pub fn run(places: &Places, notify: Notify<'_>) -> Result<Pass, Failure> {
-    let result = run_alone(places, notify);
+pub fn run(places: &Places, session: Session<'_>) -> Result<Pass, Failure> {
+    let result = run_alone(places, session);
     match &result {
         Ok(Pass::AlreadyRunning) => {}
         Ok(Pass::Fine | Pass::Failed) => {
             let _ = files::remove(&places.trouble());
         }
-        Err(failure) => tell_trouble(places, failure, notify),
+        Err(failure) => tell_trouble(places, failure, session.notify),
     }
     result
 }
 
-fn run_alone(places: &Places, notify: Notify<'_>) -> Result<Pass, Failure> {
+fn run_alone(places: &Places, session: Session<'_>) -> Result<Pass, Failure> {
     let Some(lock) = take_lock(places).map_err(of_this_computer)? else {
+        request::ask_again(places).map_err(of_this_computer)?;
         return Ok(Pass::AlreadyRunning);
     };
 
@@ -124,7 +148,7 @@ fn run_alone(places: &Places, notify: Notify<'_>) -> Result<Pass, Failure> {
         }
     });
 
-    let result = passes(places, &mut history, &mut unsaved, &cancel, notify);
+    let result = passes(places, &mut history, &mut unsaved, &cancel, session);
 
     drop(done);
     let _ = watcher.join();
@@ -174,18 +198,25 @@ fn passes(
     history: &mut History,
     unsaved: &mut Option<Failure>,
     cancel: &Cancel,
-    notify: Notify<'_>,
+    session: Session<'_>,
 ) -> Result<Pass, Failure> {
     let mut asked = request::take(places).map_err(of_this_computer)?;
     loop {
-        let settings = Settings::load(places)?;
+        let mut settings = Settings::load(places)?;
+        Devices::default().follow(&mut settings);
+        let mut heartbeat = Heartbeat::load(places).unwrap_or_else(|error| {
+            tracing::warn!("cannot read the heartbeat, starting a new one: {error}");
+            Heartbeat::default()
+        });
         let mut pass = OnePass {
             places,
             settings: &settings,
             history,
             unsaved,
             cancel,
-            scanned: false,
+            session,
+            heartbeat: &mut heartbeat,
+            caches: None,
         };
         for destination in settings.destinations.iter().filter(|d| d.is_ready()) {
             if !cancel.is_stopped() {
@@ -194,7 +225,7 @@ fn passes(
         }
 
         if unsaved.is_none() {
-            *unsaved = finish(places, &settings, history, notify).err();
+            *unsaved = finish(places, &settings, history, &mut heartbeat, session.notify).err();
         }
         let failed = has_failed(&settings, history);
         asked = request::take(places).map_err(of_this_computer)?;
@@ -244,46 +275,126 @@ struct OnePass<'a> {
     history: &'a mut History,
     unsaved: &'a mut Option<Failure>,
     cancel: &'a Cancel,
-    /// The skipped caches were listed during this pass.
-    scanned: bool,
+    session: Session<'a>,
+    heartbeat: &'a mut Heartbeat,
+    /// The caches found during this pass.
+    caches: Option<Vec<PathBuf>>,
 }
 
 impl OnePass<'_> {
     /// Does what is due, or was asked for, at one destination.
-    fn serve(&mut self, destination: &Destination, asked: &[(String, Task)]) {
+    fn serve(&mut self, destination: &Destination, asked: &Asked) {
+        const CHECKS: [Task; 2] = [Task::RestoreTest, Task::ReadCheck];
         let now = ZonedDateTime::now();
         let id = &destination.id;
-        let is_asked = |task| {
-            asked
-                .iter()
-                .any(|(other, what)| other == id && *what == task)
-        };
+        let folders = sources::expected(self.settings);
+        let known = self.still_there(id);
+        let copy_is_due = due::copy_is_due(destination, &known, &folders, &now);
+        let check_is_due =
+            |pass: &Self, task| pass.can_check(&known, id) && pass.check_is_due(task, id, &now);
+        let is_due = copy_is_due || CHECKS.iter().any(|task| check_is_due(self, *task));
+        let waits = self.waits_for_game(destination, &known, is_due, &now);
 
+        let must_copy = asked.has(id, Task::Copy) || (copy_is_due && !waits);
+        let must_check = CHECKS
+            .iter()
+            .any(|task| asked.has(id, *task) || (!waits && check_is_due(self, *task)));
+        if !must_copy && !must_check {
+            return;
+        }
+
+        let reached = Reached::new(destination);
         // Opened once, and only if there is something to do: it needs the
         // password.
         let mut repository = None;
-        let folders = repository::expected(self.settings);
-        let known = self.still_there(id);
-        if is_asked(Task::Copy) || due::copy_is_due(destination, &known, &folders, &now) {
-            self.attempt(destination, Task::Copy, &mut repository);
+        if must_copy {
+            // Someone who has just plugged in a disk waits for a word. Someone
+            // who pressed a button sees the window.
+            let is_passing = destination.disk == DiskKind::Removable;
+            if is_passing && !asked.has(id, Task::Copy) && reached.is_there() {
+                self.tell(&notice::for_start(destination));
+            }
+            self.attempt(&reached, Task::Copy, &mut repository);
         }
-        // Whatever stopped the copy would stop the checks too, except a lack of
-        // room: they need none, and the copies on a full disk are the last ones
-        // to leave unread.
-        let can_check = match self.history.last(id, Task::Copy).map(|last| &last.outcome) {
+        for task in CHECKS {
+            let due = !waits
+                && self.can_check(&known, id)
+                && reached.is_there()
+                && self.check_is_due(task, id, &now);
+            if (asked.has(id, task) || due) && !self.cancel.is_stopped() {
+                self.attempt(&reached, task, &mut repository);
+            }
+        }
+
+        let how = reached.leave(asked.must_eject(id));
+        if must_copy {
+            self.say_goodbye(destination, how);
+        }
+    }
+
+    /// Whatever stopped the last copy would stop the checks too, except a lack
+    /// of room: they need none, and the copies on a full disk are the last ones
+    /// to leave unread.
+    fn can_check(&self, known: &History, destination: &str) -> bool {
+        let last = self.history.last(destination, Task::Copy);
+        match last.map(|last| &last.outcome) {
             None => false,
             Some(Outcome::Failed(Failure::NoReserve { .. } | Failure::DiskFull)) => {
-                known.last_copy(id).is_some()
+                known.last_copy(destination).is_some()
             }
             Some(outcome) => outcome.is_success(),
+        }
+    }
+
+    fn check_is_due(&self, task: Task, destination: &str, now: &ZonedDateTime) -> bool {
+        due::check_is_due(task, destination, self.history, now)
+    }
+
+    /// Puts off what is due while a game runs, and remembers since when.
+    fn waits_for_game(
+        &mut self,
+        destination: &Destination,
+        known: &History,
+        is_due: bool,
+        now: &ZonedDateTime,
+    ) -> bool {
+        let put_off = &mut self.heartbeat.put_off;
+        let is_there = || {
+            let volume = destination.volume.as_ref();
+            repository::is_present(&destination.path)
+                || volume.is_some_and(|one| Devices::default().standing(one) == Standing::Plugged)
         };
-        for task in [Task::RestoreTest, Task::ReadCheck] {
-            let due = can_check
-                && repository::is_present(&destination.path)
-                && due::check_is_due(task, id, self.history, &now);
-            if (is_asked(task) || due) && !self.cancel.is_stopped() {
-                self.attempt(destination, task, &mut repository);
-            }
+        let may_wait = is_due
+            && !due::is_passing_by(destination, known, now)
+            && is_there()
+            && (self.session.is_playing)();
+        if !may_wait {
+            put_off.remove(&destination.id);
+            return false;
+        }
+        let since = put_off.entry(destination.id.clone());
+        due::waits_for_game(*since.or_insert(now.timestamp()), now.timestamp())
+    }
+
+    fn tell(&self, notice: &Notice) {
+        if let Err(error) = (self.session.notify)(notice) {
+            tracing::warn!("cannot show a notification: {error}");
+        }
+    }
+
+    /// The disk can be taken away, or not yet. A failure has its own words, at
+    /// the end of the pass.
+    fn say_goodbye(&mut self, destination: &Destination, how: Left) {
+        let departure = Departure {
+            at: Timestamp::now(),
+            how,
+        };
+        let id = &destination.id;
+        self.heartbeat.left.insert(id.clone(), departure);
+        let last = self.history.last(id, Task::Copy);
+        let notice = last.and_then(|last| notice::for_end(destination, &last.outcome, how));
+        if let Some(notice) = notice.filter(|_| destination.disk == DiskKind::Removable) {
+            self.tell(&notice);
         }
     }
 
@@ -295,12 +406,9 @@ impl OnePass<'_> {
     }
 
     /// Runs one task and writes its result down, whatever it is.
-    fn attempt(
-        &mut self,
-        destination: &Destination,
-        task: Task,
-        open_repository: &mut Option<Repository>,
-    ) {
+    fn attempt(&mut self, reached: &Reached, task: Task, open_repository: &mut Option<Repository>) {
+        let destination = &reached.destination;
+        let was_there = reached.is_there();
         let started = Timestamp::now();
         let mut reporter = Reporter::start(self.places, &destination.id, task, started);
         tracing::info!("{task:?} on {} starts", destination.path.display());
@@ -317,8 +425,10 @@ impl OnePass<'_> {
         .map_err(|failure| {
             // A disk unplugged in the middle makes restic report missing
             // files, which would pass for a damaged repository.
-            if !failure.is_wait() && !repository::is_present(&destination.path) {
-                Failure::DestinationAbsent
+            if was_there && failure != Failure::Stopped && !reached.is_there() {
+                Failure::Unplugged
+            } else if failure == Failure::DestinationAbsent {
+                reached.refusal.clone().unwrap_or(failure)
             } else if failure == Failure::DiskFull {
                 fuller(self.places, destination)
             } else {
@@ -363,19 +473,22 @@ impl OnePass<'_> {
                 let extras = Extras {
                     settings_file: &settings_file,
                     read_all: self.must_read_all(&destination.id),
+                    caches: self.caches.as_deref(),
                 };
+                let sources = Sources::of(self.settings);
                 // Not to the last byte: the disk could no longer be cleaned.
                 let mut filled = None;
-                let copied = repository.copy(self.settings, extras, self.cancel, |amount| {
-                    reporter.report(amount);
-                    let space = disk::space(&destination.path);
-                    if let Some(space) = space.filter(|one| one.free < one.reserve() / 2)
-                        && filled.is_none()
-                    {
-                        filled = Some(space);
-                        self.cancel.interrupt();
-                    }
-                });
+                let copied =
+                    repository.copy(self.settings, &sources, extras, self.cancel, |amount| {
+                        reporter.report(amount);
+                        let space = disk::space(&destination.path);
+                        if let Some(space) = space.filter(|one| one.free < one.reserve() / 2)
+                            && filled.is_none()
+                        {
+                            filled = Some(space);
+                            self.cancel.interrupt();
+                        }
+                    });
                 let mut copy = match (copied, filled) {
                     (Err(Failure::Interrupted), Some(space)) => return Err(no_reserve(space)),
                     (Err(Failure::NothingToCopy), _) if self.is_new_here(repository) => {
@@ -383,10 +496,7 @@ impl OnePass<'_> {
                     }
                     (copied, _) => copied?,
                 };
-                let accepted = &self.settings.accepted_drops;
-                copy.drops = self
-                    .history
-                    .drops(&destination.id, &copy, accepted, started);
+                self.compare(&destination.id, repository, &sources, &mut copy, started);
                 self.look(destination, repository);
                 Ok(Outcome::Copied(copy))
             }
@@ -405,6 +515,47 @@ impl OnePass<'_> {
                 repository.check(part, self.cancel)?;
                 Ok(Outcome::Checked { part })
             }
+        }
+    }
+
+    /// What a new copy lacks or changed next to the one before it.
+    fn compare(
+        &self,
+        id: &str,
+        repository: &Repository,
+        sources: &Sources,
+        copy: &mut Copy,
+        now: Timestamp,
+    ) {
+        let wants_games = self.settings.game_saves;
+        let libraries = wants_games.then_some(sources.missing_libraries.as_slice());
+        let accepted = &self.settings.accepted_drops;
+        copy.drops = self.history.drops(id, copy, accepted, libraries, now);
+        self.history.date_unread(id, &mut copy.unread, now);
+
+        let known = self.still_there(id);
+        let Some((made, last)) = known.last_copy(id) else {
+            return;
+        };
+        let mut new = Vec::new();
+        if upheaval::is_possible(copy.changed_files) {
+            let mut differences = Differences::new(last);
+            let (before, after) = (&last.snapshot, &copy.snapshot);
+            let compared =
+                repository.diff(before, after, self.cancel, |line| differences.add(line));
+            match compared {
+                Ok(()) => new = differences.upheavals((before, made), now),
+                // The copy is made, and counts for more than a warning.
+                Err(failure) => tracing::warn!("cannot compare two copies: {failure:?}"),
+            }
+            // A folder that lost its files is told once.
+            new.retain(|one| !copy.drops.iter().any(|drop| drop.path == one.path));
+        }
+        let accepted = &self.settings.accepted_upheavals;
+        copy.upheavals = upheaval::still_open(last, new, accepted);
+        let is_chosen = |path: &str| copy.folders.iter().any(|folder| folder.path == path);
+        if !copy.folders.is_empty() {
+            copy.upheavals.retain(|one| is_chosen(&one.path));
         }
     }
 
@@ -451,7 +602,10 @@ impl OnePass<'_> {
         let looked = repository.snapshots(self.cancel).map(|snapshots| {
             let before = Presence::load(self.places, id);
             let now = Timestamp::now();
-            Presence::take(self.history, id, &snapshots, before.as_ref(), now)
+            Presence {
+                space: disk::space(&destination.path),
+                ..Presence::take(self.history, id, &snapshots, before.as_ref(), now)
+            }
         });
         let saved = match looked {
             Ok(look) => look.save(self.places, id),
@@ -467,15 +621,16 @@ impl OnePass<'_> {
 
     /// Lists the caches restic is about to skip, once per pass.
     fn list_caches(&mut self) {
-        if self.scanned {
+        if self.caches.is_some() {
             return;
         }
-        self.scanned = true;
-        let saved = caches::scan(self.settings, self.cancel, |_| {})
-            .map_or(Ok(()), |scan: Scan| scan.save(self.places));
-        if let Err(error) = saved {
+        let Some(scan): Option<Scan> = caches::scan(self.settings, self.cancel, |_| {}) else {
+            return;
+        };
+        if let Err(error) = scan.save(self.places) {
             tracing::warn!("cannot save the list of skipped caches: {error}");
         }
+        self.caches = Some(scan.caches.into_iter().map(|one| one.path).collect());
     }
 }
 
@@ -547,21 +702,21 @@ fn finish(
     places: &Places,
     settings: &Settings,
     history: &History,
+    heartbeat: &mut Heartbeat,
     notify: Notify<'_>,
 ) -> Result<(), Failure> {
     let now = ZonedDateTime::now();
-    let mut heartbeat = Heartbeat::load(places).unwrap_or_else(|error| {
-        tracing::warn!("cannot read the heartbeat, starting a new one: {error}");
-        Heartbeat::default()
-    });
     heartbeat.last_pass = Some(now.timestamp());
+    let is_known = |id: &String| settings.destination(id).is_some();
+    heartbeat.put_off.retain(|id, _| is_known(id));
+    heartbeat.left.retain(|id, _| is_known(id));
     heartbeat.awake = Awake::now();
     // Before the notifications: when this cannot be written down, they would
     // come back every hour.
     let save = |heartbeat: &Heartbeat| {
         files::save(&places.heartbeat(), heartbeat).map_err(of_this_computer)
     };
-    save(&heartbeat)?;
+    save(heartbeat)?;
 
     let show = |notice: Option<Notice>, id: &str, told: &mut BTreeMap<String, Timestamp>| {
         let Some(notice) = notice else {
@@ -587,8 +742,9 @@ fn finish(
         let notice = notice::for_losses(&status, last, &now);
         show(notice, id, &mut heartbeat.warned);
 
-        // An absent disk says nothing about its room.
-        if let Some(space) = disk::space(&destination.path) {
+        // The room there was at the last look, for a disk that is unmounted.
+        let seen = looks.get(id).and_then(|look| look.space);
+        if let Some(space) = disk::space(&destination.path).or(seen) {
             let days = room::days_left(history, id, space, &now);
             if days.is_none_or(|days| days > room::PLENTY) {
                 heartbeat.filling.remove(id);
@@ -600,7 +756,7 @@ fn finish(
             show(notice, id, &mut heartbeat.filling);
         }
     }
-    save(&heartbeat)
+    save(heartbeat)
 }
 
 #[cfg(test)]

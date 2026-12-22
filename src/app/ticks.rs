@@ -61,6 +61,31 @@ impl Ticks {
             .extend(neighbours.iter().map(|node| (node.path.clone(), node.kind)));
     }
 
+    /// How a group of folders relates to what is ticked, such as the saves of all
+    /// the games.
+    pub fn of_all<'a>(&self, paths: impl Iterator<Item = &'a str> + Clone) -> Tick {
+        let count = |tick| paths.clone().filter(|path| self.of(path) == tick).count();
+        let all = paths.clone().count();
+        let ticked = count(Tick::On);
+        let partly = all - ticked - count(Tick::Off);
+        match ticked + partly {
+            0 => Tick::Off,
+            _ if ticked == all => Tick::On,
+            some => Tick::Partly(some),
+        }
+    }
+
+    /// Ticks a whole group, or unticks it when all of it was.
+    pub fn toggle_all<'a>(&mut self, paths: impl Iterator<Item = &'a str> + Clone) {
+        let was_on = self.of_all(paths.clone()) == Tick::On;
+        for path in paths {
+            self.0.retain(|one, _| !is_inside(one, path));
+            if !was_on {
+                self.0.insert(path.to_string(), NodeKind::Folder);
+            }
+        }
+    }
+
     pub fn clear(&mut self) {
         self.0.clear();
     }
@@ -146,6 +171,21 @@ mod tests {
         ticks.toggle("/a/c", NodeKind::Folder, inside);
         assert_eq!(ticks.paths(), ["/a/b/1"]);
         assert_eq!(ticks.kind(), Some(NodeKind::File));
+    }
+
+    #[test]
+    fn a_group_is_ticked_whole() {
+        let mut ticks = Ticks::default();
+        let games = ["/g/1", "/g/2"];
+        let all = || games.into_iter();
+        assert_eq!(ticks.of_all(all()), Tick::Off);
+        ticks.toggle("/g/1/save", NodeKind::File, |_| None);
+        assert_eq!(ticks.of_all(all()), Tick::Partly(1));
+        ticks.toggle_all(all());
+        assert_eq!(ticks.paths(), games);
+        assert_eq!(ticks.of_all(all()), Tick::On);
+        ticks.toggle_all(all());
+        assert!(ticks.is_empty());
     }
 
     #[test]

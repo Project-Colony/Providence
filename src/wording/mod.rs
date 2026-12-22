@@ -26,6 +26,13 @@ pub fn explain(failure: &Failure) -> Explanation {
     let mut detail = None;
     let (what, todo) = match failure {
         Failure::DestinationAbsent => ("failure_absent", "failure_absent_todo"),
+        Failure::Unplugged => ("failure_unplugged", "failure_unplugged_todo"),
+        Failure::NotMounted => ("failure_not_mounted", "failure_not_mounted_todo"),
+        Failure::DiskLocked => ("failure_disk_locked", "failure_disk_locked_todo"),
+        Failure::CannotMount { detail: text } => {
+            detail = Some(text.clone());
+            ("failure_cannot_mount", "failure_cannot_mount_todo")
+        }
         Failure::KeyringLocked => ("failure_keyring_locked", "failure_keyring_locked_todo"),
         Failure::KeyringUnavailable => ("failure_keyring_none", "failure_keyring_none_todo"),
         Failure::RepositoryBusy => ("failure_busy", "failure_busy_todo"),
@@ -121,7 +128,8 @@ fn ownership_command(folder: &str) -> String {
 pub fn explain_here(failure: &Failure) -> Explanation {
     let explanation = explain(failure);
     let todo = match failure {
-        Failure::DestinationAbsent => "here_absent",
+        Failure::DestinationAbsent | Failure::Unplugged => "here_absent",
+        Failure::DiskLocked => "here_disk_locked",
         Failure::KeyringLocked => "here_keyring",
         Failure::RepositoryBusy => "here_busy",
         Failure::Interrupted => "here_interrupted",

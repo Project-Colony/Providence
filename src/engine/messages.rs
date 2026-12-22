@@ -64,6 +64,19 @@ pub enum RestoreLine {
     Other,
 }
 
+/// A line of `restic diff`. A path ends with `/` for a folder.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "message_type", rename_all = "snake_case")]
+pub enum DiffLine {
+    Change {
+        path: String,
+        /// `+` added, `-` removed, `M` another content, `T` another kind.
+        modifier: String,
+    },
+    #[serde(other)]
+    Other,
+}
+
 /// A line of any command, on standard error. Some are plain text instead.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "message_type", rename_all = "snake_case")]

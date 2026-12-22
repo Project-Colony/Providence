@@ -92,6 +92,8 @@ impl Days<'_> {
             Some(count("day_gone", day.gone))
         } else if let Some(drop) = day.drop() {
             Some(state::drop(drop))
+        } else if let Some(upheaval) = day.upheaval() {
+            Some(state::upheaval(upheaval))
         } else if day.missing() + day.nothing_from() > 0 {
             Some(count("folders_missing", day.missing() + day.nothing_from()))
         } else if day.unread() > 0 {

@@ -160,6 +160,7 @@ pub fn destination(name: String, path: PathBuf, disk: DiskKind) -> io::Result<De
         repository: None,
         sheet_confirmed: false,
         practice: Default::default(),
+        volume: None,
     })
 }
 

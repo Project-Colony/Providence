@@ -1,6 +1,7 @@
 //! The facts behind the sentence of the banner: every copy, test and check,
 //! with its date, and what can be done now.
 
+use super::folders::FLUSH;
 use super::pieces::{self, Weight, words};
 use super::{disks, folders};
 use crate::app::copies::CopiesMessage;
@@ -11,24 +12,29 @@ use crate::engine::due::{self, State};
 use crate::engine::history::{Copy, Different, Entry, Outcome, Task as Job};
 use crate::engine::progress::Activity;
 use crate::engine::repository::PARTS;
+use crate::engine::request::Request;
 use crate::engine::schedule::TimerState;
 use crate::engine::settings::DiskKind;
 use crate::engine::status::{DestinationStatus, Status};
+use crate::engine::unread::{Reason, Unread, by_reason};
+use crate::engine::upheaval::Upheaval;
+use crate::engine::volume::Standing;
 use crate::engine::{Failure, practice, room};
 use crate::i18n::{t, t_with};
 use crate::ui::fit::fit;
 use crate::ui::shape::{self, Sign};
 use crate::ui::{Look, Press};
 use crate::wording::amount::{count, size as size_of};
-use crate::wording::state::{self, last_name};
+use crate::wording::state::{self, folder_name};
 use crate::wording::{date, explain, timer};
 use iced::alignment::Vertical;
 use iced::widget::{Column, column, container, row, scrollable, space};
 use iced::{Color, Element, Length, Padding, Size, Theme};
 use jiff::Timestamp;
 
-/// How many unread files are listed. The button copies all their names.
-const NAMED: usize = 12;
+/// How many unread files of a group are listed: at first, after a click, and
+/// after the next one.
+const NAMED: [usize; 3] = [6, 100, usize::MAX];
 
 /// The banner grows over the folders: one block for each disk, and the timer.
 pub fn view<'a>(app: &'a App, look: &Look, size: Size) -> Element<'a, Message> {
@@ -98,7 +104,8 @@ fn destination<'a>(
         .push(problem(look, status, one))
         .extend(gone(app, look, one, narrow))
         .extend(different(app, look, one, narrow))
-        .extend(missing(look, one, narrow))
+        .extend(upheavals(look, one, narrow))
+        .extend(missing(app, look, one, narrow))
         .extend(not_copied(look, one, narrow))
         .push(actions(app, look, status, one))
         .spacing(look.gap(14.0));
@@ -229,16 +236,31 @@ fn last_check(app: &App, status: &Status, one: &DestinationStatus) -> Fact {
     Fact::new("fact_check", date::ago(at, &app.now)).note(note)
 }
 
+/// Can a pass reach this disk? It mounts what nobody mounted.
+fn is_plugged_in(app: &App, one: &DestinationStatus) -> bool {
+    let id = &one.destination.id;
+    app.is_here(id) || app.around.standing.get(id) == Some(&Standing::Plugged)
+}
+
 fn next_copy(app: &App, status: &Status, one: &DestinationStatus) -> Fact {
     let is_dead = state::timer_is_dead(status);
+    let is_there = is_plugged_in(app, one);
     let is_due = one.next_copy.is_none_or(|day| day <= app.now.date());
+    if let Some(since) = status.put_off.get(&one.destination.id) {
+        let latest = since.saturating_add(due::LONGEST_GAME);
+        let when = latest.map_or_else(|_| String::new(), |at| date::clock(at, &app.now));
+        return Fact::new("fact_next", t("next_game"))
+            .note(t_with("next_game_note", &[("when", &when)]));
+    }
     let next = match one.next_copy {
         _ if !status.settings.automatic || status.timer == TimerState::Unsupported => {
             "next_by_hand"
         }
         _ if is_dead => "next_repair",
         Some(_) if !is_due => "tomorrow",
-        Some(_) if app.is_here(&one.destination.id) => "next_hour",
+        Some(_) if is_there => "next_hour",
+        None if is_there && one.verdict.days == 0 && one.last_copy.is_some() => "next_if_plugged",
+        None if is_there => "next_hour",
         _ => "next_plugged",
     };
     Fact {
@@ -253,6 +275,9 @@ fn room_left(app: &App, status: &Status, one: &DestinationStatus) -> Fact {
         return Fact::new("fact_free", t("free_unknown"));
     };
     let fact = Fact::new("fact_free", size_of(space.free));
+    if !app.is_here(id) {
+        return fact.note(t("free_seen"));
+    }
     match room::days_left(&status.history, id, *space, &app.now) {
         Some(days) => Fact {
             warns: days < room::SOON,
@@ -273,6 +298,11 @@ fn disk(app: &App, one: &DestinationStatus) -> Fact {
     });
     let fact = Fact::new("fact_kind", kind);
     let is_here = app.is_here(&one.destination.id);
+    match app.around.standing.get(&one.destination.id) {
+        Some(Standing::Plugged) => return fact.note(t("disk_plugged")),
+        Some(Standing::Locked) => return fact.note(t("disk_locked")),
+        _ => {}
+    }
     match one.last_seen {
         Some(at) if !is_here => {
             let when = date::ago(at, &app.now);
@@ -458,10 +488,7 @@ fn different<'a>(
             path: file.path.clone(),
         };
         let accept = CopiesMessage::AcceptChange(file.path.clone()).into();
-        let buttons = vec![
-            ("different_take", take.into()),
-            ("different_accept", accept),
-        ];
+        let buttons = vec![("different_take", take.into()), ("normal", accept)];
         let buttons = if app.home.is_rescuing() {
             Vec::new()
         } else {
@@ -481,7 +508,7 @@ fn different<'a>(
 /// The folders chosen since the last copy.
 fn not_copied<'a>(look: &Look, one: &DestinationStatus, narrow: bool) -> Vec<Element<'a, Message>> {
     let of = |path: &String| {
-        let what = t_with("state_not_copied", &[("name", last_name(path))]);
+        let what = t_with("state_not_copied", &[("name", folder_name(path))]);
         remark(look, narrow, what, "not_copied_todo", Vec::new())
     };
     one.verdict.not_copied.iter().map(of).collect()
@@ -489,18 +516,23 @@ fn not_copied<'a>(look: &Look, one: &DestinationStatus, narrow: bool) -> Vec<Ele
 
 /// What the last copy does not hold, the worst first: files that disappeared,
 /// folders, and files that could not be read.
-fn missing<'a>(look: &Look, one: &DestinationStatus, narrow: bool) -> Vec<Element<'a, Message>> {
+fn missing<'a>(
+    app: &App,
+    look: &Look,
+    one: &DestinationStatus,
+    narrow: bool,
+) -> Vec<Element<'a, Message>> {
     let Some((_, copy)) = &one.last_copy else {
         return Vec::new();
     };
     let mut lines: Vec<Element<'a, Message>> = Vec::new();
     for drop in &copy.drops {
         let accept = CopiesMessage::AcceptDrop(drop.path.clone()).into();
-        let action = vec![("drop_accept", accept)];
+        let action = vec![("normal", accept)];
         lines.push(remark(look, narrow, state::drop(drop), "drop_todo", action));
     }
     for path in &copy.nothing_from {
-        let what = state::nothing_from(path);
+        let what = state::nothing_from(path, copy.game_at(path));
         lines.push(remark(look, narrow, what, "nothing_from_todo", Vec::new()));
     }
     for path in &copy.missing {
@@ -510,52 +542,138 @@ fn missing<'a>(look: &Look, one: &DestinationStatus, narrow: bool) -> Vec<Elemen
         lines.push(remark(look, narrow, what, "missing_folder_todo", action));
     }
     if copy.unread_count > 0 {
-        lines.push(unread(look, copy));
+        lines.push(unread(app, look, one, copy));
     }
     lines
 }
 
-fn unread<'a>(look: &Look, copy: &Copy) -> Element<'a, Message> {
-    let color = look.text_in(look.warning, look.surface);
+/// The folders where most files changed at once, with the way to the last copy
+/// before that.
+fn upheavals<'a>(look: &Look, one: &DestinationStatus, narrow: bool) -> Vec<Element<'a, Message>> {
+    let of = |upheaval: &Upheaval| {
+        let see = HomeMessage::See {
+            destination: one.destination.id.clone(),
+            snapshot: upheaval.before.clone(),
+            folder: upheaval.path.clone(),
+        };
+        let accept = CopiesMessage::AcceptUpheaval(upheaval.path.clone());
+        let buttons = vec![("upheaval_before", see.into()), ("normal", accept.into())];
+        let what = state::upheaval(upheaval);
+        remark(look, narrow, what, "upheaval_todo", buttons)
+    };
+    let copy = one.last_copy.iter().flat_map(|(_, copy)| &copy.upheavals);
+    copy.map(of).collect()
+}
+
+/// The files that could not be read, by reason, each group with its answers.
+fn unread<'a>(
+    app: &App,
+    look: &Look,
+    one: &DestinationStatus,
+    copy: &Copy,
+) -> Element<'a, Message> {
     let muted = look.text_in(look.muted, look.surface);
+    let free = !matches!(app.activity, Activity::Running(_)) && app.home.asked.is_none();
+    let again = HomeMessage::Ask(one.destination.id.clone(), Request::Do(Job::Copy));
+    let again = (free && is_plugged_in(app, one)).then(|| again.into());
+    let title = words(
+        look,
+        count("state_unread", copy.unread_count),
+        13,
+        Weight::Bold,
+        look.text_in(look.warning, look.surface),
+    );
     let title = row![
-        column![
-            words(
-                look,
-                count("state_unread", copy.unread_count),
-                13,
-                Weight::Bold,
-                color
-            ),
-            words(
-                look,
-                t("unread_todo"),
-                13,
-                Weight::Plain,
-                look.text_in(look.heading, look.surface)
-            ),
-        ]
-        .spacing(look.gap(3.0))
-        .width(Length::Fill),
-        pieces::button_on(
-            look,
-            t("copy_names"),
-            Some(Message::CopyText(copy.unread.join("\n"))),
-            look.surface,
-        ),
+        title.width(Length::Fill),
+        pieces::button_on(look, t("try_again"), again, look.surface),
     ]
     .spacing(look.gap(10.0))
     .align_y(Vertical::Center);
-    let names = copy.unread.iter().take(NAMED).map(|path| {
-        let path = fit(path, look.typo.regular, look.typo.sz(12), look.px(900.0), 1);
-        words(look, path, 12, Weight::Plain, muted).into()
+    let groups = by_reason(&copy.unread);
+    let groups = groups
+        .into_iter()
+        .map(|(reason, files)| unread_group(app, look, reason, &files));
+    let unnamed = copy.unread_count.saturating_sub(copy.unread.len() as u64);
+    let unnamed = (unnamed > 0).then(|| {
+        words(
+            look,
+            count("unread_unnamed", unnamed),
+            12,
+            Weight::Plain,
+            muted,
+        )
     });
-    let more = copy.unread_count.saturating_sub(NAMED as u64);
+    column![title]
+        .extend(groups)
+        .push(unnamed)
+        .spacing(look.gap(10.0))
+        .into()
+}
+
+fn unread_group<'a>(
+    app: &App,
+    look: &Look,
+    reason: &Reason,
+    files: &[&Unread],
+) -> Element<'a, Message> {
+    let color = look.text_in(look.heading, look.surface);
+    let muted = look.text_in(look.muted, look.surface);
+    let key = match reason {
+        Reason::NotAllowed => "unread_not_allowed",
+        Reason::InUse => "unread_in_use",
+        Reason::Damaged => "unread_damaged",
+        Reason::Vanished | Reason::Other(_) => "unread_other",
+    };
+    let number = files.len() as u64;
+    let mut todo = t(&format!("{key}_todo")).to_string();
+    if let Reason::Other(said) = reason
+        && !said.is_empty()
+    {
+        todo = format!("{said}. {todo}");
+    }
+    let paths: Vec<String> = files.iter().map(|one| one.path.clone()).collect();
+    let button = |key: &str, message: CopiesMessage| {
+        pieces::button_on(look, t(key), Some(message.into()), look.surface)
+    };
+    let exclude = if files.len() > 1 {
+        "exclude_all"
+    } else {
+        "exclude"
+    };
+    let head = row![
+        column![
+            words(look, count(key, number), 13, Weight::Plain, color),
+            words(look, todo, 12, Weight::Plain, muted),
+        ]
+        .width(Length::Fill),
+        button(exclude, CopiesMessage::ExcludeFiles(paths.clone())),
+        button("normal", CopiesMessage::AcceptUnread(paths)),
+    ]
+    .spacing(look.gap(8.0))
+    .align_y(Vertical::Center);
+
+    let limit = NAMED[app.home.more_unread.min(NAMED.len() - 1)];
+    let names = files.iter().take(limit).map(|one| {
+        let room = look.px(720.0);
+        let path = fit(&one.path, look.typo.regular, look.typo.sz(12), room, 1);
+        let path = words(look, path, 12, Weight::Plain, muted).width(Length::Fill);
+        let alone = CopiesMessage::ExcludeFiles(vec![one.path.clone()]);
+        let link = pieces::link(look, t("exclude"), 12, muted, Some(alone.into()));
+        row![path]
+            .push((files.len() > 1).then_some(link))
+            .align_y(Vertical::Center)
+            .into()
+    });
+    let more = files.len().saturating_sub(limit) as u64;
+    let more = (more > 0).then(|| {
+        let what = format!("{} ({})", t("show_names"), count("files_more", more));
+        pieces::link(look, what, 12, muted, Some(HomeMessage::MoreUnread.into())).padding(FLUSH)
+    });
     Column::new()
-        .push(title)
+        .push(head)
         .extend(names)
-        .push((more > 0).then(|| words(look, count("files_more", more), 12, Weight::Plain, muted)))
-        .spacing(look.gap(4.0))
+        .push(more)
+        .spacing(look.gap(2.0))
         .into()
 }
 
@@ -565,24 +683,33 @@ fn actions<'a>(
     status: &Status,
     one: &DestinationStatus,
 ) -> Element<'a, Message> {
-    let is_here = app.is_here(&one.destination.id);
+    let is_there = is_plugged_in(app, one);
     let free = !matches!(app.activity, Activity::Running(_)) && app.home.asked.is_none();
-    let free = free && is_here;
+    let free = free && is_there;
     let id = &one.destination.id;
     let has_copy = one.last_copy.is_some();
     let button = |key: &str, message: Option<Message>| {
         pieces::button_on(look, t(key), message, look.surface)
     };
-    let ask = |key: &str, job: Job, possible: bool| {
-        let message = HomeMessage::Ask(id.clone(), job).into();
+    let standing = app.around.standing.get(id);
+    let ask = |key: &str, request: Request, possible: bool| {
+        let message = HomeMessage::Ask(id.clone(), request).into();
         let button = button(key, (free && possible).then_some(message));
-        let what = if is_here {
-            t_with(&format!("{key}_what"), &[("parts", &PARTS.to_string())])
-        } else {
-            t("disk_first").to_string()
+        let what = match standing {
+            _ if is_there => t_with(&format!("{key}_what"), &[("parts", &PARTS.to_string())]),
+            Some(Standing::Locked) => t("disk_locked_first").to_string(),
+            _ => t("disk_first").to_string(),
         };
         pieces::with_tip(look, button, what)
     };
+    let mount = (standing == Some(&Standing::Plugged)).then(|| {
+        let is_mounting = app.home.mounting.as_ref() == Some(id);
+        let key = if is_mounting { "mounting" } else { "mount" };
+        let message = (app.home.mounting.is_none()).then(|| HomeMessage::Mount(id.clone()).into());
+        pieces::with_tip(look, button(key, message), t("mount_what").to_string())
+    });
+    let can_eject = one.destination.disk == DiskKind::Removable && one.destination.volume.is_some();
+    let eject = can_eject.then(|| ask("copy_and_eject", Request::CopyAndEject, true));
     // The error of today has its own button, under what to do about it.
     let last = status.history.last_failure(id);
     let error = last.filter(|(_, failure)| one.verdict.reason.as_ref() != Some(*failure));
@@ -590,17 +717,21 @@ fn actions<'a>(
         let details = state::details(&one.destination, entry, failure);
         button("copy_error", Some(Message::CopyText(details)))
     });
-    row([
-        ask("copy_now", Job::Copy, true),
-        ask("test_now", Job::RestoreTest, has_copy),
-        ask("check_now", Job::ReadCheck, has_copy),
+    let checks = [
+        ask("test_now", Request::Do(Job::RestoreTest), has_copy),
+        ask("check_now", Request::Do(Job::ReadCheck), has_copy),
         button("sheet_open", Some(SheetMessage::Load(id.clone()).into())).into(),
-    ])
-    .push(details)
-    .spacing(look.gap(8.0))
-    .wrap()
-    .vertical_spacing(look.gap(8.0))
-    .into()
+    ];
+    row![]
+        .push(mount)
+        .push(ask("copy_now", Request::Do(Job::Copy), true))
+        .push(eject)
+        .extend(checks)
+        .push(details)
+        .spacing(look.gap(8.0))
+        .wrap()
+        .vertical_spacing(look.gap(8.0))
+        .into()
 }
 
 /// The timer that starts everything. Nobody hears of a dead one otherwise.

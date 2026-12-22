@@ -75,6 +75,7 @@ mod tests {
             repository: Some("r".into()),
             sheet_confirmed: true,
             practice: Practice::default(),
+            volume: None,
         };
         let at = |text: &str| -> ZonedDateTime { format!("{text}T18:00[UTC]").parse().unwrap() };
         assert!(!is_due(&disk, &at("2026-12-21")));

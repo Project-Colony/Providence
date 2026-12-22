@@ -1,23 +1,26 @@
 //! The main screen: the folders of a date, what is ticked, and the restore.
 
 use super::past::{self, Past};
-use super::ticks::Ticks;
-use super::{App, Message, Notice, pick};
+use super::ticks::{Tick, Ticks};
+use super::{App, Message, Notice, outside::OutsideMessage, pick};
 use crate::background::{self, Event};
 use crate::engine::history::{FolderCount, History, Outcome, Task as Job};
 use crate::engine::messages::Snapshot;
 use crate::engine::presence::Presence;
 use crate::engine::progress::{Activity, Amount};
+use crate::engine::reach::Left;
 use crate::engine::repository::{self, Node, NodeKind, Repository, is_inside, parent};
+use crate::engine::request::Request;
 use crate::engine::restic::Cancel;
 use crate::engine::restore::{self, Order, Restored, Unfinished};
 use crate::engine::settings::{Destination, Settings};
 use crate::engine::timeline::Source;
-use crate::engine::{Failure, Places, files, request, run};
+use crate::engine::volume::{Standing, Volume};
+use crate::engine::{Failure, Places, disk, files, request, run, steam, udisks};
 use crate::i18n::{t, t_with};
 use crate::ui::focus;
 use crate::wording::date;
-use crate::wording::state::{Mood, last_name, lower_first, timer_is_dead};
+use crate::wording::state::{Mood, folder_name, last_name, lower_first, timer_is_dead};
 use iced::advanced::widget::operation::scrollable::AbsoluteOffset;
 use iced::time::Instant;
 use iced::widget::operation;
@@ -77,23 +80,27 @@ pub struct Home {
     pub(super) awaited: Option<Awaited>,
     /// The file whose old version is on its way back, as a path in the copy.
     taking_back: Option<String>,
+    /// The disk the system is mounting, by id.
+    pub mounting: Option<String>,
+    /// How many times the user asked for more names of unread files.
+    pub more_unread: usize,
 }
 
-/// A task the user asked for, at these destinations.
+/// Something the user asked for, at these destinations.
 #[derive(Debug)]
 pub(super) struct Awaited {
     ids: Vec<String>,
-    job: Job,
+    request: Request,
     since: Timestamp,
     /// Nothing was seen to start.
     pub silent: bool,
 }
 
 impl Awaited {
-    pub fn new(ids: Vec<String>, job: Job) -> Self {
+    pub fn new(ids: Vec<String>, request: Request) -> Self {
         Self {
             ids,
-            job,
+            request,
             since: Timestamp::now(),
             silent: false,
         }
@@ -125,6 +132,8 @@ impl Default for Home {
             asked: None,
             awaited: None,
             taking_back: None,
+            mounting: None,
+            more_unread: 0,
         }
     }
 }
@@ -136,8 +145,8 @@ pub enum Panel {
     None,
     /// The facts behind the sentence of the banner.
     Proof,
-    /// The caches that are not in the copies.
-    LeftOut,
+    /// What is not in the copies.
+    Outside,
     /// The recovery sheet of a destination.
     Sheet,
     /// Its password, asked from the paper.
@@ -206,7 +215,17 @@ pub enum HomeMessage {
     StopRescue,
     ShowRescued,
     CopyNow,
-    Ask(String, Job),
+    Ask(String, Request),
+    /// Mounts the disk of a destination. The system may ask for a password.
+    Mount(String),
+    Mounted(Result<(), Failure>),
+    /// Goes to a copy, and opens this folder in it.
+    See {
+        destination: String,
+        snapshot: String,
+        folder: String,
+    },
+    MoreUnread,
     Stop,
     Repository(String, Result<Looked, Failure>),
     Counted(String, Result<Vec<FolderCount>, Failure>),
@@ -223,12 +242,33 @@ pub enum HomeMessage {
 /// A card of the first level.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Root {
+    /// [`steam::ALL`] for the saves of all the games.
     pub path: String,
     /// `None` while they are counted, or when nobody can count them.
     pub files: Option<u64>,
     pub counting: bool,
     /// Chosen, and gone when this copy was made.
     pub missing: bool,
+    /// The saves, game by game.
+    pub games: Vec<Game>,
+}
+
+/// The saves of one game in a copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Game {
+    pub path: String,
+    pub name: String,
+    pub files: Option<u64>,
+}
+
+impl Root {
+    pub fn tick(&self, ticks: &Ticks) -> Tick {
+        if self.games.is_empty() {
+            ticks.of(&self.path)
+        } else {
+            ticks.of_all(self.games.iter().map(|game| game.path.as_str()))
+        }
+    }
 }
 
 impl Home {
@@ -301,20 +341,66 @@ impl App {
         let missing = report.map_or(&[][..], |report| &report.missing);
 
         let counting = self.home.counting.as_ref() == Some(&copy.snapshot);
-        let there = paths.into_iter().map(|path| Root {
+        let (saves, folders): (Vec<_>, Vec<_>) = paths
+            .into_iter()
+            .partition(|path| steam::of_path(path).is_some());
+        let there = folders.into_iter().map(|path| Root {
             files: past::folder_count(counts, &path).map(|count| count.files),
             path,
             counting,
             missing: false,
+            games: Vec::new(),
+        });
+        let games = self.games_of(counts, saves);
+        let games = (!games.is_empty()).then(|| Root {
+            path: steam::ALL.to_string(),
+            files: games.iter().map(|game| game.files).sum(),
+            counting,
+            missing: false,
+            games,
         });
         let gone = missing.iter().map(|path| Root {
             path: repository::path_in_copy(path.as_ref()),
             files: None,
             counting: false,
             missing: true,
+            games: Vec::new(),
         });
         // What calls for a look comes first.
-        gone.chain(there).collect()
+        gone.chain(there).chain(games).collect()
+    }
+
+    /// The games of a copy, by name, without those that saved nothing.
+    fn games_of(&self, counts: &[FolderCount], paths: Vec<String>) -> Vec<Game> {
+        let of = |path: String| {
+            let count = past::folder_count(counts, &path);
+            let known = count.and_then(|count| count.game.as_ref());
+            let number = || steam::of_path(&path).flatten().map(str::to_string);
+            let name = known.or_else(|| self.around.games.get(&path)).cloned();
+            Game {
+                name: name.or_else(number).unwrap_or_else(|| "Steam".into()),
+                files: count.map(|count| count.files),
+                path,
+            }
+        };
+        let mut games: Vec<_> = paths.into_iter().map(of).collect();
+        games.retain(|game| game.files != Some(0));
+        games.sort_by_cached_key(|game| game.name.to_lowercase());
+        games
+    }
+
+    /// The games of the copy the handle is on.
+    pub fn games(&self) -> Vec<Game> {
+        self.roots()
+            .into_iter()
+            .flat_map(|root| root.games)
+            .collect()
+    }
+
+    /// The game of this copy whose saves are at `path`, or around it.
+    fn game_around<'a>(roots: &'a [Root], path: &str) -> Option<&'a Game> {
+        let mut games = roots.iter().flat_map(|root| &root.games);
+        games.find(|game| is_inside(path, &game.path))
     }
 
     /// Follows a new reading of the history. The date and the ticks stay.
@@ -418,6 +504,23 @@ impl App {
                 self.forget_rescue();
                 self.refresh_past()
             }
+            HomeMessage::Mount(id) => self.mount(id),
+            HomeMessage::Mounted(result) => {
+                self.home.mounting = None;
+                if let Err(failure) = result {
+                    self.notice = Some(Notice::failure(&failure));
+                }
+                self.read_status()
+            }
+            HomeMessage::See {
+                destination,
+                snapshot,
+                folder,
+            } => self.see(destination, &snapshot, folder),
+            HomeMessage::MoreUnread => {
+                self.home.more_unread += 1;
+                Task::none()
+            }
             HomeMessage::Day(bar) => self.travel(|past| past.choose_bar(bar)),
             HomeMessage::Step(copies) => self.travel(|past| past.step(copies)),
             HomeMessage::Month(forward) => self.travel(|past| past.step_month(forward)),
@@ -439,6 +542,13 @@ impl App {
             HomeMessage::Open(path) => {
                 self.home.focus_cards = true;
                 self.open(Some(path))
+            }
+            HomeMessage::Up if self.home.panel == Panel::Outside => {
+                if self.outside.in_group {
+                    self.update_outside(OutsideMessage::Group(false))
+                } else {
+                    self.toggle_panel(Panel::Outside)
+                }
             }
             HomeMessage::Up => {
                 self.home.focus_cards = true;
@@ -493,10 +603,11 @@ impl App {
             HomeMessage::CopyNow => {
                 let ids = self.status().map_or_else(Vec::new, |status| {
                     let ready = status.destinations.iter().map(|one| &one.destination);
-                    let there: Vec<_> = ready
-                        .clone()
-                        .filter(|one| repository::is_present(&one.path))
-                        .collect();
+                    let is_there = |one: &&Destination| {
+                        repository::is_present(&one.path)
+                            || self.around.standing.get(&one.id) == Some(&Standing::Plugged)
+                    };
+                    let there: Vec<_> = ready.clone().filter(is_there).collect();
                     // With no disk at all, the pass says which one is missing.
                     let asked = if there.is_empty() {
                         ready.collect()
@@ -505,9 +616,9 @@ impl App {
                     };
                     asked.into_iter().map(|one| one.id.clone()).collect()
                 });
-                self.ask(ids, Job::Copy)
+                self.ask(ids, Request::Do(Job::Copy))
             }
-            HomeMessage::Ask(id, job) => self.ask(vec![id], job),
+            HomeMessage::Ask(id, request) => self.ask(vec![id], request),
             HomeMessage::Stop => {
                 if let Some(places) = &self.places
                     && let Err(error) = request::stop(places)
@@ -599,7 +710,10 @@ impl App {
     /// known to exist there.
     fn arrive(&mut self) -> Task<Message> {
         let roots = self.roots();
-        let kept = |path: &str| roots.iter().any(|root| root.path == path && !root.missing);
+        let kept = |path: &str| {
+            let mut there = roots.iter().filter(|root| !root.missing);
+            there.any(|root| root.path == path || root.games.iter().any(|one| one.path == path))
+        };
         if self.home.ticks.retain(kept) {
             self.notice = Some(Notice::information(t("ticks_lost")));
         }
@@ -630,7 +744,13 @@ impl App {
             return Task::none();
         }
         self.home.counting = Some(snapshot.clone());
-        let paths: Vec<_> = unknown.into_iter().map(|root| root.path).collect();
+        let paths: Vec<_> = unknown
+            .into_iter()
+            .flat_map(|root| match root.games.as_slice() {
+                [] => vec![root.path],
+                games => games.iter().map(|game| game.path.clone()).collect(),
+            })
+            .collect();
         let of = snapshot.clone();
         background::once(move || {
             let cancel = Cancel::default();
@@ -676,8 +796,19 @@ impl App {
         let Some(folder) = self.home.folder.clone() else {
             return Task::none();
         };
-        let is_root = self.roots().iter().any(|root| root.path == folder);
-        self.open(parent(&folder).filter(|_| !is_root).map(str::to_string))
+        let roots = self.roots();
+        let above = if roots.iter().any(|root| root.path == folder) {
+            None
+        } else if roots
+            .iter()
+            .flat_map(|one| &one.games)
+            .any(|game| game.path == folder)
+        {
+            Some(steam::ALL)
+        } else {
+            parent(&folder)
+        };
+        self.open(above.map(str::to_string))
     }
 
     /// Reads the open folder, unless it was already read.
@@ -688,6 +819,10 @@ impl App {
         ) else {
             return Task::none();
         };
+        // The games are in the report of the copy.
+        if folder == steam::ALL {
+            return Task::none();
+        }
         let known = self
             .home
             .listings
@@ -724,6 +859,13 @@ impl App {
             return;
         }
         self.forget_rescue();
+        if path == steam::ALL {
+            let roots = self.roots();
+            let games = roots.iter().flat_map(|root| &root.games);
+            let paths = games.map(|game| game.path.as_str());
+            self.home.ticks.toggle_all(paths);
+            return;
+        }
         let Some(snapshot) = self.home.snapshot().map(str::to_string) else {
             return;
         };
@@ -741,10 +883,58 @@ impl App {
         self.home.panel = if closes { Panel::None } else { panel };
         self.sheet = None;
         self.practice = None;
-        if self.home.panel == Panel::LeftOut {
+        self.home.more_unread = 0;
+        self.outside.chosen.clear();
+        self.outside.in_group = false;
+        if self.home.panel == Panel::Outside {
             self.see_caches();
+            return self.count_sizes();
         }
         Task::none()
+    }
+
+    /// Has the system mount a disk that is plugged in. This is the only call
+    /// that may open a window for a password.
+    fn mount(&mut self, id: String) -> Task<Message> {
+        let settings = self.settings();
+        let volume = settings.and_then(|all| all.destination(&id)?.volume.clone());
+        let Some(volume) = volume.filter(|_| self.home.mounting.is_none()) else {
+            return Task::none();
+        };
+        self.home.mounting = Some(id);
+        self.notice = None;
+        background::once(move || mount(&volume)).map(|result| HomeMessage::Mounted(result).into())
+    }
+
+    /// Shows a folder as one copy has it.
+    fn see(&mut self, destination: String, snapshot: &str, folder: String) -> Task<Message> {
+        if self.home.is_rescuing() {
+            return self.wait_for_rescue();
+        }
+        self.home.panel = Panel::None;
+        if self
+            .home
+            .only
+            .as_ref()
+            .is_some_and(|only| *only != destination)
+        {
+            self.home.only = None;
+        }
+        self.home.focus_cards = false;
+        let refreshed = self.refresh_past();
+        self.home.past.choose_copy(snapshot);
+        if self.home.snapshot() != Some(snapshot) {
+            self.notice = Some(Notice {
+                mood: Mood::Warning,
+                what: t("copy_gone").to_string(),
+                todo: None,
+                detail: None,
+                until: None,
+            });
+            return refreshed;
+        }
+        let opened = self.open(Some(folder));
+        Task::batch([refreshed, opened])
     }
 
     /// A finished restore gives its place back to the button at the next
@@ -791,34 +981,16 @@ impl App {
         if self.home.is_rescuing() {
             return self.wait_for_rescue();
         }
-        self.home.panel = Panel::None;
-        if self
-            .home
-            .only
-            .as_ref()
-            .is_some_and(|only| *only != destination)
-        {
-            self.home.only = None;
-        }
-        self.home.focus_cards = false;
         self.home.ticks.clear();
-        let refreshed = self.refresh_past();
-        self.home.past.choose_copy(snapshot);
+        let folder = parent(&path).unwrap_or("/").to_string();
+        let shown = self.see(destination, snapshot, folder);
         if self.home.snapshot() != Some(snapshot) {
-            self.notice = Some(Notice {
-                mood: Mood::Warning,
-                what: t("copy_gone").to_string(),
-                todo: None,
-                detail: None,
-                until: None,
-            });
-            return refreshed;
+            return shown;
         }
-        let opened = self.open(parent(&path).map(str::to_string));
         self.tick(&path, NodeKind::File);
         let started = self.start_rescue();
         self.home.taking_back = Some(path);
-        Task::batch([refreshed, opened, started])
+        Task::batch([shown, started])
     }
 
     /// The file is in a new folder, like after any restore, and the other one is
@@ -878,7 +1050,7 @@ impl App {
         };
     }
 
-    pub(super) fn ask(&mut self, ids: Vec<String>, job: Job) -> Task<Message> {
+    pub(super) fn ask(&mut self, ids: Vec<String>, request: Request) -> Task<Message> {
         let (Some(places), Some((last, others))) = (self.places.clone(), ids.split_last()) else {
             return Task::none();
         };
@@ -886,14 +1058,14 @@ impl App {
             return Task::none();
         }
         self.home.asked = Some(Instant::now());
-        self.home.awaited = Some(Awaited::new(ids.clone(), job));
+        self.home.awaited = Some(Awaited::new(ids.clone(), request));
         self.notice = None;
         let (last, others) = (last.clone(), others.to_vec());
         background::once(move || {
             for id in &others {
-                request::ask(&places, id, job)?;
+                request::ask(&places, id, request)?;
             }
-            request::start(&places, &last, job)
+            request::start(&places, &last, request)
         })
         .map(|result| HomeMessage::Asked(result).into())
     }
@@ -912,10 +1084,14 @@ impl App {
             self.home.awaited = Some(awaited);
             return;
         };
+        let job = match awaited.request {
+            Request::Do(job) => job,
+            Request::CopyAndEject => Job::Copy,
+        };
         let ended: Vec<_> = awaited
             .ids
             .iter()
-            .filter_map(|id| Some((id, status.history.last(id, awaited.job)?)))
+            .filter_map(|id| Some((id, status.history.last(id, job)?)))
             .filter(|(_, entry)| entry.ended >= awaited.since)
             .collect();
         if ended.is_empty() {
@@ -940,6 +1116,13 @@ impl App {
                 _ => None,
             }
         });
+        if waits.is_none() && awaited.request == Request::CopyAndEject {
+            self.notice = awaited.ids.first().and_then(|id| {
+                let name = &status.settings.destination(id)?.name;
+                Some(may_leave(name, status.left.get(id)?.how))
+            });
+            return;
+        }
         if let Some((name, failure)) = waits {
             self.notice = Some(if *failure == Failure::Stopped {
                 Notice::information(t("failure_stopped"))
@@ -961,12 +1144,23 @@ impl App {
             return Vec::new();
         };
         let roots = self.roots();
+        if folder == steam::ALL {
+            return vec![(folder_name(folder).to_string(), folder.clone())];
+        }
+        let game = Self::game_around(&roots, folder);
         let root = roots
             .iter()
             .map(|root| root.path.as_str())
             .find(|root| is_inside(folder, root))
+            .or(game.map(|game| game.path.as_str()))
             .unwrap_or(folder);
-        let mut trail = vec![(last_name(root).to_string(), root.to_string())];
+        let mut trail = match game {
+            Some(game) => vec![
+                (folder_name(steam::ALL).to_string(), steam::ALL.to_string()),
+                (game.name.clone(), game.path.clone()),
+            ],
+            None => vec![(last_name(root).to_string(), root.to_string())],
+        };
         let mut path = root.trim_end_matches('/').to_string();
         for name in folder[path.len()..]
             .split('/')
@@ -976,6 +1170,36 @@ impl App {
             trail.push((name.to_string(), path.clone()));
         }
         trail
+    }
+}
+
+/// What to say to someone who wants to take a disk away.
+pub(super) fn may_leave(name: &str, how: Left) -> Notice {
+    let vars = [("name", name)];
+    match how {
+        Left::Free => Notice {
+            until: None,
+            ..Notice::information(&t_with("notice_free", &vars))
+        },
+        Left::Gone => Notice::information(&t_with("disk_left", &vars)),
+        Left::Busy | Left::Mounted => Notice {
+            mood: Mood::Warning,
+            what: t_with("notice_busy", &vars),
+            todo: Some(t("notice_busy_todo").to_string()),
+            detail: None,
+            until: None,
+        },
+    }
+}
+
+/// Mounts a file system, on another thread.
+fn mount(volume: &Volume) -> Result<(), Failure> {
+    let mounted = udisks::mount(volume, true)?;
+    // Another disk of the same number, or a folder that was moved.
+    if repository::is_present(&volume.at(&mounted.point)) {
+        Ok(())
+    } else {
+        Err(Failure::DestinationAbsent)
     }
 }
 
@@ -1008,7 +1232,10 @@ impl Access {
         let repository = self.open(&cancel)?;
         let snapshots = repository.snapshots(&cancel)?;
         let now = Timestamp::now();
-        let look = Presence::take(&history, &id, &snapshots, before.as_ref(), now);
+        let look = Presence {
+            space: disk::space(&repository.address),
+            ..Presence::take(&history, &id, &snapshots, before.as_ref(), now)
+        };
         if let Err(error) = look.save(&places, &id) {
             tracing::warn!("cannot save the last look at the copies: {error}");
         }

@@ -1,5 +1,6 @@
 //! What Providence knows about the disk behind a folder.
 
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// The physical disk a folder is on.
@@ -12,7 +13,7 @@ pub struct Disk {
 }
 
 /// The size of a disk and what is left of it for this user, in bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Space {
     pub free: u64,
     pub total: u64,
@@ -82,21 +83,77 @@ pub fn mounted() -> Vec<PathBuf> {
 
 #[cfg(target_os = "linux")]
 fn others(mountinfo: &str) -> Vec<PathBuf> {
-    let mut points: Vec<PathBuf> = mountinfo
-        .lines()
-        .filter_map(|line| {
-            let (left, right) = line.split_once(" - ")?;
-            let point = unescape(left.split(' ').nth(4)?);
-            let is_disk = right.split(' ').nth(1)?.starts_with("/dev/");
-            let is_other = ["/mnt/", "/media/", "/run/media/"]
+    let is_other = |mount: &Mount| {
+        mount.source.starts_with("/dev/")
+            && ["/mnt/", "/media/", "/run/media/"]
                 .iter()
-                .any(|root| point.starts_with(root));
-            (is_disk && is_other).then(|| point.into())
-        })
-        .collect();
+                .any(|root| mount.point.starts_with(root))
+    };
+    let mounts = Mount::parse(mountinfo).into_iter().filter(is_other);
+    let mut points: Vec<PathBuf> = mounts.map(|mount| mount.point).collect();
     points.sort();
     points.dedup();
     points
+}
+
+/// Something mounted, from a line of `mountinfo`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mount {
+    pub point: PathBuf,
+    /// The device, or whatever the file system calls itself.
+    pub source: String,
+}
+
+impl Mount {
+    /// Reads the text of `mountinfo`.
+    pub fn parse(mountinfo: &str) -> Vec<Self> {
+        let line = |line: &str| {
+            let (left, right) = line.split_once(" - ")?;
+            Some(Self {
+                point: unescape(left.split(' ').nth(4)?).into(),
+                source: unescape(right.split(' ').nth(1)?),
+            })
+        };
+        mountinfo.lines().filter_map(line).collect()
+    }
+
+    /// The one that holds `folder`. The device number of a btrfs folder belongs
+    /// to no disk, so the name of the device is the only way to its disk.
+    pub fn around<'a>(mounts: &'a [Self], folder: &Path) -> Option<&'a Self> {
+        mounts
+            .iter()
+            .filter(|mount| folder.starts_with(&mount.point))
+            // The last of two mounts on the same point covers the first.
+            .max_by_key(|mount| mount.point.components().count())
+    }
+}
+
+/// `mountinfo` writes a space as `\040`.
+fn unescape(text: &str) -> String {
+    [
+        ("\\040", " "),
+        ("\\011", "\t"),
+        ("\\012", "\n"),
+        ("\\134", "\\"),
+    ]
+    .iter()
+    .fold(text.to_string(), |text, (code, character)| {
+        text.replace(code, character)
+    })
+}
+
+/// The folders where something is mounted. Walking through one of them would
+/// leave the disk of the folder around it.
+#[cfg(target_os = "linux")]
+pub fn mount_points() -> std::collections::HashSet<PathBuf> {
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    let mounts = Mount::parse(&mounts).into_iter();
+    mounts.map(|mount| mount.point).collect()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn mount_points() -> std::collections::HashSet<PathBuf> {
+    std::collections::HashSet::new()
 }
 
 /// Finds the disk of `folder`. `None` for a network folder, a file system in
@@ -105,7 +162,8 @@ fn others(mountinfo: &str) -> Vec<PathBuf> {
 pub fn of(folder: &Path) -> Option<Disk> {
     let folder = folder.canonicalize().ok()?;
     let mounts = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
-    let device = Path::new(&mount_source(&mounts, &folder)?)
+    let mounts = Mount::parse(&mounts);
+    let device = Path::new(&Mount::around(&mounts, &folder)?.source)
         .canonicalize()
         .ok()?;
     disk_of_device(&Path::new("/sys/class/block").join(device.file_name()?))
@@ -142,39 +200,6 @@ pub fn of(_folder: &Path) -> Option<Disk> {
     None
 }
 
-/// The device mounted where `folder` is, from the text of `mountinfo`. The
-/// device number of a btrfs folder belongs to no disk, so the name of the
-/// device is the only way.
-#[cfg(target_os = "linux")]
-fn mount_source(mountinfo: &str, folder: &Path) -> Option<String> {
-    mountinfo
-        .lines()
-        .filter_map(|line| {
-            let (left, right) = line.split_once(" - ")?;
-            let point = unescape(left.split(' ').nth(4)?);
-            let source = unescape(right.split(' ').nth(1)?);
-            folder.starts_with(&point).then_some((point.len(), source))
-        })
-        // The last of two mounts on the same point covers the first.
-        .max_by_key(|(length, _)| *length)
-        .map(|(_, source)| source)
-}
-
-/// `mountinfo` writes a space as `\040`.
-#[cfg(target_os = "linux")]
-fn unescape(text: &str) -> String {
-    [
-        ("\\040", " "),
-        ("\\011", "\t"),
-        ("\\012", "\n"),
-        ("\\134", "\\"),
-    ]
-    .iter()
-    .fold(text.to_string(), |text, (code, character)| {
-        text.replace(code, character)
-    })
-}
-
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
@@ -189,7 +214,11 @@ mod tests {
 31 22 8:1 / /run/media/ada/My\\040Disk rw,nosuid - ext4 /dev/sdb1 rw
 32 22 0:40 / /tmp rw - tmpfs tmpfs rw
 ";
-        let source = |folder: &str| mount_source(mounts, Path::new(folder)).unwrap();
+        let mounts = Mount::parse(mounts);
+        let source = |folder: &str| {
+            let mount = Mount::around(&mounts, Path::new(folder)).unwrap();
+            mount.source.as_str()
+        };
 
         assert_eq!(source("/home/ada"), "/dev/nvme0n1p2");
         assert_eq!(source("/run/media/ada/My Disk/copies"), "/dev/sdb1");
