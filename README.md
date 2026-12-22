@@ -21,7 +21,7 @@ repositories. If Providence disappears, restic and the password are enough to
 open them.
 
 > **Status:** 0.1.0 is not released yet. The engine and the window are written
-> and tested on Linux, with restic 0.17.0 and 0.20.0. Not yet tried on a real
+> and tested on Linux, with restic 0.17.0, 0.18.1 and 0.20.0. Not yet tried on a real
 > desktop: the hourly timer in a live systemd session, a printer, a disk that
 > is pulled out by hand. On Windows and macOS the program builds, and nothing
 > starts the copies on its own there.
