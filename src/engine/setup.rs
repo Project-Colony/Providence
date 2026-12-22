@@ -230,7 +230,7 @@ mod tests {
     #[test]
     fn a_folder_that_holds_something_gets_a_folder_inside() {
         let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
+        let root = files::real_path(root.path()).unwrap();
         let settings = Settings::default();
         let spot = |folder: &Path| inspect(folder, &settings).unwrap();
 
@@ -274,7 +274,7 @@ mod tests {
     #[test]
     fn folders_do_not_overlap() {
         let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
+        let root = files::real_path(root.path()).unwrap();
         for name in ["a/b", "ab"] {
             fs::create_dir_all(root.join(name)).unwrap();
         }
@@ -296,7 +296,7 @@ mod tests {
     #[test]
     fn one_folder_has_one_address_however_it_is_typed() {
         let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
+        let root = files::real_path(root.path()).unwrap();
         fs::create_dir_all(root.join("files/a")).unwrap();
         std::os::unix::fs::symlink(root.join("files"), root.join("link")).unwrap();
         let settings = Settings::default();
@@ -329,7 +329,7 @@ mod tests {
     #[test]
     fn a_rule_never_covers_a_chosen_folder() {
         let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
+        let root = files::real_path(root.path()).unwrap();
         fs::create_dir_all(root.join("files/build/docs")).unwrap();
         std::os::unix::fs::symlink(root.join("files"), root.join("link")).unwrap();
         let mut settings = Settings {

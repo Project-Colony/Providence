@@ -193,7 +193,8 @@ fn take_lock(places: &Places) -> io::Result<Option<File>> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
-    let file = File::options().create(true).append(true).open(path)?;
+    // Not opened to append: Windows refuses to lock such a file.
+    let file = files::open_private(File::options().create(true).write(true), &path)?;
     // The window holds a shared lock for an instant when it looks at the
     // activity. That must not cost an hour.
     for _ in 0..5 {

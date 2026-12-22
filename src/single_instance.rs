@@ -30,7 +30,8 @@ fn lock(places: &Places) -> io::Result<Option<File>> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
-    let file = files::open_private(File::options().create(true).append(true), &path)?;
+    // Not opened to append: Windows refuses to lock such a file.
+    let file = files::open_private(File::options().create(true).write(true), &path)?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(TryLockError::WouldBlock) => {
