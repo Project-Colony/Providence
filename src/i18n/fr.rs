@@ -104,10 +104,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "state_first_waits",
         "Tes fichiers ne sont pas encore copiés",
     ),
-    (
-        "state_first_soon",
-        "La première copie démarre dans l’heure, ou tout de suite si tu la demandes.",
-    ),
     ("state_waits", "La prochaine copie attend"),
     ("state_late_one", "Aucune copie depuis {n} jour"),
     ("state_late_many", "Aucune copie depuis {n} jours"),
@@ -875,7 +871,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("gone_accept", "C’est voulu"),
     (
         "different_todo",
-        "La copie est bonne, c’est le fichier de cet ordinateur qui n’est plus le même. Un disque qui s’abîme fait cela, un programme normal non.",
+        "La copie a l’ancien contenu. Un disque qui s’abîme fait cela, et parfois un programme qui a gardé le fichier ouvert. Si tu ne sais pas d’où vient ce changement, récupère l’ancienne version et mets-la à la place de celle-ci.",
     ),
     ("different_take", "Récupérer l’ancienne version"),
     ("different_accept", "C’est normal"),
@@ -986,10 +982,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "failure_no_reserve_todo",
         "Providence en laisse {reserve} libres, sinon le disque serait plein au point de ne plus pouvoir être nettoyé. Fais de la place, ou ajoute un disque.",
     ),
-    (
-        "state_none_left",
-        "Il n’en reste aucune. La prochaine copie démarre dans l’heure.",
-    ),
+    ("state_none_left", "Il n’en reste aucune."),
     (
         "state_plug_in_one",
         "Branche-le, sa dernière copie a {n} jour",
@@ -1007,4 +1000,88 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "repaired",
         "Le minuteur est relancé, et un passage démarre.",
     ),
+    ("state_none_up_to_date", "Aucun disque n’est à jour"),
+    ("state_not_back", "Tes dossiers ne sont pas encore revenus"),
+    (
+        "last_copy_everywhere",
+        "Dernière copie {when} sur chaque disque.",
+    ),
+    (
+        "last_copy_of_two",
+        "Dernière copie {when} sur {name}, {other_when} sur {other}.",
+    ),
+    (
+        "last_copy_of_many",
+        "Dernière copie {when} sur {name}. La moins récente est sur {other}, {other_when}.",
+    ),
+    (
+        "restore_tested_everywhere",
+        "Restauration testée sur chacun.",
+    ),
+    (
+        "restore_not_tested_on",
+        "Restauration pas encore testée sur {name}.",
+    ),
+    ("more_disks_one", "Et {n} autre disque à regarder."),
+    ("more_disks_many", "Et {n} autres disques à regarder."),
+    (
+        "copy_soon",
+        "Une copie démarre dans l’heure, ou tout de suite si tu la demandes.",
+    ),
+    (
+        "copy_soon_removable",
+        "Laisse le disque branché\u{a0}: une copie démarre dans l’heure, ou tout de suite si tu la demandes.",
+    ),
+    ("copy_plug_in", "Branche le disque pour en faire une."),
+    (
+        "copy_by_hand",
+        "Les copies automatiques sont désactivées\u{a0}: «\u{a0}Copier maintenant\u{a0}» en fait une.",
+    ),
+    (
+        "here_interrupted",
+        "Ce qui était déjà copié est gardé. Réessaie.",
+    ),
+    (
+        "failure_not_back",
+        "Aucun de tes dossiers n’est encore sur cet ordinateur.",
+    ),
+    (
+        "failure_not_back_todo",
+        "Récupère-les d’abord dans les copies, puis remets-les à leur place. La première copie d’ici les attend.",
+    ),
+    ("test_different_one", "{n} différent"),
+    ("test_different_many", "{n} différents"),
+    ("test_changed_one", "{n} modifié depuis sa copie"),
+    ("test_changed_many", "{n} modifiés depuis leur copie"),
+    ("test_recent_one", "{n} trop récent pour être comparé"),
+    ("test_recent_many", "{n} trop récents pour être comparés"),
+    ("next_repair", "aucune avant la réparation"),
+    (
+        "copy_now_what",
+        "Copie ce qui a changé depuis la dernière copie.",
+    ),
+    ("disk_first", "Branche d’abord ce disque."),
+    ("not_started", "Rien n’a démarré."),
+    (
+        "not_started_todo",
+        "Réessaie. Si cela continue, le journal indiqué dans Préférences, À propos, dit peut-être pourquoi.",
+    ),
+    (
+        "take_back_done",
+        "L’ancienne version de {name} est revenue, dans un nouveau dossier.",
+    ),
+    (
+        "take_back_done_todo",
+        "Regarde-la, puis mets-la dans {folder}, à la place de l’autre. L’alerte disparaît au prochain essai de restauration, dans l’heure.",
+    ),
+    (
+        "take_back_done_by_hand",
+        "Regarde-la, puis mets-la dans {folder}, à la place de l’autre. L’alerte disparaît au prochain essai de restauration.",
+    ),
+    (
+        "folders_none_left",
+        "Tes dossiers, dont il ne reste aucune copie",
+    ),
+    ("rescue_none_left", "après la prochaine copie"),
+    ("state_no_copy", "Tu n’as plus aucune copie"),
 ];

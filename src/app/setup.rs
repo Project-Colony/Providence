@@ -215,17 +215,30 @@ impl Setup {
         (bytes > space.usable()).then_some((bytes, space))
     }
 
-    /// Takes over the settings the copies brought back.
+    /// Takes over the settings the copies brought back, next to what was chosen
+    /// before. Of two folders that overlap, the one that holds the other stays.
     fn adopt(&mut self, found: Settings) {
-        self.absent = found
-            .folders
+        let ticked = std::mem::take(&mut self.draft.folders);
+        let is_in = |folder: &Path, all: &[PathBuf]| all.iter().any(|one| folder.starts_with(one));
+        let mut folders = found.folders;
+        folders.retain(|one| ticked.contains(one) || !is_in(one, &ticked));
+        self.absent = folders
             .iter()
             .filter(|folder| !folder.is_dir())
             .cloned()
             .collect();
-        self.found.clone_from(&found.folders);
-        self.draft.folders = found.folders;
-        self.draft.exclusions = found.exclusions;
+        self.found.clone_from(&folders);
+        for folder in ticked {
+            if !is_in(&folder, &folders) {
+                folders.push(folder);
+            }
+        }
+        self.draft.folders = folders;
+        for rule in found.exclusions {
+            if !self.draft.exclusions.contains(&rule) {
+                self.draft.exclusions.push(rule);
+            }
+        }
         self.draft.skip_caches = found.skip_caches;
     }
 
@@ -371,7 +384,10 @@ impl App {
         };
         let cancel = Cancel::default();
         let started = Counting::Running(0, cancel.clone());
-        setup.scans.insert(folder.clone(), started);
+        // An older count, made with other rules, must not end after this one.
+        if let Some(Counting::Running(_, old)) = setup.scans.insert(folder.clone(), started) {
+            old.stop();
+        }
         let alone = Settings {
             folders: vec![folder.clone()],
             ..setup.draft.clone()
@@ -571,8 +587,10 @@ impl App {
         }
     }
 
-    /// Creates the repository, or opens the one that is there. The destination
+    /// Creates the repository, or opens the one that is there. A new destination
     /// is saved first: whatever happens next, its password can be found again.
+    /// One with copies is saved once they are open. Closing the window before
+    /// that starts the questions over.
     fn prepare_disk(&mut self) -> Task<Message> {
         let Page::Setup(setup) = &mut self.page else {
             return Task::none();
@@ -608,7 +626,8 @@ impl App {
         setup.refusal = None;
         let destination = setup.destination().cloned();
         let settings = setup.draft.clone();
-        let saved = self.save_draft();
+        let is_new_here = setup.has_copies;
+        let saved = typed.is_some() || self.save_draft();
         let (Some(places), Some(destination), true) = (self.places.clone(), destination, saved)
         else {
             return Task::none();
@@ -616,7 +635,8 @@ impl App {
         background::once(
             move || match typed.filter(|typed| !typed.trim().is_empty()) {
                 Some(typed) => {
-                    setup::open_repository(&places, &settings, &destination, &typed, &cancel)
+                    let (of, typed) = (&destination, &typed);
+                    setup::open_repository(&places, &settings, of, typed, is_new_here, &cancel)
                 }
                 None => setup::create_repository(&places, &settings, &destination, &cancel).map(
                     |number| Opened {
@@ -651,15 +671,19 @@ impl App {
                 one.repository = Some(opened.number.clone());
             }
         }
-        let needs_folders = setup.draft.folders.is_empty();
-        if needs_folders {
+        // Someone who comes back from a lost computer sees the list it had, also
+        // after choosing a folder here.
+        let asks_folders = setup.has_copies || setup.draft.folders.is_empty();
+        if asks_folders {
             setup.step = Step::Folders;
             if let Some(found) = opened.settings {
                 setup.adopt(found);
             }
         }
+        // All of them: the rules that came back change what they hold.
         let folders: Vec<_> = setup
-            .found
+            .draft
+            .folders
             .iter()
             .filter(|folder| !setup.absent.contains(*folder))
             .cloned()
@@ -668,7 +692,7 @@ impl App {
         if leaving {
             return self.leave_setup();
         }
-        if needs_folders {
+        if asks_folders {
             return Task::batch(folders.into_iter().map(|folder| self.count(folder)));
         }
         self.go_to_sheet()
@@ -719,7 +743,8 @@ impl App {
             }
         }
         let automatic = setup.draft.automatic;
-        // On a new computer the folders may only exist in the copies yet.
+        // On a new computer the folders may only exist in the copies yet. The
+        // pass then writes down that it waits for them, and copies nothing.
         let has_files = setup.draft.folders.iter().any(|folder| folder.is_dir());
         if !self.save_draft() {
             return Task::none();
@@ -740,9 +765,7 @@ impl App {
                 _ if automatic => schedule.install(),
                 _ => Ok(()),
             };
-            if has_files {
-                request::start(&places, &id, Job::Copy)?;
-            }
+            request::start(&places, &id, Job::Copy)?;
             installed
         });
         Task::batch([leave, start.map(|result| HomeMessage::Asked(result).into())])

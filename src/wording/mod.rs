@@ -31,6 +31,7 @@ pub fn explain(failure: &Failure) -> Explanation {
         Failure::RepositoryBusy => ("failure_busy", "failure_busy_todo"),
         Failure::Stopped => ("failure_stopped", "failure_stopped_todo"),
         Failure::Interrupted => ("failure_interrupted", "failure_interrupted_todo"),
+        Failure::FoldersNotBack => ("failure_not_back", "failure_not_back_todo"),
         Failure::ResticMissing => ("failure_restic_missing", "failure_restic_missing_todo"),
         Failure::ResticTooOld { found } => {
             let vars = [("found", found.as_str()), ("version", &oldest)];
@@ -123,6 +124,7 @@ pub fn explain_here(failure: &Failure) -> Explanation {
         Failure::DestinationAbsent => "here_absent",
         Failure::KeyringLocked => "here_keyring",
         Failure::RepositoryBusy => "here_busy",
+        Failure::Interrupted => "here_interrupted",
         Failure::DiskFull => "here_full",
         Failure::WrongPassword => "here_password",
         Failure::Restic { .. } => "here_details",
@@ -180,6 +182,7 @@ mod tests {
                 Failure::DestinationAbsent,
                 Failure::KeyringLocked,
                 Failure::RepositoryBusy,
+                Failure::Interrupted,
                 Failure::Restic {
                     code: Some(1),
                     detail: String::new(),

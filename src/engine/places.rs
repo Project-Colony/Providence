@@ -41,6 +41,11 @@ impl Places {
         self.config.join(SETTINGS_FILE)
     }
 
+    /// The same, for the copies, where the file above has another name.
+    pub fn settings_twin(&self) -> PathBuf {
+        self.data.join(SETTINGS_FILE)
+    }
+
     /// Every past pass: [`crate::engine::history::History`].
     pub fn history(&self) -> PathBuf {
         self.data.join("history.json")

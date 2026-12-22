@@ -116,7 +116,9 @@ impl Repository {
         }
         // The one file a rule of the user must not leave out: it brings these
         // rules back on another computer. The last pattern wins.
-        let own_settings = files::real_path(extras.settings_file).ok();
+        let own_settings = files::real_path(extras.settings_file)
+            .ok()
+            .filter(|path| is_own_settings(&path_in_copy(path)));
         if let Some(path) = own_settings.as_ref().and_then(|path| path.to_str()) {
             arguments.push("--exclude".into());
             arguments.push(format!("!{}", literal(path)).into());

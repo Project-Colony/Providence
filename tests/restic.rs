@@ -15,6 +15,7 @@ use providence::engine::progress::{self, Activity};
 use providence::engine::repository::{self, NodeKind};
 use providence::engine::restic::Cancel;
 use providence::engine::restore::{Order, restore};
+use providence::engine::restore_test::{self, Plan};
 use providence::engine::run::{self, Pass};
 use providence::engine::settings::{Destination, DiskKind, Settings};
 use providence::engine::sheet::Sheet;
@@ -125,6 +126,31 @@ impl World {
         request::ask(&self.places, &self.destination().id, task).unwrap();
         self.pass();
         self.last(task)
+    }
+
+    /// A restore test that compares what was written a moment ago. The real one
+    /// leaves such files alone, see [`Plan::quiet`].
+    fn test(&self) -> Outcome {
+        let (mut history, now) = (self.history(), jiff::Timestamp::now());
+        let id = &self.destination().id;
+        let (_, copy) = history.last_copy(id).unwrap();
+        let plan = Plan {
+            quiet: jiff::SignedDuration::from_hours(-1),
+            ..Plan::new(&history, &self.settings, id, copy, now)
+        };
+        let folder = self.places.restore_test();
+        let test = restore_test::run(&self.repository(), &plan, &folder, &Cancel::default());
+        let outcome = test.map_or_else(Outcome::Failed, Outcome::Tested);
+        history.add(Entry {
+            destination: id.clone(),
+            task: Task::RestoreTest,
+            started: now,
+            ended: jiff::Timestamp::now(),
+            outcome: outcome.clone(),
+            attempts: 1,
+        });
+        history.save(&self.places).unwrap();
+        outcome
     }
 
     fn history(&self) -> History {
@@ -479,7 +505,7 @@ fn a_lost_password_is_typed_again_from_the_sheet() {
     let open = |typed: &str| {
         let cancel = Cancel::default();
         let (places, settings) = (&world.places, &world.settings);
-        setup::open_repository(places, settings, destination, typed, &cancel)
+        setup::open_repository(places, settings, destination, typed, false, &cancel)
             .map(|opened| opened.number)
     };
 
@@ -732,6 +758,22 @@ fn full_disk() {
         "{refused:?}"
     );
 
+    // The copies that are there are still read again when it is time.
+    let mut history = world.history();
+    let old = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(40 * 24);
+    for entry in &mut history.entries {
+        if entry.task == Task::ReadCheck {
+            entry.ended = old;
+        }
+    }
+    history.save(&world.places).unwrap();
+    world.pass();
+    let history = world.history();
+    let id = &world.destination().id;
+    let last = history.last(id, Task::ReadCheck).unwrap();
+    assert!(last.outcome.is_success() && last.ended > old, "{last:?}");
+    assert_eq!(world.state(), State::Failed, "and the disk is still full");
+
     // Room is made: back to normal, without any repair.
     fs::remove_file(disk.join("film")).unwrap();
     fs::remove_file(disk.join("song")).unwrap();
@@ -895,8 +937,10 @@ fn a_file_changed_behind_its_dates_is_told_until_it_is_settled() {
     world.copy();
     let test = world.perform(Task::RestoreTest);
     assert!(
-        matches!(&test, Outcome::Tested(test) if test.from_oldest == 2 && test.files == 8),
-        "{test:?}"
+        matches!(&test, Outcome::Tested(test) if test.from_oldest == 2
+            && test.files == 8
+            && (test.compared, test.recent) == (0, 8)),
+        "nothing is said of files written a moment ago: {test:?}"
     );
 
     // Nothing can put the change time back, so restic is made to report the
@@ -924,7 +968,7 @@ esac"#,
         Outcome::Tested(test) => test.different.clone(),
         other => panic!("{other:?}"),
     };
-    let found = different(&world.perform(Task::RestoreTest));
+    let found = different(&world.test());
     let path = letter.display().to_string();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].path, path);
@@ -933,7 +977,7 @@ esac"#,
     assert!(status.needs_attention());
 
     // Still there the next time, since the same day.
-    assert_eq!(different(&world.perform(Task::RestoreTest)), found);
+    assert_eq!(different(&world.test()), found);
 
     // The old content can be taken back.
     fs::create_dir(world.path("back")).unwrap();
@@ -941,6 +985,28 @@ esac"#,
     let back = restore(&world.repository(), &order, &Cancel::default(), |_| {}).unwrap();
     let old = fs::read_to_string(back.folder.join("letter.txt")).unwrap();
     assert_eq!(old, "dear reader");
+
+    // Someone puts it in place of the other one. Only the content tells: the
+    // date is the one of the copy, as after any restore.
+    let before = world.history();
+    let bad = world.path("bad.txt");
+    fs::rename(&letter, &bad).unwrap();
+    fs::copy(back.folder.join("letter.txt"), &letter).unwrap();
+    let file = fs::File::options().write(true).open(&letter).unwrap();
+    file.set_modified(date).unwrap();
+    let id = world.destination().id.clone();
+    let is_due = |world: &World| {
+        let now = jiff::ZonedDateTime::now();
+        due::check_is_due(Task::RestoreTest, &id, &world.history(), &now)
+    };
+    assert!(is_due(&world), "the next pass looks again");
+    assert_eq!(different(&world.test()), []);
+    assert!(!is_due(&world) && !seen(&world).needs_attention());
+
+    // Moving the bad one around settles nothing.
+    before.save(&world.places).unwrap();
+    fs::rename(&bad, &letter).unwrap();
+    assert_eq!(different(&world.test()).len(), 1);
 
     // Or the new one is right: the next copy reads every file again.
     let now = jiff::Timestamp::now();
@@ -953,7 +1019,7 @@ esac"#,
     world.copy();
     let log = fs::read_to_string(world.path("log")).unwrap();
     assert_eq!(log.matches(" --force ").count(), 1, "once is enough");
-    assert_eq!(different(&world.perform(Task::RestoreTest)), []);
+    assert_eq!(different(&world.test()), []);
     let new = Order {
         name: "New".into(),
         ..self::order(&world, &copy.snapshot, &["letter.txt"])
@@ -982,10 +1048,11 @@ fn every_folder_takes_part_in_the_test() {
     fs::write(small.join("one.txt"), "two").unwrap();
 
     for _ in 0..3 {
-        let Outcome::Tested(test) = world.perform(Task::RestoreTest) else {
+        let Outcome::Tested(test) = world.test() else {
             panic!("the test failed");
         };
         assert_eq!((test.files, test.compared), (20, 19));
+        assert_eq!(test.changed_since(), 1);
     }
 }
 
@@ -1013,18 +1080,65 @@ fn the_settings_are_in_the_copies() {
         DiskKind::AlwaysPlugged,
     )
     .unwrap();
-    let open = |settings: &Settings| {
-        let cancel = Cancel::default();
-        setup::open_repository(&places, settings, &new, password.reveal(), &cancel).unwrap()
+    let open = |settings: &Settings, is_new_here: bool| {
+        let (cancel, typed) = (Cancel::default(), password.reveal());
+        setup::open_repository(&places, settings, &new, typed, is_new_here, &cancel).unwrap()
     };
-    let opened = open(&Settings::default());
+    // Someone may choose a folder before saying that there are copies.
+    let ticked = Settings {
+        folders: vec![world.path("ticked")],
+        ..Settings::default()
+    };
+    let opened = open(&ticked, true);
     let found = opened.settings.expect("the settings are in the copy");
     assert_eq!(found.folders, world.settings.folders);
     assert_eq!(found.exclusions, world.settings.exclusions);
     let text = serde_json::to_string(&found).unwrap();
     assert!(!text.contains(password.reveal()));
     // A computer that has its own list keeps it.
-    assert!(open(&world.settings).settings.is_none());
+    assert!(open(&world.settings, false).settings.is_none());
+}
+
+/// Some keep their settings in one folder, with links to it.
+#[test]
+fn settings_behind_a_link_are_in_the_copies_too() {
+    let world = World::ready();
+    let settings = world.places.settings();
+    let folder = settings.parent().unwrap();
+    fs::rename(folder, world.path("dotfiles")).unwrap();
+    symlink(world.path("dotfiles"), folder).unwrap();
+
+    let copy = copied(world.copy());
+    assert_eq!((copy.files, copy.folders.len()), (6, 1), "{copy:?}");
+    let found = world.repository().settings(&Cancel::default()).unwrap();
+    assert_eq!(found.as_ref(), Some(&world.settings));
+}
+
+/// The setup of a new computer ends before the folders are back.
+#[test]
+fn a_new_computer_waits_for_its_folders() {
+    let mut world = World::ready();
+    let away = |world: &World| fs::rename(world.files(), world.path("lost")).unwrap();
+    // The first computer never made a copy: that is a mistake in the list.
+    away(&world);
+    assert_eq!(world.copy(), Outcome::Failed(Failure::NothingToCopy));
+    fs::rename(world.path("lost"), world.files()).unwrap();
+    copied(world.copy());
+    away(&world);
+    assert_eq!(world.copy(), Outcome::Failed(Failure::NothingToCopy));
+
+    world.places = Places::inside(world.path("another computer"));
+    world.save();
+    world.pass();
+    assert_eq!(
+        world.last(Task::Copy),
+        Outcome::Failed(Failure::FoldersNotBack)
+    );
+    assert_eq!(world.state(), State::Waiting);
+    // They come back, and the first copy is made.
+    fs::rename(world.path("lost"), world.files()).unwrap();
+    world.pass();
+    assert_eq!(world.state(), State::UpToDate);
 }
 
 /// A bar of the desktop asks every minute: no window that unlocks the keyring,
@@ -1448,7 +1562,7 @@ fn a_restore_test_without_a_file_proves_nothing() {
     let film = fs::File::create(world.files().join("film")).unwrap();
     film.set_len(200_000_001).unwrap();
     world.copy();
-    let test = world.perform(Task::RestoreTest);
+    let test = world.test();
     assert!(
         matches!(&test, Outcome::Tested(test) if (test.files, test.compared) == (1, 1)),
         "{test:?}"
@@ -1467,7 +1581,7 @@ fn a_file_changed_behind_its_date_is_not_a_damaged_copy() {
     let file = fs::File::options().write(true).open(&letter).unwrap();
     file.set_modified(date).unwrap();
 
-    let test = world.perform(Task::RestoreTest);
+    let test = world.test();
     assert!(
         matches!(&test, Outcome::Tested(test) if (test.files, test.compared) == (6, 5)),
         "{test:?}"

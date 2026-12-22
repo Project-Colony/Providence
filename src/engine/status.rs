@@ -41,6 +41,8 @@ pub struct DestinationStatus {
     /// The last copy that was made, and when. Without the losses of files the
     /// user accepted.
     pub last_copy: Option<(Timestamp, Copy)>,
+    /// Copies were made there from here, even if none is left.
+    pub had_copies: bool,
     /// `None` for a removable disk.
     pub next_copy: Option<Date>,
     pub last_restore_test: Option<Timestamp>,
@@ -65,6 +67,7 @@ impl DestinationStatus {
         now: &ZonedDateTime,
     ) -> Vec<Self> {
         let folders = repository::expected(settings);
+        let all = history;
         let history = presence::still_there(history, looks);
         settings
             .destinations
@@ -72,7 +75,10 @@ impl DestinationStatus {
             .filter(|destination| destination.is_ready())
             .map(|one| {
                 let look = looks.get(&one.id);
-                Self::new(one, &history, look, settings, &folders, now)
+                Self {
+                    had_copies: all.last_copy(&one.id).is_some(),
+                    ..Self::new(one, &history, look, settings, &folders, now)
+                }
             })
             .collect()
     }
@@ -108,11 +114,18 @@ impl DestinationStatus {
                     .retain(|drop| !drop.is_accepted(&settings.accepted_drops));
                 (at, copy)
             }),
+            had_copies: history.last_copy(id).is_some(),
             next_copy: due::next_copy(destination, history, folders, now),
             last_restore_test: last(Task::RestoreTest),
             last_read_check: last(Task::ReadCheck),
             destination: destination.clone(),
         }
+    }
+
+    /// The last copy is recent, and nothing is wrong with what it holds or with
+    /// the copies before it.
+    pub fn is_safe(&self) -> bool {
+        self.verdict.state == State::UpToDate && !self.needs_attention()
     }
 
     /// The last copy was made but calls for a look: files that could not be

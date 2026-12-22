@@ -16,6 +16,7 @@ use super::{App, Message, Notice, Page};
 use crate::engine::Failure;
 use crate::engine::caches::{Scan, SkippedCache};
 use crate::engine::disk::Space;
+use crate::engine::files::Stamp;
 use crate::engine::history::{
     Copy, Different, Drop, FolderCount, History, Outcome, RestoreTest, Task,
 };
@@ -500,11 +501,17 @@ fn proof(shots: &Shots) {
             files: 20,
             bytes: 31_000_000,
             compared: 17,
+            recent: 1,
             from_oldest: 2,
             different: vec![Different {
                 path: "/home/ada/Documents/Contrat de location 2024.pdf".into(),
                 snapshot: "copy60".into(),
                 since: sample::now().timestamp(),
+                seen: Stamp {
+                    size: 180_000,
+                    modified: None,
+                    changed: None,
+                },
             }],
         }),
     ));

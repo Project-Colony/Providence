@@ -143,6 +143,7 @@ pub fn history() -> History {
             compared: 18,
             from_oldest: 2,
             different: Vec::new(),
+            recent: 0,
         }),
     ));
     for part in 1u8..=8 {

@@ -5,7 +5,7 @@
 //! not push the next one to after 9.
 
 use super::failure::Failure;
-use super::history::{History, Outcome, Task};
+use super::history::{Different, History, Outcome, Task};
 use super::repository::PARTS;
 use super::settings::{Destination, DiskKind};
 use jiff::civil::Date;
@@ -110,9 +110,15 @@ pub fn check_is_due(task: Task, destination: &str, history: &History, now: &Zone
         Outcome::Failed(failure) if failure.is_wait() => true,
         // Version 0.1.0 could not name the copy that has the older content.
         Outcome::Failed(Failure::Different { .. }) => true,
+        // It could not even begin, and may as soon as there is room.
+        Outcome::Failed(Failure::DiskFull) => true,
         Outcome::Failed(_) => days != 0,
         // There was no file to restore. There may be one in the next copy.
         Outcome::Tested(test) if test.files == 0 => days != 0,
+        // The user may have put the right file back in its place.
+        Outcome::Tested(test) if !test.different.is_empty() => {
+            days != 0 || test.different.iter().any(Different::was_touched)
+        }
         _ => days < 0 || days >= every,
     }
 }
@@ -220,6 +226,7 @@ pub fn verdict(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::files::Stamp;
     use crate::engine::history::tests::{copy_of, entry};
     use crate::engine::history::{Copy, RestoreTest};
 
@@ -488,6 +495,33 @@ mod tests {
         assert_eq!(next_part("d", &history), 1, "the failed part is read again");
         assert_eq!(parts_read("d", &history, &now("2026-12-09T00:10[UTC]")), 1);
         assert_eq!(parts_read("d", &history, &now("2027-12-31T00:10[UTC]")), 0);
+    }
+
+    /// The banner stays orange until the test is made again. The day after, or
+    /// at once when something happened to the file.
+    #[test]
+    fn a_file_that_differs_is_looked_at_again_soon() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("letter");
+        std::fs::write(&path, "rotten").unwrap();
+        let found = Different {
+            path: crate::engine::repository::path_in_copy(&path),
+            snapshot: "s".into(),
+            since: "2026-12-01T08:00:00Z".parse().unwrap(),
+            seen: Stamp::of(&path).unwrap(),
+        };
+        let mut history = History::default();
+        let tested = Outcome::Tested(RestoreTest {
+            files: 20,
+            different: vec![found],
+            ..RestoreTest::default()
+        });
+        history.add(entry("2026-12-01T08:00:00Z", Task::RestoreTest, tested));
+        let due = |at: &str| check_is_due(Task::RestoreTest, "d", &history, &now(at));
+        assert!(!due("2026-12-01T09:00[UTC]"));
+        assert!(due("2026-12-02T09:00[UTC]"));
+        std::fs::write(&path, "the good one").unwrap();
+        assert!(due("2026-12-01T09:00[UTC]"));
     }
 
     #[test]

@@ -203,23 +203,26 @@ pub fn create_repository(
 pub struct Opened {
     /// The number to save in [`Destination::repository`].
     pub number: String,
-    /// The settings of the computer that made them, for one that has none.
+    /// The settings of the computer that made them, when they were asked for.
     pub settings: Option<Settings>,
 }
 
 /// Opens copies that exist already, made by this program on another computer
 /// or by restic itself, with the password the user typed. The password goes to
 /// the keyring once it works. Also the way back when the keyring lost it.
+///
+/// `is_new_here` looks for the settings in the copies too.
 pub fn open_repository(
     places: &Places,
     settings: &Settings,
     destination: &Destination,
     typed: &str,
+    is_new_here: bool,
     cancel: &Cancel,
 ) -> Result<Opened, Failure> {
     let (repository, number) = open_with(places, settings, destination, typed, cancel)?;
     keyring::store(&destination.id, &repository.password)?;
-    let found = if settings.folders.is_empty() {
+    let found = if is_new_here {
         repository.settings(cancel).unwrap_or_else(|failure| {
             // They are a help. The copies are open without them.
             tracing::warn!("cannot look for settings in the copies: {failure:?}");

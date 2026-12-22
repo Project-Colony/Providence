@@ -93,10 +93,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("more_to_look_at_many", "And {n} more things to look at."),
     ("state_not_copied", "{name} is not copied yet"),
     ("state_first_waits", "Your files are not copied yet"),
-    (
-        "state_first_soon",
-        "The first copy starts within the hour, or now if you ask for it.",
-    ),
     ("state_waits", "The next copy is waiting"),
     ("state_late_one", "No copy for {n} day"),
     ("state_late_many", "No copy for {n} days"),
@@ -816,7 +812,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("gone_accept", "That was on purpose"),
     (
         "different_todo",
-        "The copy is good. The file on this computer is the one that is no longer the same. A failing disk does that, a normal program does not.",
+        "The copy has the older content. A failing disk does this, and sometimes a program that kept the file open. If you do not know where the change comes from, get the old version back and put it in place of this one.",
     ),
     ("different_take", "Get the old version back"),
     ("different_accept", "That is normal"),
@@ -921,10 +917,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "failure_no_reserve_todo",
         "Providence keeps {reserve} free, or the disk would be too full to be cleaned. Make room, or add a disk.",
     ),
-    (
-        "state_none_left",
-        "None is left. The next copy starts within the hour.",
-    ),
+    ("state_none_left", "None is left."),
     (
         "state_plug_in_one",
         "Plug it in, its last copy is {n} day old",
@@ -939,4 +932,73 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Their disk, their password, then the folders to copy from here.",
     ),
     ("repaired", "The timer is started again, and a pass begins."),
+    ("state_none_up_to_date", "No disk is up to date"),
+    ("state_not_back", "Your folders are not back yet"),
+    ("last_copy_everywhere", "Last copy {when} on each disk."),
+    (
+        "last_copy_of_two",
+        "Last copy {when} on {name}, {other_when} on {other}.",
+    ),
+    (
+        "last_copy_of_many",
+        "Last copy {when} on {name}. The least recent one is on {other}, {other_when}.",
+    ),
+    ("restore_tested_everywhere", "Restore tested on each one."),
+    ("restore_not_tested_on", "Restore not tested yet on {name}."),
+    ("more_disks_one", "And {n} more disk to look at."),
+    ("more_disks_many", "And {n} more disks to look at."),
+    (
+        "copy_soon",
+        "A copy starts within the hour, or at once if you ask for it.",
+    ),
+    (
+        "copy_soon_removable",
+        "Leave the disk plugged in: a copy starts within the hour, or at once if you ask for it.",
+    ),
+    ("copy_plug_in", "Plug the disk in to make one."),
+    (
+        "copy_by_hand",
+        "Automatic copies are off: “Copy now” makes one.",
+    ),
+    (
+        "here_interrupted",
+        "What was already copied is kept. Try again.",
+    ),
+    (
+        "failure_not_back",
+        "None of your folders is on this computer yet.",
+    ),
+    (
+        "failure_not_back_todo",
+        "Restore them from the copies first, then put them where they were. The first copy from here waits for them.",
+    ),
+    ("test_different_one", "{n} different"),
+    ("test_different_many", "{n} different"),
+    ("test_changed_one", "{n} changed since its copy"),
+    ("test_changed_many", "{n} changed since their copy"),
+    ("test_recent_one", "{n} too new to compare"),
+    ("test_recent_many", "{n} too new to compare"),
+    ("next_repair", "none before the repair"),
+    ("copy_now_what", "Copies what changed since the last copy."),
+    ("disk_first", "Plug this disk in first."),
+    ("not_started", "Nothing started."),
+    (
+        "not_started_todo",
+        "Try again. If it goes on, the log named in Preferences, About, may say why.",
+    ),
+    (
+        "take_back_done",
+        "The old version of {name} is back, in a new folder.",
+    ),
+    (
+        "take_back_done_todo",
+        "Look at it, then put it in {folder}, in place of the other one. The warning goes away at the next restore test, which starts within the hour.",
+    ),
+    (
+        "take_back_done_by_hand",
+        "Look at it, then put it in {folder}, in place of the other one. The warning goes away at the next restore test.",
+    ),
+    ("folders_none_left", "Your folders, no copy is left"),
+    ("rescue_none_left", "after the next copy"),
+    ("state_no_copy", "You have no copy any more"),
 ];

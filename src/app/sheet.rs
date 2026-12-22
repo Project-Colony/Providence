@@ -192,8 +192,15 @@ impl App {
         let destination = view.destination.clone();
         background::once(move || {
             let cancel = Cancel::default();
-            crate::engine::setup::open_repository(&places, &settings, &destination, &typed, &cancel)
-                .map(drop)
+            let opened = crate::engine::setup::open_repository(
+                &places,
+                &settings,
+                &destination,
+                &typed,
+                false,
+                &cancel,
+            );
+            opened.map(drop)
         })
         .map(|result| SheetMessage::GivenBack(result).into())
     }

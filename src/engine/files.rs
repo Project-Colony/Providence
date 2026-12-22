@@ -1,8 +1,9 @@
 //! The JSON files Providence keeps, read and written the same way everywhere.
 
 use super::failure::Failure;
-use serde::Serialize;
+use jiff::Timestamp;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -82,6 +83,44 @@ pub fn create_private_folder(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(path)
+}
+
+/// The size and the dates of a file, which tell whether it is still the one that
+/// was looked at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stamp {
+    pub size: u64,
+    pub modified: Option<Timestamp>,
+    /// Some files keep their size and their date when they change, such as the
+    /// container of an encrypted disk. This date moves all the same. Unix only.
+    pub changed: Option<Timestamp>,
+}
+
+impl Stamp {
+    /// `None` when there is no such file.
+    pub fn of(file: &Path) -> Option<Self> {
+        let metadata = fs::metadata(file).ok()?;
+        Some(Self {
+            size: metadata.len(),
+            modified: metadata
+                .modified()
+                .ok()
+                .and_then(|time| Timestamp::try_from(time).ok()),
+            changed: changed(&metadata),
+        })
+    }
+}
+
+#[cfg(unix)]
+fn changed(metadata: &fs::Metadata) -> Option<Timestamp> {
+    use std::os::unix::fs::MetadataExt;
+    let nanoseconds = i32::try_from(metadata.ctime_nsec()).ok()?;
+    Timestamp::new(metadata.ctime(), nanoseconds).ok()
+}
+
+#[cfg(not(unix))]
+fn changed(_metadata: &fs::Metadata) -> Option<Timestamp> {
+    None
 }
 
 /// Removes a file that may not be there.

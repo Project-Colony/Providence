@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
@@ -266,16 +267,18 @@ impl OnePass<'_> {
         if is_asked(Task::Copy) || due::copy_is_due(destination, &known, &folders, &now) {
             self.attempt(destination, Task::Copy, &mut repository);
         }
-        // Whatever stopped the copy would stop the checks too.
-        let copied = !matches!(
-            self.history.last(id, Task::Copy),
-            None | Some(Entry {
-                outcome: Outcome::Failed(_),
-                ..
-            })
-        );
+        // Whatever stopped the copy would stop the checks too, except a lack of
+        // room: they need none, and the copies on a full disk are the last ones
+        // to leave unread.
+        let can_check = match self.history.last(id, Task::Copy).map(|last| &last.outcome) {
+            None => false,
+            Some(Outcome::Failed(Failure::NoReserve { .. } | Failure::DiskFull)) => {
+                known.last_copy(id).is_some()
+            }
+            Some(outcome) => outcome.is_success(),
+        };
         for task in [Task::RestoreTest, Task::ReadCheck] {
-            let due = copied
+            let due = can_check
                 && repository::is_present(&destination.path)
                 && due::check_is_due(task, id, self.history, &now);
             if (is_asked(task) || due) && !self.cancel.is_stopped() {
@@ -356,7 +359,7 @@ impl OnePass<'_> {
         }
         match task {
             Task::Copy => {
-                let settings_file = self.places.settings();
+                let settings_file = self.settings_file();
                 let extras = Extras {
                     settings_file: &settings_file,
                     read_all: self.must_read_all(&destination.id),
@@ -375,6 +378,9 @@ impl OnePass<'_> {
                 });
                 let mut copy = match (copied, filled) {
                     (Err(Failure::Interrupted), Some(space)) => return Err(no_reserve(space)),
+                    (Err(Failure::NothingToCopy), _) if self.is_new_here(repository) => {
+                        return Err(Failure::FoldersNotBack);
+                    }
                     (copied, _) => copied?,
                 };
                 let accepted = &self.settings.accepted_drops;
@@ -389,13 +395,8 @@ impl OnePass<'_> {
                 let (_, copy) = known
                     .last_copy(&destination.id)
                     .ok_or(Failure::NothingToCopy)?;
-                let plan = Plan {
-                    snapshot: &copy.snapshot,
-                    folders: copy.folders.iter().map(|one| one.path.as_str()).collect(),
-                    different: self.history.different(&destination.id).to_vec(),
-                    accepted: &self.settings.accepted_changes,
-                    now: started,
-                };
+                let id = &destination.id;
+                let plan = Plan::new(self.history, self.settings, id, copy, started);
                 let folder = self.places.restore_test();
                 restore_test::run(repository, &plan, &folder, self.cancel).map(Outcome::Tested)
             }
@@ -405,6 +406,33 @@ impl OnePass<'_> {
                 Ok(Outcome::Checked { part })
             }
         }
+    }
+
+    /// There are copies, and none was made from here: this computer is new, and
+    /// its folders are still in the copies.
+    fn is_new_here(&self, repository: &Repository) -> bool {
+        let is_copy = |entry: &Entry| matches!(entry.outcome, Outcome::Copied(_));
+        !self.history.entries.iter().any(is_copy)
+            && repository
+                .snapshots(self.cancel)
+                .is_ok_and(|copies| !copies.is_empty())
+    }
+
+    /// The file with the settings, as it goes into each copy. When a link leads
+    /// to it under another name, nothing in the copy would tell what it is, so
+    /// a twin with the right name goes there.
+    fn settings_file(&self) -> PathBuf {
+        let file = self.places.settings();
+        let real = files::real_path(&file).unwrap_or_else(|_| file.clone());
+        if repository::is_own_settings(&repository::path_in_copy(&real)) {
+            return file;
+        }
+        let twin = self.places.settings_twin();
+        let is_the_same = files::read::<Settings>(&twin).is_ok_and(|old| old == *self.settings);
+        if !is_the_same && let Err(error) = files::save(&twin, self.settings) {
+            tracing::warn!("cannot write the settings for the copy: {error}");
+        }
+        twin
     }
 
     /// restic trusts the dates of a file, so one whose content changed behind

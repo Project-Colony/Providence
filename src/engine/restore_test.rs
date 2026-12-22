@@ -3,14 +3,15 @@
 
 use super::disk;
 use super::failure::Failure;
-use super::files;
-use super::history::{Different, RestoreTest};
+use super::files::{self, Stamp};
+use super::history::{Copy, Different, History, RestoreTest};
 use super::messages::Snapshot;
 use super::repository::{Node, NodeKind, Repository, is_inside, is_own_settings, path_on_disk};
 use super::restic::Cancel;
-use jiff::Timestamp;
+use super::settings::Settings;
+use jiff::{SignedDuration, Timestamp};
 use std::collections::{BTreeMap, HashSet};
-use std::fs::{self, File, Metadata};
+use std::fs::{self, File};
 use std::io::{self, BufReader, Read};
 use std::path::Path;
 
@@ -32,6 +33,36 @@ pub struct Plan<'a> {
     /// The changes the user finds normal, and when they said so.
     pub accepted: &'a BTreeMap<String, Timestamp>,
     pub now: Timestamp,
+    /// How long a file must have been left alone before its copy to be compared.
+    pub quiet: SignedDuration,
+}
+
+impl<'a> Plan<'a> {
+    /// The test of `copy`, the last one of a destination.
+    pub fn new(
+        history: &History,
+        settings: &'a Settings,
+        destination: &str,
+        copy: &'a Copy,
+        now: Timestamp,
+    ) -> Self {
+        Self {
+            snapshot: &copy.snapshot,
+            folders: copy.folders.iter().map(|one| one.path.as_str()).collect(),
+            different: history.different(destination).to_vec(),
+            accepted: &settings.accepted_changes,
+            now,
+            // Linux saves what was written within half a minute.
+            quiet: SignedDuration::from_mins(2),
+        }
+    }
+
+    /// What an earlier test found different at this path, and nobody answered.
+    fn open_question(&self, path: &str) -> Option<&Different> {
+        self.different
+            .iter()
+            .find(|one| one.path == path && !one.is_accepted(self.accepted))
+    }
 }
 
 /// Restores the sample into `folder`, which is emptied before and after: the
@@ -345,69 +376,79 @@ fn compare(
             if known.is_some_and(|at| drawn.made <= *at) {
                 continue;
             }
-            match is_same(node, &restored) {
-                Some(true) => test.compared += 1,
-                Some(false) if test.different.iter().all(|one| one.path != node.path) => {
+            let open = plan.open_question(&node.path);
+            match look_here(node, &restored, drawn.made, plan.quiet, open) {
+                Here::Same => test.compared += 1,
+                Here::Recent => test.recent += 1,
+                Here::Other(seen) if test.different.iter().all(|one| one.path != node.path) => {
                     test.different.push(Different {
                         path: node.path.clone(),
                         snapshot: drawn.snapshot.clone(),
-                        since: first_seen(plan, &node.path),
+                        since: open.map_or(plan.now, |one| one.since),
+                        seen,
                     });
                 }
-                _ => {}
+                Here::Changed | Here::Other(_) => {}
             }
         }
     }
     Ok(test)
 }
 
-fn first_seen(plan: &Plan<'_>, path: &str) -> Timestamp {
-    plan.different
-        .iter()
-        .find(|one| one.path == path && !one.is_accepted(plan.accepted))
-        .map_or(plan.now, |one| one.since)
+/// What the file on this computer is, next to the one that came back.
+#[derive(Debug, PartialEq, Eq)]
+enum Here {
+    Same,
+    /// Another content, and nothing says that it was changed.
+    Other(Stamp),
+    /// It was changed, moved or deleted since the copy.
+    Changed,
+    /// A program was at work on it when it was copied.
+    Recent,
 }
 
-/// Is the file on this computer the one that came back? `None` when there is
-/// nothing to compare with: it changed, moved or was deleted since the copy.
-fn is_same(node: &Node, restored: &Path) -> Option<bool> {
+/// Compares a file with the one that came back. `open` when an earlier test
+/// found them different: the change time then says nothing, because the old
+/// version may have been put back in its place.
+fn look_here(
+    node: &Node,
+    restored: &Path,
+    made: Timestamp,
+    quiet: SignedDuration,
+    open: Option<&Different>,
+) -> Here {
     let original = path_on_disk(&node.path);
-    let unchanged = || fs::metadata(&original).is_ok_and(|now| is_unchanged(node, &now));
-    if !unchanged() {
-        return None;
+    let look = || {
+        Stamp::of(&original).filter(|now| {
+            now.size == node.size
+                && now.modified == node.modified
+                && (open.is_some() || now.changed.is_none_or(|time| Some(time) == node.changed))
+        })
+    };
+    let Some(before) = look() else {
+        // On a disk that is not mounted now, the question stays open.
+        let is_away = !original.parent().is_some_and(Path::is_dir);
+        return match open {
+            Some(open) if is_away => Here::Other(open.seen),
+            _ => Here::Changed,
+        };
+    };
+    // A program that writes through memory sets the dates at its first write
+    // and not at the next ones, until the system has saved them.
+    let last_change = node.changed.or(node.modified);
+    if last_change.is_some_and(|at| made.duration_since(at) < quiet) {
+        return Here::Recent;
     }
     match same_content(&original, restored) {
+        Ok(true) => Here::Same,
         // Changed while it was being read.
-        Ok(false) if !unchanged() => None,
-        Ok(same) => Some(same),
+        Ok(false) if look() != Some(before) => Here::Changed,
+        Ok(false) => Here::Other(before),
         Err(error) => {
             tracing::warn!("cannot compare {}: {error}", original.display());
-            None
+            Here::Changed
         }
     }
-}
-
-/// Do the size and both dates say that nothing happened since the copy?
-fn is_unchanged(node: &Node, now: &Metadata) -> bool {
-    now.len() == node.size
-        && now
-            .modified()
-            .is_ok_and(|time| Timestamp::try_from(time).ok() == node.modified)
-        && changed(now).is_none_or(|time| Some(time) == node.changed)
-}
-
-/// Some files keep their size and their date when they change, such as the
-/// container of an encrypted disk. This date moves all the same.
-#[cfg(unix)]
-fn changed(metadata: &Metadata) -> Option<Timestamp> {
-    use std::os::unix::fs::MetadataExt;
-    let nanoseconds = i32::try_from(metadata.ctime_nsec()).ok()?;
-    Timestamp::new(metadata.ctime(), nanoseconds).ok()
-}
-
-#[cfg(not(unix))]
-fn changed(_metadata: &Metadata) -> Option<Timestamp> {
-    None
 }
 
 fn same_content(a: &Path, b: &Path) -> io::Result<bool> {
@@ -485,8 +526,8 @@ mod tests {
         assert_eq!(oldest(&snapshots, &snapshots[2]), None, "the only one");
     }
 
-    /// No program can leave these three as they were and change the content.
-    /// A disk that rots does, and the copy then has the good one.
+    /// The size and both dates are those of the copy, and the content is not. A
+    /// disk that rots does that, and the copy then has the good one.
     #[cfg(unix)]
     #[test]
     fn another_content_behind_the_same_dates_is_seen() {
@@ -494,19 +535,54 @@ mod tests {
         let (here, back) = (root.path().join("here"), root.path().join("back"));
         fs::write(&here, "rotten").unwrap();
         fs::write(&back, "gooood").unwrap();
-        let now = fs::metadata(&here).unwrap();
+        let now = Stamp::of(&here).unwrap();
         let mut node = Node {
             path: here.display().to_string(),
             kind: NodeKind::File,
-            size: 6,
-            modified: Timestamp::try_from(now.modified().unwrap()).ok(),
-            changed: changed(&now),
+            size: now.size,
+            modified: now.modified,
+            changed: now.changed,
         };
-        assert_eq!(is_same(&node, &back), Some(false));
-        fs::write(&back, "rotten").unwrap();
-        assert_eq!(is_same(&node, &back), Some(true));
+        let quiet = SignedDuration::from_mins(2);
+        let written = now.changed.unwrap();
+        let later = written + SignedDuration::from_mins(3);
+        let look = |node: &Node, open| look_here(node, &back, later, quiet, open);
+        assert_eq!(look(&node, None), Here::Other(now));
+        let soon = written + SignedDuration::from_secs(20);
+        assert_eq!(
+            look_here(&node, &back, soon, quiet, None),
+            Here::Recent,
+            "a program may still have been writing"
+        );
+
+        let found = Different {
+            path: node.path.clone(),
+            snapshot: "s".into(),
+            since: later,
+            seen: now,
+        };
+        assert!(!found.was_touched());
+        let good = Stamp { size: 1, ..now };
+        assert!(
+            Different {
+                seen: good,
+                ..found.clone()
+            }
+            .was_touched()
+        );
 
         node.changed = Some(Timestamp::UNIX_EPOCH);
-        assert_eq!(is_same(&node, &back), None, "a program changed it");
+        assert_eq!(look(&node, None), Here::Changed, "a program changed it");
+        // Its rights were changed, or another file took its place: only the
+        // content can tell which.
+        assert_eq!(look(&node, Some(&found)), Here::Other(now));
+        fs::write(&back, "rotten").unwrap();
+        assert_eq!(look(&node, Some(&found)), Here::Same, "put back");
+        node.modified = Some(Timestamp::UNIX_EPOCH);
+        assert_eq!(look(&node, Some(&found)), Here::Changed, "edited");
+
+        node.path = root.path().join("not mounted/here").display().to_string();
+        assert_eq!(look(&node, Some(&found)), Here::Other(now), "not mounted");
+        assert_eq!(look(&node, None), Here::Changed);
     }
 }

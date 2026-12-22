@@ -177,6 +177,7 @@ pub fn show(notice: &Notice) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::files::Stamp;
     use crate::engine::history::tests::entry;
     use crate::engine::history::{Copy, Different, Drop, History, Outcome, Task};
     use crate::engine::settings::Settings;
@@ -273,6 +274,11 @@ mod tests {
             path: "/home/ada/letter.odt".into(),
             snapshot: "a".into(),
             since: "2026-12-16T03:00:00Z".parse().unwrap(),
+            seen: Stamp {
+                size: 1,
+                modified: None,
+                changed: None,
+            },
         });
         let news = told(&status, "2026-12-15T03:01:00Z").unwrap();
         assert!(news.contains("letter.odt"), "{news}");

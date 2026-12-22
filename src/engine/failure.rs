@@ -18,6 +18,8 @@ pub enum Failure {
     Stopped,
     /// The process ended before the work did: power cut, session closed, kill.
     Interrupted,
+    /// On a new computer: the chosen folders are only in the copies yet.
+    FoldersNotBack,
 
     ResticMissing,
     ResticTooOld {
@@ -87,6 +89,7 @@ impl Failure {
                 | Self::RepositoryBusy
                 | Self::Stopped
                 | Self::Interrupted
+                | Self::FoldersNotBack
         )
     }
 }

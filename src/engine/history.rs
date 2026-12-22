@@ -2,8 +2,9 @@
 //! writer.
 
 use super::failure::Failure;
-use super::files;
+use super::files::{self, Stamp};
 use super::places::Places;
+use super::repository::path_on_disk;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
@@ -110,6 +111,9 @@ pub struct RestoreTest {
     /// How many of them had not changed since, and were compared with the file
     /// on this computer.
     pub compared: u64,
+    /// How many of them were still being written when they were copied, or a
+    /// moment before: comparing them would prove nothing.
+    pub recent: u64,
     /// How many of them came from the oldest copy.
     pub from_oldest: u64,
     /// The files whose content changed on this computer while their dates said
@@ -126,6 +130,8 @@ pub struct Different {
     pub snapshot: String,
     /// The test that saw it first.
     pub since: Timestamp,
+    /// The file on this computer, when the last test read it.
+    pub seen: Stamp,
 }
 
 impl Outcome {
@@ -150,7 +156,22 @@ impl Copy {
     }
 }
 
+impl RestoreTest {
+    /// How many files have no counterpart here any more: they were changed or
+    /// deleted since their copy.
+    pub fn changed_since(&self) -> u64 {
+        let answered = self.compared + self.recent + self.different.len() as u64;
+        self.files.saturating_sub(answered)
+    }
+}
+
 impl Different {
+    /// Something happened to the file since the test that read it: the old
+    /// version may be back in its place.
+    pub fn was_touched(&self) -> bool {
+        Stamp::of(&path_on_disk(&self.path)).is_some_and(|now| now != self.seen)
+    }
+
     /// The user said that this is normal.
     pub fn is_accepted(&self, accepted: &BTreeMap<String, Timestamp>) -> bool {
         accepted.get(&self.path).is_some_and(|at| self.since <= *at)
