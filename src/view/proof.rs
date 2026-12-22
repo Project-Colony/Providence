@@ -56,12 +56,12 @@ pub fn view<'a>(app: &'a App, look: &Look, size: Size) -> Element<'a, Message> {
             background: Some(fill.into()),
             shadow: iced::Shadow {
                 color: Color {
-                    a: 0.3,
+                    a: 0.2,
                     ..Color::BLACK
                 },
                 // Low enough to leave the banner above it alone.
-                offset: iced::Vector::new(0.0, 10.0),
-                blur_radius: 10.0,
+                offset: iced::Vector::new(0.0, 5.0),
+                blur_radius: 5.0,
             },
             ..container::Style::default()
         })

@@ -88,7 +88,10 @@ pub fn button_on<'a>(
             let (edge, width) = if status.focused {
                 (look.ring(background), 2.0)
             } else {
-                (mix(look.line, look.ink, 0.4 * status.hover), 1.0)
+                (
+                    mix(look.edge(background), look.ink, 0.4 * status.hover),
+                    1.0,
+                )
             };
             shape::rim(frame, radius, edge, width);
         },
@@ -326,7 +329,11 @@ pub fn choice<'a>(
             let radius = 8.0 * look.zoom();
             let base = if chosen { look.safe } else { background };
             shape::rounded(frame, radius, mix(base, look.ink, 0.08 * status.hover));
-            let edge = if chosen { look.safe } else { look.line };
+            let edge = if chosen {
+                look.safe
+            } else {
+                look.edge(background)
+            };
             if status.focused {
                 shape::rim(frame, radius, look.ring(base), 2.0);
             } else {

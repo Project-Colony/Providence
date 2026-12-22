@@ -166,6 +166,16 @@ impl Look {
         readable(color, background, self.ink, self.legible)
     }
 
+    /// The outline of a control. Some palettes have a line that disappears on one
+    /// of their two backgrounds.
+    pub fn edge(&self, background: Color) -> Color {
+        if contrast_ratio(self.line, background) >= 1.25 {
+            self.line
+        } else {
+            mix(background, self.ink, 0.3)
+        }
+    }
+
     /// The colour of the ring around the control the keyboard is on.
     pub fn ring(&self, background: Color) -> Color {
         if contrast_ratio(self.ink, background) >= 3.0 {

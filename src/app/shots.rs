@@ -139,6 +139,20 @@ fn looks(shots: &Shots) {
     ] {
         with(&change, || shots.of(name, of_the_design()));
     }
+    let open = || {
+        let mut app = of_the_design();
+        app.home.panel = Panel::Proof;
+        app
+    };
+    for (name, change) in [
+        ("77-facts-tokyonight", theme("tokyonight", "night")),
+        ("77b-facts-parchment", theme("parchment", "light")),
+        ("77c-facts-high-contrast", Change::HighContrast(true)),
+        ("77d-facts-large-text", Change::TextSize(TextSize::XLarge)),
+        ("77e-facts-dyslexia", Change::DyslexiaFont(true)),
+    ] {
+        with(&[change], || shots.of(name, open()));
+    }
     let largest = [
         Change::FontSize(FontSize::Large),
         Change::TextSize(TextSize::XLarge),
@@ -150,6 +164,7 @@ fn looks(shots: &Shots) {
     });
     set_locale(Locale::En);
     shots.of("30-english", of_the_design());
+    shots.of("30b-english-facts", open());
     let mut app = setup(Step::Sheet, choose);
     app.sheet = Some(sample::sheet());
     let mut driver = Driver::new(app, Size::new(1160.0, 600.0));

@@ -20,7 +20,7 @@ use crate::ui::Look;
 use crate::ui::still::Still;
 use crate::ui::unfold::Unfold;
 use iced::widget::{column, container, mouse_area, responsive, scrollable, space, stack};
-use iced::{Element, Length, Size, Theme};
+use iced::{Element, Length, Padding, Size, Theme};
 
 pub fn window(app: &App) -> Element<'_, Message> {
     responsive(move |size| {
@@ -51,18 +51,19 @@ fn body<'a>(app: &'a App, look: &Look, size: Size) -> Element<'a, Message> {
     }
     let side = folders::side(look, size);
     match app.home.panel {
-        Panel::None => home(app, look),
+        // The same shape as under the open banner, so that the timeline and the
+        // cards stay as they are when it opens and closes.
+        Panel::None => stack![container(home(app, look))].into(),
         // The banner grows over the rest, which stays in sight below it. A
         // click there closes it.
         Panel::Proof => {
             let close = HomeMessage::Panel(Panel::Proof).into();
             let below = mouse_area(space().width(Length::Fill).height(Length::Fill));
             let banner = Unfold::new(proof::view(app, look, size));
-            stack![
-                Still::new(home(app, look)),
-                column![banner, below.on_press(close)]
-            ]
-            .into()
+            // A point lower: where both begin, the pale one would show as a line
+            // through the edge of the other.
+            let under = container(home(app, look)).padding(Padding::ZERO.top(1.0));
+            stack![Still::new(under), column![banner, below.on_press(close)]].into()
         }
         Panel::Practice => Unfold::new(practice::panel(app, look, side)).into(),
         Panel::LeftOut => Unfold::new(left_out::view(app, look, side)).into(),

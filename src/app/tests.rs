@@ -370,6 +370,22 @@ fn a_click_beside_the_open_banner_closes_it() {
     });
 }
 
+/// The cards keep their place, and the timeline does not rise again.
+#[test]
+fn what_is_under_the_open_banner_stays_as_it_was() {
+    with_globals(|| {
+        let mut app = of_the_design();
+        sample::open_folder(&mut app);
+        let mut driver = Driver::new(app, DESIGN);
+        driver.click_on("3 more");
+        assert!(driver.app.home.at_end);
+        let before = driver.picture(1.0).1;
+        driver.send(HomeMessage::Panel(Panel::Proof));
+        driver.send(Message::Escape);
+        assert!(driver.picture(1.0).1 == before);
+    });
+}
+
 #[test]
 fn the_old_version_of_a_file_is_chosen_where_it_lies() {
     with_globals(|| {
