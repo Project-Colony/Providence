@@ -7,7 +7,7 @@
 
 use providence::engine::due::State;
 use providence::engine::exclusion::Exclusion;
-use providence::engine::history::{Copy, Entry, History, Outcome, Task};
+use providence::engine::history::{Copy, Entry, History, Outcome, RestoreTest, Task};
 use providence::engine::password::Password;
 use providence::engine::progress::{self, Activity};
 use providence::engine::repository::NodeKind;
@@ -654,6 +654,18 @@ fn full_disk() {
     destination.sheet_confirmed = true;
     world.settings.destinations = vec![destination];
     world.save();
+    // The user namespace knows a single user, so restic cannot give `/tmp` back
+    // to root there. A restore test made today is not due again.
+    let mut history = world.history();
+    history.add(Entry {
+        destination: world.destination().id.clone(),
+        task: Task::RestoreTest,
+        started: jiff::Timestamp::now(),
+        ended: jiff::Timestamp::now(),
+        outcome: Outcome::Tested(RestoreTest::default()),
+        attempts: 1,
+    });
+    history.save(&world.places).unwrap();
     let first = copied(world.copy());
 
     let mut noise = vec![0; 40_000_000];
