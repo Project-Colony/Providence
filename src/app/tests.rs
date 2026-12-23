@@ -7,7 +7,7 @@ use super::sample::{self, date, of_the_design};
 use super::*;
 use crate::engine::history::Task as Job;
 use crate::engine::history::{Copy, Outcome};
-use crate::engine::repository::NodeKind;
+use crate::engine::repository::{NodeKind, path_on_disk};
 use crate::engine::request::Request;
 use crate::engine::steam;
 use colony_ui::{FontSize, TextSize};
@@ -502,7 +502,6 @@ fn everything_that_can_be_made_again_is_chosen_with_one_click() {
 }
 
 /// Someone may want the saves of a game that was removed a year ago.
-#[cfg(unix)]
 #[test]
 fn an_old_copy_knows_its_games_without_counting_them() {
     with_globals(|| {
@@ -515,10 +514,12 @@ fn an_old_copy_knows_its_games_without_counting_them() {
         let snapshot = crate::engine::messages::Snapshot {
             id: "copy0".into(),
             time: sample::night(date("2026-10-20")),
-            paths: vec![
-                "/home/ada/Photos".into(),
-                "/g/steamapps/compatdata/400/pfx/drive_c/users".into(),
-            ],
+            paths: [
+                "/home/ada/Photos",
+                "/g/steamapps/compatdata/400/pfx/drive_c/users",
+            ]
+            .map(|path| path_on_disk(path).display().to_string())
+            .into(),
             hostname: String::new(),
             tags: Vec::new(),
             original: None,
