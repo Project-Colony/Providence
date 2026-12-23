@@ -502,6 +502,7 @@ fn everything_that_can_be_made_again_is_chosen_with_one_click() {
 }
 
 /// Someone may want the saves of a game that was removed a year ago.
+#[cfg(unix)]
 #[test]
 fn an_old_copy_knows_its_games_without_counting_them() {
     with_globals(|| {
@@ -1109,7 +1110,7 @@ fn what_a_day_changed_filters_the_folders() {
 #[test]
 fn the_question_is_answered_with_the_keyboard() {
     with_globals(|| {
-        use crate::engine::put_back::Choice;
+        use crate::engine::put_back::{Choice, can_replace};
         let mut app = of_the_design();
         app.home.rescue = rescue::Rescue::Asking(Box::new(sample::question(3)));
         let mut driver = Driver::new(app, DESIGN);
@@ -1126,14 +1127,17 @@ fn the_question_is_answered_with_the_keyboard() {
             [Choice::KeepBoth; 3],
             "the careful answer"
         );
-        tab_to(&mut driver, "Replace");
+        // Nothing is replaced on a system whose bin Providence does not know.
+        let (word, choice) = if can_replace() {
+            ("Replace", Choice::Replace)
+        } else {
+            ("Skip", Choice::Skip)
+        };
+        tab_to(&mut driver, word);
         driver.key(Named::Space);
-        assert_eq!(choices(&driver), [Choice::Replace; 3]);
-        driver.send(PutBackMessage::Choose(1, Choice::Skip));
-        assert_eq!(
-            choices(&driver),
-            [Choice::Replace, Choice::Skip, Choice::Replace]
-        );
+        assert_eq!(choices(&driver), [choice; 3]);
+        driver.send(PutBackMessage::Choose(1, Choice::KeepBoth));
+        assert_eq!(choices(&driver), [choice, Choice::KeepBoth, choice]);
         driver.key(Named::ArrowLeft);
         assert_eq!(
             chosen(&driver),
