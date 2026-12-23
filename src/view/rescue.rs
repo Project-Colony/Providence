@@ -90,7 +90,7 @@ pub fn button<'a>(app: &App, look: &Look, narrow: Option<f32>) -> Element<'a, Me
             )
         }
         Rescue::Unsure(doubt) => {
-            let (label, sure, what, no) = in_doubt(app, doubt);
+            let (label, sure, what, no) = in_doubt(app, look, doubt);
             let button = pieces::main_button(look, label, Some(sure)).width(width);
             let color = look.text_in(look.heading, look.ground);
             let what = words(look, what, 12, Weight::Plain, color).align_x(Horizontal::Center);
@@ -128,7 +128,7 @@ pub fn button<'a>(app: &App, look: &Look, narrow: Option<f32>) -> Element<'a, Me
 }
 
 /// The second word: what the button says and does, what it means, and the way out.
-fn in_doubt(app: &App, doubt: &Doubt) -> (String, Message, String, &'static str) {
+fn in_doubt(app: &App, look: &Look, doubt: &Doubt) -> (String, Message, String, &'static str) {
     match doubt {
         Doubt::Undo(last) => {
             let day = last.at.map(|at| {
@@ -149,7 +149,11 @@ fn in_doubt(app: &App, doubt: &Doubt) -> (String, Message, String, &'static str)
                 Weighed::Unknown => t("leave_whole_unknown").to_string(),
             };
             let what = match folders.as_slice() {
-                [name] => t_with("leave_whole_one", &[("name", name), ("files", &files)]),
+                [name] => {
+                    let (font, size) = (look.typo.regular, look.typo.sz(12));
+                    let name = fit(name, font, size, look.px(170.0), 1);
+                    t_with("leave_whole_one", &[("name", &name), ("files", &files)])
+                }
                 all => {
                     let number = in_digits(all.len() as u64);
                     t_with("leave_whole_many", &[("n", &number), ("files", &files)])

@@ -1485,11 +1485,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "leave_whole_one",
-        "Tout le dossier {name} ({files}) ne sera plus copié, y compris les fichiers qui ne sont pas montrés ici.",
+        "Tout le dossier {name} ({files}) ne sera plus copié.",
     ),
     (
         "leave_whole_many",
-        "{n} dossiers entiers ({files}) ne seront plus copiés, y compris les fichiers qui ne sont pas montrés ici.",
+        "{n} dossiers entiers ({files}) ne seront plus copiés.",
     ),
     ("leave_whole_counts", "je compte les fichiers"),
     ("leave_whole_unknown", "nombre de fichiers inconnu"),

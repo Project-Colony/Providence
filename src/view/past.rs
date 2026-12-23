@@ -80,10 +80,8 @@ pub fn view<'a>(
     // Under the names of the days if there is room, or in their place.
     let (labels, below) = strip.labels_at();
     let line = day::line(app, look, room).map(|line| {
-        // The lines of a text stand a little apart already.
-        let close = below - look.px(2.0);
-        let has_room = close + day::height(look) + look.gap(MARGIN) <= height;
-        let top = if has_room { close } else { labels };
+        let has_room = below + day::height(look) + look.gap(MARGIN) <= height;
+        let top = if has_room { below } else { labels };
         (has_room, container(line).padding(Padding::ZERO.top(top)))
     });
     let has_labels = line.as_ref().is_none_or(|(has_room, _)| *has_room);
