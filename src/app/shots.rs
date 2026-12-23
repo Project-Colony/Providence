@@ -1354,3 +1354,35 @@ fn preferences(shots: &Shots) {
     }
     shots.save("99-preferences-focus", &mut driver);
 }
+
+#[test]
+#[ignore = "temporary"]
+fn time_it() {
+    with_globals(|| {
+        for number in [20usize, 340, 3000] {
+            for limit in [50usize, 450, 5000] {
+                let mut app = of_the_design();
+                app.home.panel = Panel::Outside;
+                let modules = app.around.outside[11].clone();
+                app.around.outside = (0..number).map(|n| Place { subject: Subject::Folder(format!("/home/ada/Projets/{n}/node_modules").into()), ..modules.clone() }).collect();
+                app.outside.limit = limit;
+                app.outside.chosen = app.rebuildable();
+                let mut driver = Driver::new(app, DESIGN);
+                let start = std::time::Instant::now();
+                for _ in 0..10 { driver.redraw(); }
+                eprintln!("{number} places, {limit} drawn: {:?}", start.elapsed() / 10);
+            }
+        }
+        let mut history = History::default();
+        let first: jiff::Timestamp = "2026-12-01T12:00:00Z".parse().unwrap();
+        for day in 0..1826i64 {
+            let mut copy = Copy::default();
+            for n in 0..50 { copy.folders.push(FolderCount { path: format!("/mnt/Jeux/SteamLibrary/steamapps/compatdata/{n}/pfx/drive_c/users"), files: 9, bytes: 9, game: (n > 4).then(|| format!("Game {n}")) }); }
+            history.add(entry("d", Task::Copy, first + jiff::SignedDuration::from_hours(24 * day), Outcome::Copied(copy)));
+        }
+        let json = serde_json::to_vec_pretty(&history).unwrap();
+        let start = std::time::Instant::now();
+        let _: History = serde_json::from_slice(&json).unwrap();
+        eprintln!("history {} bytes, read in {:?}", json.len(), start.elapsed());
+    });
+}
