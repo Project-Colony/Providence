@@ -1663,6 +1663,16 @@ fn making_room(shots: &Shots) {
         status.cleaning = cleaning;
     }
     shots.of("112e-room-held", app);
+    let mut history = sample::history();
+    let at = sample::now().timestamp();
+    let cleaned = Outcome::Cleaned {
+        copies: 338,
+        bytes: Some(41_300_000_000),
+    };
+    history.add(entry("games", Task::Cleaning, at, cleaned));
+    let mut app = sample::app(status(settings(), history));
+    app.home.panel = Panel::Proof;
+    shots.of("113b-room-made", app);
     let mut app = of_the_design();
     app.activity = running(Task::Cleaning, 0.0);
     shots.of("113-room-runs", app);

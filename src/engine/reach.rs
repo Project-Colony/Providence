@@ -13,6 +13,11 @@ use serde::{Deserialize, Serialize};
 
 /// Why the copies of a destination do not answer.
 pub fn why_absent(destination: &Destination) -> Failure {
+    if destination.address.server().is_some() {
+        return Failure::ServerAway {
+            detail: String::new(),
+        };
+    }
     let volume = destination.volume.as_ref();
     match volume.map(|volume| Devices::default().standing(volume)) {
         Some(Standing::Plugged) => Failure::NotMounted,

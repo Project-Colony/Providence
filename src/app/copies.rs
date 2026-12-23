@@ -4,6 +4,7 @@
 use super::{App, Message, Notice, Page, pick};
 use crate::background;
 use crate::engine::catalogue;
+use crate::engine::cleaning::Agreed;
 use crate::engine::exclusion::Exclusion;
 use crate::engine::repository::path_on_disk;
 use crate::engine::restic::Restic;
@@ -190,6 +191,11 @@ impl App {
             }
             CopiesMessage::RemoveForGood(id) => {
                 self.copies.removing = None;
+                if let Some(places) = &self.places
+                    && let Err(error) = Agreed::remove(places, &id)
+                {
+                    tracing::warn!("cannot forget what was to be removed: {error}");
+                }
                 // The password stays in the keyring: the copies stay on the
                 // disk, and nothing else on this computer opens them.
                 let saved =
