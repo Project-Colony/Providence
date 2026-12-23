@@ -13,7 +13,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
          \x20         Le minuteur installé par {name} la lance toutes les heures.\n\
          \x20 status  Afficher l’état en JSON. Code de sortie\u{a0}: 0 à jour, 10 en attente,\n\
          \x20         11 en retard, 12 en échec, 13 pas configuré, 14 à jour sans tous\n\
-         \x20         les fichiers, 1 impossible à dire\n\n\
+         \x20         les fichiers, 1 impossible à dire\n\
+         \x20 show CHEMIN  Ouvrir la fenêtre sur les versions d’un fichier, ou sur un dossier\n\n\
          Options\u{a0}:\n\
          \x20 -h, --help     Afficher cette aide et quitter\n\
          \x20 -V, --version  Afficher la version et quitter",
@@ -593,7 +594,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_close", "fermer ce qui est devant"),
     (
         "key_names",
-        "Tab, Maj+Tab|Espace|Entrée|Retour arrière|Gauche, Droite|Page précédente, suivante|Début, Fin|Ctrl+B|Ctrl+R|Ctrl+I|Ctrl+,|F5|Échap",
+        "Tab, Maj+Tab|Espace|Entrée|Retour arrière|Gauche, Droite|Page précédente, suivante|Début, Fin|Ctrl+B|Ctrl+R|Ctrl+I|Ctrl+,|F5|Lettres, Ctrl+F|H|Entrée|Ctrl+Z|Échap",
     ),
     // What went wrong, and what to do about it
     (
@@ -1437,4 +1438,265 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "La copie est faite. Les noms de ses fichiers s’ajoutent à la recherche.",
     ),
     ("word_listing", "Liste en cours"),
+    // The day under the axis
+    ("day_is", "{day}\u{a0}:"),
+    ("day_added_one", "{n} fichier ajouté"),
+    ("day_added_many", "{n} fichiers ajoutés"),
+    ("day_changed_one", "{n} modifié"),
+    ("day_changed_many", "{n} modifiés"),
+    ("day_removed_one", "{n} supprimé"),
+    ("day_removed_many", "{n} supprimés"),
+    ("day_since", "depuis la copie du {day}"),
+    (
+        "day_asks",
+        "{day}\u{a0}: comparaison avec la copie précédente",
+    ),
+    (
+        "day_first",
+        "{day}\u{a0}: c’est la première copie, tout y est nouveau",
+    ),
+    (
+        "day_nothing",
+        "{day}\u{a0}: aucun fichier n’a changé depuis la copie précédente",
+    ),
+    ("day_only", "Cliquez pour ne voir que ces fichiers."),
+    ("day_all", "Cliquez pour revoir tous les fichiers."),
+    ("sifted_added", "Ajoutés {when}"),
+    ("sifted_changed", "Modifiés {when}"),
+    ("sifted_removed", "Supprimés {when}"),
+    ("sifted_none", "Rien ici."),
+    ("leave_out_later", "Exclure à l’avenir"),
+    (
+        "leave_out_later_what",
+        "Les prochaines copies ne le prendront plus. Celles qui sont faites le gardent.",
+    ),
+    (
+        "left_out_later_one",
+        "{n} élément exclu des prochaines copies",
+    ),
+    (
+        "left_out_later_many",
+        "{n} éléments exclus des prochaines copies",
+    ),
+    (
+        "left_out_later_todo",
+        "Vous le retrouvez sur la carte «\u{a0}Pas dans la copie\u{a0}».",
+    ),
+    // One file through time
+    ("trace_open", "Ses versions"),
+    ("trace_title", "{name}, {versions}"),
+    ("trace_versions_one", "{n} version"),
+    ("trace_versions_many", "{n} versions"),
+    (
+        "trace_reads",
+        "Recherche de ce fichier dans toutes les copies",
+    ),
+    ("trace_looks", "Lecture de cette version"),
+    ("trace_none", "Aucune copie de ce disque n’a ce fichier."),
+    (
+        "trace_no_name",
+        "Le nom de ce fichier n’est pas du texte, ses versions ne peuvent donc pas être listées. Vous pouvez quand même le récupérer.",
+    ),
+    ("trace_version", "Version {n} sur {all}\u{a0}: {size}"),
+    ("trace_last_day", "dernière copie qui l’a"),
+    ("today_missing", "N’est plus sur cet ordinateur."),
+    ("today_same", "Aujourd’hui\u{a0}: identique."),
+    (
+        "today_different",
+        "Aujourd’hui\u{a0}: différent, {size}, {when}.",
+    ),
+    (
+        "today_different_size",
+        "Aujourd’hui\u{a0}: différent, {size}.",
+    ),
+    (
+        "today_unreadable",
+        "Celui d’aujourd’hui ne peut pas être lu.",
+    ),
+    ("moment", "{day} à {time}"),
+    ("look_larger", "Agrandir"),
+    ("look_smaller", "Réduire"),
+    ("look_only_old", "- disparu depuis cette version"),
+    ("look_only_today", "+ ajouté depuis"),
+    ("look_skipped_one", "{n} ligne identique"),
+    ("look_skipped_many", "{n} lignes identiques"),
+    (
+        "look_cut",
+        "La suite n’est pas affichée. Récupérez le fichier pour tout lire.",
+    ),
+    ("look_empty", "Cette version est vide."),
+    (
+        "look_unknown",
+        "Pas d’aperçu pour ce genre de fichier, ou il est trop gros.",
+    ),
+    ("look_old", "cette version, {width} × {height}"),
+    ("look_today", "aujourd’hui, {width} × {height}"),
+    // The search over all dates
+    ("search", "Rechercher"),
+    (
+        "search_what",
+        "Cherchez un nom dans toutes les copies, quelle que soit leur date. Vous pouvez aussi le taper directement.",
+    ),
+    ("search_hint", "Une partie du nom"),
+    (
+        "search_type",
+        "Tapez une partie du nom d’un fichier ou d’un dossier. Plusieurs mots précisent la recherche, le nom d’un dossier aussi.",
+    ),
+    ("search_found_one", "{n} nom trouvé"),
+    ("search_found_many", "{n} noms trouvés"),
+    (
+        "search_found_cut",
+        "les {n} premiers noms, précisez pour en voir moins",
+    ),
+    ("search_until", "jusqu’à la copie du {day}"),
+    (
+        "search_none",
+        "Aucun nom ne contient «\u{a0}{text}\u{a0}» dans vos copies.",
+    ),
+    (
+        "search_choose",
+        "cliquez sur un nom pour voir les jours où il existait, double-cliquez pour ouvrir son dossier",
+    ),
+    ("search_seen", "vu le {day}"),
+    ("search_here", "encore ici"),
+    (
+        "search_gone_what",
+        "N’est plus sur cet ordinateur. Vu pour la dernière fois dans la copie du {day}.",
+    ),
+    ("search_here_what", "Toujours sur cet ordinateur."),
+    (
+        "search_not_ready",
+        "Recherche en préparation. Les noms de vos fichiers sont listés après la prochaine copie. Vous pouvez récupérer vos fichiers sans elle.",
+    ),
+    ("search_prepare", "La préparer maintenant"),
+    (
+        "search_is_off",
+        "La recherche est désactivée. Elle garde sur cet ordinateur la liste des noms de tous vos fichiers copiés.",
+    ),
+    ("search_switch_on", "L’activer"),
+    ("section_search", "Recherche"),
+    (
+        "search_desc",
+        "La recherche retrouve un fichier à n’importe quelle date, même supprimé depuis longtemps. Pour cela, Providence garde sur cet ordinateur les noms de tous les fichiers copiés, sans les chiffrer, lisibles par vous seul. Désactivée, la liste est supprimée. Récupérer des fichiers n’en a jamais besoin.",
+    ),
+    ("search_on", "Garder la liste des noms"),
+    ("search_on_what", "Elle est mise à jour après chaque copie."),
+    ("search_size", "La liste occupe {size} en ce moment."),
+    // Files back in their place
+    ("put_in_place_one", "à sa place"),
+    ("put_in_place_many", "à leur place"),
+    (
+        "put_in_place_what",
+        "Retourne où il était. Ce qui manque revient. Si quelque chose n’est plus pareil aujourd’hui, la question vous est posée avant. Les fichiers qui n’existent qu’aujourd’hui ne sont pas touchés.",
+    ),
+    ("put_goes", "Remise en place"),
+    ("put_came_one", "{n} fichier remis à sa place"),
+    ("put_came_many", "{n} fichiers remis à leur place"),
+    ("put_replaced_one", "{n} remplacé"),
+    ("put_replaced_many", "{n} remplacés"),
+    ("put_beside_one", "{n} ancienne version posée à côté"),
+    ("put_beside_many", "{n} anciennes versions posées à côté"),
+    ("put_same_one", "{n} était déjà identique"),
+    ("put_same_many", "{n} étaient déjà identiques"),
+    ("put_skipped_one", "{n} laissé tel quel"),
+    ("put_skipped_many", "{n} laissés tels quels"),
+    ("put_undo", "Annuler"),
+    ("put_undo_last", "Annuler la dernière remise en place"),
+    ("put_undone_one", "{n} fichier est comme avant"),
+    ("put_undone_many", "{n} fichiers sont comme avant"),
+    (
+        "put_undone_not_one",
+        "{n} fichier a changé depuis, ou a quitté la corbeille. Il reste tel quel.",
+    ),
+    (
+        "put_undone_not_many",
+        "{n} fichiers ont changé depuis, ou ont quitté la corbeille. Ils restent tels quels.",
+    ),
+    ("put_given_up", "Rien n’a été remis en place."),
+    (
+        "put_changed_meanwhile",
+        "Quelque chose a changé sur le disque pendant que vous répondiez. Répondez de nouveau pour ceux-ci.",
+    ),
+    (
+        "put_failed_one",
+        "{n} élément n’a pas pu être remis à sa place",
+    ),
+    (
+        "put_failed_many",
+        "{n} éléments n’ont pas pu être remis à leur place",
+    ),
+    ("put_failed_kept", "Ce qui est revenu est dans {folder}."),
+    (
+        "put_failed_todo",
+        "C’est toujours dans les copies. Récupérez-le dans un nouveau dossier.",
+    ),
+    ("put_without_bin", "Les deux versions sont gardées"),
+    (
+        "put_without_bin_todo",
+        "Ce disque n’a pas de corbeille pour les fichiers d’aujourd’hui, donc rien n’a été remplacé.",
+    ),
+    ("put_ask_one", "{n} fichier n’est plus le même aujourd’hui"),
+    (
+        "put_ask_many",
+        "{n} fichiers ne sont plus les mêmes aujourd’hui",
+    ),
+    ("put_ask_again_one", "{n} fichier a changé entre-temps"),
+    ("put_ask_again_many", "{n} fichiers ont changé entre-temps"),
+    (
+        "put_ask_what",
+        "Rien n’a encore été touché. Gardée à côté, l’ancienne version prend la date de sa copie dans son nom. Remplacé, le fichier d’aujourd’hui va à la corbeille.",
+    ),
+    (
+        "put_ask_what_no_bin",
+        "Rien n’a encore été touché. Gardée à côté, l’ancienne version prend la date de sa copie dans son nom.",
+    ),
+    ("put_for_all", "Pour tous\u{a0}:"),
+    ("put_keep_both", "Garder les deux"),
+    (
+        "put_keep_both_what",
+        "Le fichier d’aujourd’hui reste en place, et l’ancienne version est posée à côté.",
+    ),
+    ("put_replace", "Remplacer"),
+    (
+        "put_replace_what",
+        "L’ancienne version prend la place du fichier d’aujourd’hui, qui va à la corbeille.",
+    ),
+    ("put_skip", "Passer"),
+    (
+        "put_skip_what",
+        "Le fichier d’aujourd’hui reste comme il est.",
+    ),
+    ("put_go", "Continuer"),
+    ("put_nothing", "Ne rien remettre"),
+    ("put_old", "Dans la copie"),
+    ("put_today", "Aujourd’hui"),
+    // providence show
+    ("show_nowhere", "Aucune copie n’a {name}"),
+    (
+        "show_no_disk",
+        "Aucun disque avec vos copies ne répond. Branchez-en un, puis recommencez.",
+    ),
+    (
+        "show_not_chosen",
+        "Il n’est dans aucun des dossiers choisis. La carte «\u{a0}Pas dans la copie\u{a0}» permet d’ajouter le sien.",
+    ),
+    (
+        "show_left_out",
+        "Votre règle «\u{a0}{rule}\u{a0}» le laisse de côté.",
+    ),
+    (
+        "show_in_cache",
+        "Il est dans {folder}, un cache laissé de côté.",
+    ),
+    (
+        "show_too_new",
+        "Il est peut-être plus récent que la dernière copie. La prochaine le prendra.",
+    ),
+    ("keys_type", "chercher un nom à n’importe quelle date"),
+    ("keys_versions", "les versions du fichier choisi"),
+    (
+        "keys_day",
+        "sur la poignée\u{a0}: ce que cette copie a changé",
+    ),
+    ("keys_undo", "annuler la dernière remise en place"),
 ];

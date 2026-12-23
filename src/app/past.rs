@@ -7,7 +7,7 @@ use crate::ui::strip::{self, Tone};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{ToSpan, ZonedDateTime};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, Default)]
 pub struct Past {
@@ -44,6 +44,45 @@ impl Past {
         };
         past.choose_last();
         past
+    }
+
+    /// Forgets all other copies, and shows the sizes given for these.
+    pub(super) fn keep_only(&mut self, stops: &HashMap<String, u64>) {
+        for day in self.days.values_mut() {
+            day.copies.retain(|copy| stops.contains_key(&copy.snapshot));
+            for copy in &mut day.copies {
+                copy.added_bytes = stops[&copy.snapshot];
+            }
+            // What else happened that day is about other files.
+            *day = Day {
+                copies: std::mem::take(&mut day.copies)
+                    .into_iter()
+                    .map(DayCopy::without_trouble)
+                    .collect(),
+                ..Day::default()
+            };
+        }
+        if let Some(first) = self.first {
+            let last = self.days.keys().next_back().copied().unwrap_or(self.today);
+            self.bars = bars(&self.days, first, last.max(self.today));
+        }
+        self.choose_last();
+    }
+
+    /// For each bar, whether one of these copies was made that day.
+    pub fn bars_with(&self, copies: &HashSet<&str>) -> Vec<bool> {
+        let has = |copy: &DayCopy| {
+            copies.contains(copy.snapshot.as_str()) || copies.contains(copy.recorded.as_str())
+        };
+        let mut lit = vec![false; self.bars.len()];
+        for (date, day) in &self.days {
+            if day.copies.iter().any(has)
+                && let Some(bar) = self.bar_of(*date).and_then(|bar| lit.get_mut(bar))
+            {
+                *bar = true;
+            }
+        }
+        lit
     }
 
     /// The same copy as in `before`, or the closest day when it is not among
@@ -130,9 +169,14 @@ impl Past {
         self.chosen = first;
     }
 
+    /// The day of the newest copy.
+    pub fn last_date(&self) -> Option<Date> {
+        self.last().map(|(date, _)| date)
+    }
+
     /// Goes to a copy with this number, if there is one.
     pub fn choose_copy(&mut self, snapshot: &str) {
-        let is_it = |copy: &DayCopy| copy.snapshot == snapshot || copy.recorded == snapshot;
+        let is_it = |copy: &DayCopy| copy.is(snapshot);
         let found = self
             .days
             .iter()

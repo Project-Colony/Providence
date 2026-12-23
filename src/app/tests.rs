@@ -200,8 +200,8 @@ fn the_keyboard_works_in_the_parts_colony_ui_draws() {
         let mut driver = Driver::new(of_the_design(), Size::new(1160.0, 760.0));
         driver.send(Message::TogglePreferences);
 
-        // Five controls in the banner, five categories, five sections.
-        assert_eq!(driver.stops().0.len(), 15);
+        // Five controls in the banner, five categories, six sections.
+        assert_eq!(driver.stops().0.len(), 16);
         tab_to(&mut driver, "Accessibility");
         driver.key(Named::Enter);
         assert_eq!(driver.app.category, 2);
@@ -765,7 +765,7 @@ fn an_old_version_comes_back_with_what_to_do_next() {
             path: "/home/ada/Projets/LICENSE".into(),
         });
         // Without an engine the restore did not start.
-        driver.app.home.rescue = home::Rescue::Counting(Default::default());
+        driver.app.home.rescue = rescue::Rescue::Counting(Default::default());
         let done = crate::engine::restore::Restored {
             folder: "/home/ada/back".into(),
             files: 1,
@@ -949,7 +949,7 @@ fn a_disk_that_appears_is_copied_to_once_a_day() {
 #[test]
 fn a_ticked_folder_out_of_sight_is_counted() {
     with_globals(|| {
-        let mut driver = Driver::new(of_the_design(), Size::new(520.0, 660.0));
+        let mut driver = Driver::new(of_the_design(), Size::new(520.0, 690.0));
         assert!(driver.find("3 more folders, 1 ticked").is_some());
     });
 }
@@ -1003,12 +1003,142 @@ fn closing_the_window_stops_a_restore_first() {
     with_globals(|| {
         let mut app = of_the_design();
         let cancel = crate::engine::restic::Cancel::default();
-        app.home.rescue = home::Rescue::Counting(cancel.clone());
+        app.home.rescue = rescue::Rescue::Counting(cancel.clone());
         let mut driver = Driver::new(app, DESIGN);
 
         driver.send(Message::Close(window::Id::unique()));
         assert!(cancel.is_stopped());
         assert!(driver.app.home.is_rescuing(), "it waits for the cleaning");
+    });
+}
+
+fn type_letter(driver: &mut Driver, letter: &str) {
+    let key = Key::Character(letter.into());
+    driver.key_with(key, Modifiers::empty(), Some(letter));
+}
+
+#[test]
+fn a_letter_begins_a_search_and_escape_ends_it() {
+    with_globals(|| {
+        let mut app = of_the_design();
+        app.home.ticks.clear();
+        let mut driver = Driver::new(app, DESIGN);
+        let text = |driver: &Driver| driver.app.home.search.as_ref().map(|one| one.text.clone());
+        type_letter(&mut driver, "h");
+        type_letter(&mut driver, "é");
+        assert_eq!(
+            text(&driver).as_deref(),
+            Some("hé"),
+            "the field has the focus"
+        );
+        driver.key(Named::Escape);
+        assert_eq!(text(&driver), None, "at once, and not after a second one");
+
+        // With one file chosen, H is about its versions.
+        let mut app = sample::searched("rapport");
+        app.home.past.choose_last();
+        let mut driver = Driver::new(app, DESIGN);
+        driver.key(Named::ArrowDown);
+        driver.key(Named::Space);
+        assert_eq!(chosen(&driver), "2026-12-11", "the last day it existed");
+        assert_eq!(
+            driver.app.ticked_file().as_deref(),
+            Some("/home/ada/Documents/rapport final.odt")
+        );
+        let lit = driver.app.lit_days().unwrap();
+        assert_eq!(lit.iter().filter(|day| **day).count(), 33);
+        // On a day without it, it cannot be taken back.
+        driver.key(Named::End);
+        assert!(driver.app.home.ticks.is_empty());
+        driver.key(Named::Home);
+        driver.click_on("rapport.odt");
+        assert_eq!(chosen(&driver), "2026-10-20", "it existed on this day");
+
+        ctrl(&mut driver, ",");
+        type_letter(&mut driver, "x");
+        assert_eq!(
+            text(&driver).as_deref(),
+            Some("rapport"),
+            "Preferences are in front"
+        );
+    });
+}
+
+#[test]
+fn what_a_day_changed_filters_the_folders() {
+    with_globals(|| {
+        let mut app = of_the_design();
+        app.home.ticks.clear();
+        sample::know_the_day(&mut app);
+        app.home.day.is_open = false;
+        let mut driver = Driver::new(app, DESIGN);
+        assert!(driver.find("2 removed").is_none());
+        // The bar of the day itself, then the line under it.
+        driver.click(Point::new(938.0, 470.0));
+        driver.send(Message::Day(DayMessage::Ask));
+        driver.click_on("7 files added");
+        assert!(driver.find("Added on 12 December").is_some());
+        assert!(driver.find("Musique").is_none(), "nothing was added there");
+        driver.click_on("Projets");
+        driver.click_on("Projets");
+        let large = driver.find("vm.qcow2").unwrap();
+        assert!(
+            large.x < driver.find("site").unwrap().x,
+            "the largest first"
+        );
+        driver.click_on("vm.qcow2");
+        assert!(driver.find("Leave out from now on").is_some());
+
+        // What went is in the copy of the day before.
+        driver.click_on("2 removed");
+        assert!(driver.app.home.ticks.is_empty());
+        let source = driver.app.source().unwrap();
+        assert_eq!(
+            (source.0.as_str(), source.1),
+            ("copy52", date("2026-12-11"))
+        );
+        driver.key(Named::Escape);
+        assert!(driver.find("Musique").is_some());
+        assert!(driver.find("2 removed").is_some());
+        driver.key(Named::Escape);
+        assert!(driver.find("2 removed").is_none());
+    });
+}
+
+#[test]
+fn the_question_is_answered_with_the_keyboard() {
+    with_globals(|| {
+        use crate::engine::put_back::Choice;
+        let mut app = of_the_design();
+        app.home.rescue = rescue::Rescue::Asking(Box::new(sample::question(3)));
+        let mut driver = Driver::new(app, DESIGN);
+        let choices = |driver: &Driver| match &driver.app.home.rescue {
+            rescue::Rescue::Asking(prepared) => prepared
+                .conflicts
+                .iter()
+                .map(|one| one.choice)
+                .collect::<Vec<_>>(),
+            other => panic!("the question is over: {other:?}"),
+        };
+        assert_eq!(
+            choices(&driver),
+            [Choice::KeepBoth; 3],
+            "the careful answer"
+        );
+        tab_to(&mut driver, "Replace");
+        driver.key(Named::Space);
+        assert_eq!(choices(&driver), [Choice::Replace; 3]);
+        driver.send(PutBackMessage::Choose(1, Choice::Skip));
+        assert_eq!(
+            choices(&driver),
+            [Choice::Replace, Choice::Skip, Choice::Replace]
+        );
+        driver.key(Named::ArrowLeft);
+        assert_eq!(
+            chosen(&driver),
+            "2026-12-12",
+            "the date waits for the answer"
+        );
     });
 }
 
@@ -1098,7 +1228,7 @@ mod with_restic {
             driver.send(HomeMessage::Into(Some(root.clone())));
             driver.click_on("Restore 1 file");
             assert!(driver.find("1 file back and read again").is_some());
-            let home::Rescue::Done(done) = &driver.app.home.rescue else {
+            let rescue::Rescue::Done(done) = &driver.app.home.rescue else {
                 panic!("the restore did not finish");
             };
             let back = fs::read_to_string(done.folder.join("list.txt")).unwrap();
@@ -1156,6 +1286,164 @@ mod with_restic {
                 files.join("2026").to_string_lossy().into_owned(),
             ));
             assert!(driver.find("The disk is not there").is_some());
+        });
+    }
+
+    /// A disk that is set up, and the folder it receives.
+    fn set_up(root: &std::path::Path) -> (Places, PathBuf) {
+        use crate::engine::restic::Cancel;
+        use crate::engine::setup;
+        let places = Places::inside(root.join("providence"));
+        let files = root.join("Letters");
+        fs::create_dir(root.join("disk")).unwrap();
+        let mut settings = Settings {
+            folders: vec![files.clone()],
+            ..Settings::default()
+        };
+        let disk = DiskKind::AlwaysPlugged;
+        let mut one = setup::destination("Blue".into(), root.join("disk/copies"), disk).unwrap();
+        let number = setup::create_repository(&places, &settings, &one, &Cancel::default());
+        one.repository = Some(number.unwrap());
+        one.sheet_confirmed = true;
+        settings.destinations.push(one);
+        settings.save(&places).unwrap();
+        (places, files)
+    }
+
+    fn copy(places: &Places) {
+        use crate::engine::request;
+        let settings = Settings::load(places).unwrap();
+        let id = &settings.destinations[0].id;
+        request::ask(places, id, Request::Do(Job::Copy)).unwrap();
+        let session = Session {
+            notify: &|_| Ok(()),
+            is_playing: &|| false,
+        };
+        run::run(places, session).unwrap();
+    }
+
+    #[test]
+    fn the_timeline_answers_and_files_go_back_in_place() {
+        keyring_core::set_default_store(keyring_core::mock::Store::new().unwrap());
+        with_globals(|| {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path().canonicalize().unwrap();
+            let files = root.join("Letters");
+            fs::create_dir_all(files.join("old")).unwrap();
+            let write = |name: &str, text: &str| fs::write(files.join(name), text).unwrap();
+            let read = |name: &str| fs::read_to_string(files.join(name)).unwrap();
+            write("dear.txt", "dear reader\nfirst line\n");
+            write("old/lost.txt", "do not lose me");
+            let (places, _) = set_up(&root);
+            copy(&places);
+            write("dear.txt", "dear reader\nsecond line, longer\n");
+            fs::remove_file(files.join("old/lost.txt")).unwrap();
+            write("film.mkv", &"x".repeat(5000));
+            copy(&places);
+            write("dear.txt", "today");
+
+            let app = App {
+                places: Some(places.clone()),
+                ..App::default()
+            };
+            let mut driver = Driver::new(app, Size::new(1160.0, 760.0));
+            driver.send(Message::Minute);
+
+            // What the last copy changed.
+            driver.send(DayMessage::Ask);
+            assert!(driver.find("1 file added").is_some());
+            driver.click_on("1 removed");
+            driver.click_on("Letters");
+            driver.click_on("Letters");
+            driver.click_on("old");
+            driver.click_on("old");
+            driver.click_on("lost.txt");
+            driver.click_on("in its place");
+            driver.click_on("Restore 1 file");
+            assert!(driver.find("1 file back in its place").is_some());
+            assert_eq!(read("old/lost.txt"), "do not lose me");
+            ctrl(&mut driver, "z");
+            assert!(!files.join("old/lost.txt").exists());
+            assert!(driver.find("1 file is as it was before").is_some());
+
+            // The large film leaves the copies to come.
+            driver.click_on("1 file added");
+            driver.click_on("Letters");
+            driver.click_on("Letters");
+            driver.click_on("film.mkv");
+            driver.click_on("Leave out from now on");
+            let rules = Settings::load(&places).unwrap().exclusions;
+            assert!(rules[0].covers(&files.join("film.mkv")));
+            driver.send(DayMessage::Close);
+
+            // The search finds the lost file, and its versions follow.
+            for letter in ["l", "o", "s", "t"] {
+                type_letter(&mut driver, letter);
+            }
+            driver.click_on("lost.txt");
+            assert!(driver.app.chosen_result().is_some_and(|hit| hit.is_gone));
+            driver.send(TraceMessage::Open);
+            assert!(driver.find("lost.txt, 1 version").is_some());
+            assert!(driver.find("do not lose me").is_some());
+            driver.key(Named::Escape);
+            driver.key(Named::Escape);
+            assert!(driver.app.home.search.is_none(), "{:?}", driver.app.notice);
+
+            // providence show, from another program.
+            driver.app.to_show = Some(files.join("dear.txt"));
+            let shown = driver.app.show_file();
+            driver.carry_out(shown);
+            assert!(driver.find("dear.txt, 2 versions").is_some());
+            assert!(driver.find("second line, longer").is_some());
+            driver.key(Named::ArrowLeft);
+            assert!(driver.find("first line").is_some());
+            let bars = &driver.app.home.past.bars;
+            assert_eq!(bars.iter().filter(|day| day.height.is_some()).count(), 1);
+
+            // Its first version, while the file of today is another one.
+            driver.click_on("Restore 1 file");
+            assert!(driver.find("1 file is not the same today").is_some());
+            assert_eq!(read("dear.txt"), "today", "nothing before the answer");
+            driver.click_on("Replace");
+            driver.click_on("Continue");
+            assert_eq!(read("dear.txt"), "dear reader\nfirst line\n");
+            let bin = places.bin().join("files/dear.txt");
+            assert_eq!(fs::read_to_string(&bin).unwrap(), "today");
+            driver.click_on("Undo");
+            assert_eq!(read("dear.txt"), "today");
+            assert!(!bin.exists());
+
+            // Giving up leaves no trace.
+            driver.send(TraceMessage::Close);
+            driver.send(HomeMessage::GoTo(None));
+            driver.click_on("Letters");
+            driver.click_on("Restore 1 folder");
+            driver.click_on("Put nothing back");
+            assert!(driver.find("Nothing was put back").is_some());
+            assert!(fs::read_dir(&root).unwrap().all(|one| {
+                let name = one.unwrap().file_name();
+                !name.to_string_lossy().starts_with(".providence")
+            }));
+
+            // A file no copy has, with the reason.
+            driver.app.to_show = Some(files.join("film.mkv.part"));
+            let shown = driver.app.show_file();
+            driver.carry_out(shown);
+            let notice = driver.app.notice.as_ref().unwrap();
+            assert_eq!(notice.what, "No copy has film.mkv.part");
+            assert!(
+                notice
+                    .todo
+                    .as_ref()
+                    .is_some_and(|why| why.contains("newer"))
+            );
+
+            // Without the search, no list stays on the disk.
+            assert!(places.catalogues().exists());
+            driver.send(CopiesMessage::Search(false));
+            assert!(!places.catalogues().exists());
+            type_letter(&mut driver, "a");
+            assert!(driver.find("The search is switched off").is_some());
         });
     }
 }

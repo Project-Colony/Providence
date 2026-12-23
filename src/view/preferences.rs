@@ -26,6 +26,7 @@ const FOLDERS: &str = "folders";
 const LEFT_OUT: &str = "left_out";
 const DESTINATIONS: &str = "destinations";
 const SCHEDULE: &str = "schedule";
+const SEARCH: &str = "search";
 const RESTIC: &str = "restic";
 
 /// The rank of the Copies category.
@@ -137,6 +138,9 @@ fn copies<'a>(app: &'a App, look: &Look, narrow: bool) -> Element<'a, Message> {
         ))
         .push(section(app, look, SCHEDULE, t("section_schedule"), || {
             schedule(app, look, settings)
+        }))
+        .push(section(app, look, SEARCH, t("section_search"), || {
+            search(app, look, settings)
         }))
         .push(section(app, look, RESTIC, t("section_restic"), || {
             restic(app, look, settings)
@@ -420,6 +424,15 @@ fn schedule<'a>(app: &App, look: &Look, settings: &Settings) -> Element<'a, Mess
         .into()
 }
 
+fn search<'a>(app: &App, look: &Look, settings: &Settings) -> Element<'a, Message> {
+    let message = CopiesMessage::Search(!settings.search).into();
+    let toggle = pieces::switch(look, "search_on", settings.search, message);
+    let bytes = app.around.names_size;
+    let size = (settings.search && bytes > 0)
+        .then(|| line(look, &t_with("search_size", &[("size", &size_of(bytes))])));
+    body(look, t("search_desc")).push(toggle).push(size).into()
+}
+
 fn restic<'a>(app: &'a App, look: &Look, settings: &Settings) -> Element<'a, Message> {
     let found: Element<'a, Message> = match &app.copies.restic {
         None => line(look, t("restic_looks")),
@@ -517,7 +530,7 @@ fn about<'a>(app: &App, look: &Look) -> Element<'a, Message> {
 
 /// Every key, in two columns.
 fn keys<'a>(look: &Look) -> Element<'a, Message> {
-    const DO: [&str; 13] = [
+    const DO: [&str; 17] = [
         "keys_tab",
         "keys_space",
         "keys_enter",
@@ -530,6 +543,10 @@ fn keys<'a>(look: &Look) -> Element<'a, Message> {
         "keys_facts",
         "keys_preferences",
         "keys_again",
+        "keys_type",
+        "keys_versions",
+        "keys_day",
+        "keys_undo",
         "keys_close",
     ];
     let color = look.text_in(look.heading, look.ground);

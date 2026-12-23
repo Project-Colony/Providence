@@ -1,9 +1,15 @@
 //! The main screen: the folders of a date, what is ticked, and the restore.
 
+use super::day::{Answer, DayView};
 use super::past::{self, Past};
+use super::put_back::{ASKED, PutBackMessage};
+use super::rescue::Rescue;
+use super::search::Search;
 use super::ticks::{Tick, Ticks};
+use super::trace::Trace;
 use super::{App, Message, Notice, outside::OutsideMessage, pick};
 use crate::background::{self, Event};
+use crate::engine::difference::Change;
 use crate::engine::history::{FolderCount, History, Outcome, Task as Job};
 use crate::engine::messages::Snapshot;
 use crate::engine::presence::Presence;
@@ -13,15 +19,14 @@ use crate::engine::reading::Reading;
 use crate::engine::repository::{self, Node, NodeKind, Repository, is_inside, parent};
 use crate::engine::request::Request;
 use crate::engine::restic::Cancel;
-use crate::engine::restore::{self, Order, Restored, Unfinished};
+use crate::engine::restore::{Restored, Unfinished};
 use crate::engine::settings::{Destination, Settings};
 use crate::engine::timeline::Source;
 use crate::engine::volume::{Standing, Volume};
 use crate::engine::{Failure, Places, disk, files, request, run, steam, udisks};
 use crate::i18n::{t, t_with};
 use crate::ui::focus;
-use crate::wording::date;
-use crate::wording::state::{Mood, folder_name, last_name, lower_first, timer_is_dead};
+use crate::wording::state::{Mood, folder_name, last_name, lower_first};
 use iced::advanced::widget::operation::scrollable::AbsoluteOffset;
 use iced::time::Instant;
 use iced::widget::operation;
@@ -32,7 +37,7 @@ use std::path::PathBuf;
 
 /// The cards drawn at once. A folder can hold a hundred thousand files, and
 /// each card costs a little at each frame.
-const PAGE: usize = 240;
+pub(super) const PAGE: usize = 240;
 /// The rows of cards of a window so small that everything scrolls together:
 /// the button and the timeline must not be a hundred rows away.
 const ROWS: usize = 3;
@@ -53,15 +58,28 @@ pub struct Home {
     counts: HashMap<String, Vec<FolderCount>>,
     /// The copy whose files are being counted.
     counting: Option<String>,
+    /// How many repositories are being read.
+    pub(super) reading: usize,
     /// The user heard that the repository cannot be read. Once is enough: what
     /// the history knows is on the screen all the same.
     told: bool,
     pub ticks: Ticks,
     /// The open folder was reached with the keyboard.
-    focus_cards: bool,
+    pub(super) focus_cards: bool,
     /// Where the restored folder will appear.
     pub into: Option<PathBuf>,
+    /// Put what is ticked where it was, and not into a new folder.
+    pub in_place: bool,
     pub rescue: Rescue,
+    /// How many files of the question about them are drawn.
+    pub asked_files: usize,
+    /// The last files that were put back can be taken away again.
+    pub can_undo: bool,
+    /// What the copies changed, day by day.
+    pub day: DayView,
+    /// The one file whose versions are on the timeline.
+    pub trace: Option<Trace>,
+    pub search: Option<Search>,
     /// The window to close when the restore has stopped.
     pub(super) closing: Option<window::Id>,
     /// The repositories changed, or may have.
@@ -80,7 +98,7 @@ pub struct Home {
     /// What the user asked for, until its result is known.
     pub(super) awaited: Option<Awaited>,
     /// The file whose old version is on its way back, as a path in the copy.
-    taking_back: Option<String>,
+    pub(super) taking_back: Option<String>,
     /// The disk the system is mounting, by id.
     pub mounting: Option<String>,
     /// How many times the user asked for more names of unread files.
@@ -118,11 +136,18 @@ impl Default for Home {
             listings: HashMap::new(),
             counts: HashMap::new(),
             counting: None,
+            reading: 0,
             told: false,
             ticks: Ticks::default(),
             focus_cards: false,
             into: None,
+            in_place: false,
             rescue: Rescue::Idle,
+            asked_files: ASKED,
+            can_undo: false,
+            day: DayView::default(),
+            trace: None,
+            search: None,
             closing: None,
             stale: false,
             limit: PAGE,
@@ -148,6 +173,8 @@ pub enum Panel {
     Proof,
     /// What is not in the copies.
     Outside,
+    /// An old version of a file, as large as the window.
+    Look,
     /// The recovery sheet of a destination.
     Sheet,
     /// Its password, asked from the paper.
@@ -159,17 +186,6 @@ pub enum Listing {
     Loading,
     Ready(Vec<Node>),
     Failed(Failure),
-}
-
-#[derive(Debug, Default)]
-pub enum Rescue {
-    #[default]
-    Idle,
-    /// The files are counted before the first one is restored.
-    Counting(Cancel),
-    Running(Amount, Cancel),
-    Done(Restored),
-    Failed(Unfinished),
 }
 
 /// What a look into a repository brings back.
@@ -273,9 +289,25 @@ impl Root {
 }
 
 impl Home {
-    /// The number of the copy the handle is on.
-    fn snapshot(&self) -> Option<&str> {
-        self.past.copy().map(|copy| copy.snapshot.as_str())
+    /// The number of the copy the cards come from.
+    pub(super) fn snapshot(&self) -> Option<&str> {
+        let copy = self.past.copy()?;
+        let changes = self.day.changes(&copy.snapshot);
+        // The files that went are in the copy before.
+        let before = changes.filter(|_| self.day.filter == Some(Change::Removed));
+        Some(before.map_or(&copy.snapshot, |before| &before.before))
+    }
+
+    /// The same, for the destination that has this copy.
+    pub(super) fn listed_with(&self, snapshot: &str) -> &[Snapshot] {
+        let mut lists = self.snapshots.values();
+        let has = |list: &&Vec<Snapshot>| list.iter().any(|one| one.id == snapshot);
+        lists.find(has).map_or(&[], Vec::as_slice)
+    }
+
+    /// The copies the repository of a destination listed, the oldest first.
+    pub(super) fn listed(&self, destination: &str) -> &[Snapshot] {
+        self.snapshots.get(destination).map_or(&[], Vec::as_slice)
     }
 
     /// What the open folder holds on the chosen date.
@@ -298,8 +330,16 @@ impl Home {
             .insert((snapshot, folder.to_string()), listing);
     }
 
+    /// Something is open: a folder, a file, a search, or what a day changed.
+    pub(super) fn is_inside(&self) -> bool {
+        self.folder.is_some()
+            || self.trace.is_some()
+            || self.search.is_some()
+            || self.day.filter.is_some()
+    }
+
     pub fn is_rescuing(&self) -> bool {
-        matches!(self.rescue, Rescue::Counting(_) | Rescue::Running(..))
+        self.rescue.is_under_way()
     }
 }
 
@@ -438,6 +478,11 @@ impl App {
 
     /// Follows a new reading of the history. The date and the ticks stay.
     pub(super) fn refresh_past(&mut self) -> Task<Message> {
+        self.refresh_past_at(None)
+    }
+
+    /// The same, with the handle on this copy.
+    pub(super) fn refresh_past_at(&mut self, copy: Option<&str>) -> Task<Message> {
         let Some(status) = self.status() else {
             return Task::none();
         };
@@ -460,7 +505,13 @@ impl App {
             })
             .collect();
         let mut past = Past::new(&status.history, &sources, &self.now);
-        past.stay_where(&self.home.past);
+        if let Some(trace) = &self.home.trace {
+            past.keep_versions(trace);
+        }
+        match copy {
+            Some(copy) => past.choose_copy(copy),
+            None => past.stay_where(&self.home.past),
+        }
         let moved = past.copy().map(|copy| &copy.snapshot)
             != self.home.past.copy().map(|copy| &copy.snapshot);
         self.home.past = past;
@@ -493,22 +544,23 @@ impl App {
     /// Reads the list of copies in these repositories, one after the other so
     /// that a locked keyring asks once. They have the last word over the
     /// history: copies may come from another computer, or have disappeared.
-    pub(super) fn read_repositories(&self, ids: Vec<String>) -> Task<Message> {
-        ids.into_iter()
-            .filter_map(|id| Some((self.access(&id)?, id)))
-            .fold(Task::none(), |before, (access, id)| {
-                before.chain(
-                    Task::done(())
-                        .then(move |()| {
-                            let access = access.clone();
-                            background::once(move || access.look())
-                        })
-                        .map(move |result| HomeMessage::Repository(id.clone(), result).into()),
-                )
-            })
+    pub(super) fn read_repositories(&mut self, ids: Vec<String>) -> Task<Message> {
+        let ids = ids.into_iter();
+        let all: Vec<_> = ids.filter_map(|id| Some((self.access(&id)?, id))).collect();
+        self.home.reading += all.len();
+        all.into_iter().fold(Task::none(), |before, (access, id)| {
+            before.chain(
+                Task::done(())
+                    .then(move |()| {
+                        let access = access.clone();
+                        background::once(move || access.look())
+                    })
+                    .map(move |result| HomeMessage::Repository(id.clone(), result).into()),
+            )
+        })
     }
 
-    fn access(&self, id: &str) -> Option<Access> {
+    pub(super) fn access(&self, id: &str) -> Option<Access> {
         Some(Access {
             repository: self.home.repositories.get(id).cloned(),
             places: self.places.clone()?,
@@ -518,7 +570,7 @@ impl App {
     }
 
     /// [`Self::access`] to the copy the handle is on.
-    fn access_shown(&self) -> Option<Access> {
+    pub(super) fn access_shown(&self) -> Option<Access> {
         self.access(&self.shown()?.id)
     }
 
@@ -549,7 +601,7 @@ impl App {
                 destination,
                 snapshot,
                 folder,
-            } => self.see(destination, &snapshot, folder),
+            } => self.see(destination, &snapshot, Some(folder)),
             HomeMessage::MoreUnread => {
                 self.home.more_unread += 1;
                 Task::none()
@@ -570,7 +622,9 @@ impl App {
             }
             HomeMessage::GoTo(folder) => {
                 self.home.focus_cards = false;
-                self.open(folder)
+                let closed = self.close_trace();
+                self.close_search();
+                Task::batch([closed, self.open(folder)])
             }
             HomeMessage::Open(path) => {
                 self.home.focus_cards = true;
@@ -582,6 +636,16 @@ impl App {
                 } else {
                     self.toggle_panel(Panel::Outside)
                 }
+            }
+            HomeMessage::Up if self.home.trace.is_some() => self.close_trace(),
+            HomeMessage::Up if self.home.search.is_some() => {
+                self.close_search();
+                Task::none()
+            }
+            HomeMessage::Up if self.home.folder.is_none() && self.home.day.filter.is_some() => {
+                self.home.day.filter = None;
+                self.home.ticks.clear();
+                self.open(None)
             }
             HomeMessage::Up => {
                 self.home.focus_cards = true;
@@ -610,21 +674,24 @@ impl App {
                 self.home.into = path.or(self.home.into.take());
                 Task::none()
             }
-            HomeMessage::Rescue => self.start_rescue(),
+            HomeMessage::Rescue => self.press_rescue(),
             HomeMessage::TakeBack {
                 destination,
                 snapshot,
                 path,
             } => self.take_back(destination, &snapshot, path),
             HomeMessage::StopRescue => {
-                if let Rescue::Counting(cancel) | Rescue::Running(_, cancel) = &self.home.rescue {
-                    cancel.stop();
+                match &self.home.rescue {
+                    Rescue::Counting(cancel) | Rescue::Running(_, cancel) => cancel.stop(),
+                    Rescue::Asking(_) => return self.update_put_back(PutBackMessage::GiveUp),
+                    _ => {}
                 }
                 Task::none()
             }
             HomeMessage::ShowRescued => {
                 let folder = match &self.home.rescue {
                     Rescue::Done(done) => Some(done.folder.clone()),
+                    Rescue::Placed(summary) => summary.folder.clone(),
                     Rescue::Failed(unfinished) => unfinished.kept.clone(),
                     _ => None,
                 };
@@ -669,6 +736,7 @@ impl App {
                 Task::none()
             }
             HomeMessage::Repository(id, result) => {
+                self.home.reading = self.home.reading.saturating_sub(1);
                 match result {
                     Ok(looked) => {
                         self.home.snapshots.insert(id.clone(), looked.snapshots);
@@ -680,7 +748,7 @@ impl App {
                     Err(failure) => self.repository_unread(&failure),
                 }
                 let refreshed = self.refresh_past();
-                Task::batch([refreshed, self.count_files()])
+                Task::batch([refreshed, self.count_files(), self.show_file()])
             }
             HomeMessage::Counted(snapshot, result) => {
                 self.home.counting = None;
@@ -708,13 +776,7 @@ impl App {
                 self.home.listings.insert((snapshot, folder), listing);
                 self.focus_cards()
             }
-            HomeMessage::Rescued(event) => {
-                self.follow_rescue(event);
-                match self.home.closing {
-                    Some(id) if !self.home.is_rescuing() => window::close(id),
-                    _ => Task::none(),
-                }
-            }
+            HomeMessage::Rescued(event) => self.follow_rescue(event),
         }
     }
 
@@ -733,7 +795,7 @@ impl App {
     }
 
     /// The files of the date on the screen are on their way.
-    fn wait_for_rescue(&mut self) -> Task<Message> {
+    pub(super) fn wait_for_rescue(&mut self) -> Task<Message> {
         self.notice = Some(Notice::information(t("rescue_first")));
         Task::none()
     }
@@ -741,9 +803,24 @@ impl App {
     /// What a new date changes. The folders of the first level keep their tick:
     /// they are the same ones at another date. What was ticked deeper is not
     /// known to exist there.
-    fn arrive(&mut self) -> Task<Message> {
+    pub(super) fn arrive(&mut self) -> Task<Message> {
+        if self.home.trace.is_some() {
+            return self.look_at_version();
+        }
+        // The other days may not have been asked for, and then have no such cards.
+        if self.home.day.filter.is_some() {
+            self.home.ticks.clear();
+            if !matches!(self.told_day(), Some(Answer::Ready(_))) {
+                self.home.day.filter = None;
+            }
+        }
         let roots = self.roots();
+        let hit = self.chosen_result().cloned();
+        let copy = self.home.past.copy().cloned();
         let kept = |path: &str| {
+            if let (Some(hit), Some(copy)) = (&hit, &copy) {
+                return hit.path == path && hit.copies.iter().any(|one| copy.is(&one.2));
+            }
             let mut there = roots.iter().filter(|root| !root.missing);
             there.any(|root| root.path == path || root.games.iter().any(|one| one.path == path))
         };
@@ -751,6 +828,7 @@ impl App {
             self.notice = Some(Notice::information(t("ticks_lost")));
         }
 
+        self.sift();
         Task::batch([self.list(), self.count_files()])
     }
 
@@ -805,12 +883,13 @@ impl App {
         }
     }
 
-    fn open(&mut self, folder: Option<String>) -> Task<Message> {
+    pub(super) fn open(&mut self, folder: Option<String>) -> Task<Message> {
         self.home.folder = folder;
         self.home.limit = PAGE;
         self.home.rows = ROWS;
         self.home.at_end = false;
         self.forget_rescue();
+        self.sift();
         Task::batch([self.list(), self.focus_cards()])
     }
 
@@ -851,8 +930,8 @@ impl App {
         ) else {
             return Task::none();
         };
-        // The games are in the report of the copy.
-        if folder == steam::ALL {
+        // The games are in the report of the copy, and what changed is known.
+        if folder == steam::ALL || self.home.day.filter.is_some() {
             return Task::none();
         }
         let known = self
@@ -887,7 +966,7 @@ impl App {
         })
     }
 
-    fn tick(&mut self, path: &str, kind: NodeKind) {
+    pub(super) fn tick(&mut self, path: &str, kind: NodeKind) {
         if self.home.is_rescuing() {
             return;
         }
@@ -939,11 +1018,19 @@ impl App {
     }
 
     /// Shows a folder as one copy has it.
-    fn see(&mut self, destination: String, snapshot: &str, folder: String) -> Task<Message> {
+    pub(super) fn see(
+        &mut self,
+        destination: String,
+        snapshot: &str,
+        folder: Option<String>,
+    ) -> Task<Message> {
         if self.home.is_rescuing() {
             return self.wait_for_rescue();
         }
         self.home.panel = Panel::None;
+        self.home.trace = None;
+        self.home.search = None;
+        self.home.day.filter = None;
         if self
             .home
             .only
@@ -956,131 +1043,19 @@ impl App {
         let refreshed = self.refresh_past();
         self.home.past.choose_copy(snapshot);
         if self.home.snapshot() != Some(snapshot) {
-            self.notice = Some(Notice {
-                mood: Mood::Warning,
-                what: t("copy_gone").to_string(),
-                todo: None,
-                detail: None,
-                until: None,
-            });
+            self.notice = Some(Notice::warning(t("copy_gone")));
             return refreshed;
         }
-        let opened = self.open(Some(folder));
+        let opened = self.open(folder);
         Task::batch([refreshed, opened])
     }
 
     /// A finished restore gives its place back to the button at the next
     /// choice.
-    fn forget_rescue(&mut self) {
+    pub(super) fn forget_rescue(&mut self) {
         if !self.home.is_rescuing() {
             self.home.rescue = Rescue::Idle;
         }
-    }
-
-    fn start_rescue(&mut self) -> Task<Message> {
-        if self.home.ticks.is_empty() || self.home.is_rescuing() {
-            return Task::none();
-        }
-        self.home.taking_back = None;
-        let (Some(access), Some(copy), Some(day), Some(into)) = (
-            self.access_shown(),
-            self.home.past.copy(),
-            self.home.past.date(),
-            self.rescue_place(),
-        ) else {
-            return Task::none();
-        };
-        let order = Order {
-            snapshot: copy.snapshot.clone(),
-            items: self.home.ticks.paths(),
-            into,
-            name: t_with("rescue_name", &[("day", &date::day(day, self.now.date()))]),
-            unfinished: t("rescue_unfinished").to_string(),
-        };
-        let cancel = Cancel::default();
-        self.home.rescue = Rescue::Counting(cancel.clone());
-        self.notice = None;
-        background::run(move |progress| {
-            let _reading = access.reading();
-            let repository = access.open(&cancel)?;
-            restore::restore(&repository, &order, &cancel, |amount| progress.send(amount))
-        })
-        .map(|event| HomeMessage::Rescued(event).into())
-    }
-
-    /// Goes to a file as one copy has it, ticks it alone, and takes it back. All
-    /// on the screen: the button then leads to it like after any restore.
-    fn take_back(&mut self, destination: String, snapshot: &str, path: String) -> Task<Message> {
-        if self.home.is_rescuing() {
-            return self.wait_for_rescue();
-        }
-        self.home.ticks.clear();
-        let folder = parent(&path).unwrap_or("/").to_string();
-        let shown = self.see(destination, snapshot, folder);
-        if self.home.snapshot() != Some(snapshot) {
-            return shown;
-        }
-        self.tick(&path, NodeKind::File);
-        let started = self.start_rescue();
-        self.home.taking_back = Some(path);
-        Task::batch([shown, started])
-    }
-
-    /// The file is in a new folder, like after any restore, and the other one is
-    /// still where it was.
-    fn say_where_it_goes(&mut self) {
-        let Some(path) = self.home.taking_back.take() else {
-            return;
-        };
-        let folder = parent(&path).map(repository::path_on_disk);
-        let folder = folder.unwrap_or_default().display().to_string();
-        let runs_alone = self
-            .status()
-            .is_some_and(|status| status.settings.automatic && !timer_is_dead(status));
-        let todo = if runs_alone {
-            "take_back_done_todo"
-        } else {
-            "take_back_done_by_hand"
-        };
-        let what = t_with("take_back_done", &[("name", last_name(&path))]);
-        self.notice = Some(Notice {
-            todo: Some(t_with(todo, &[("folder", &folder)])),
-            until: None,
-            ..Notice::information(&what)
-        });
-    }
-
-    /// The folder that will receive the new one: the one the user chose, the
-    /// downloads, or the home folder.
-    pub fn rescue_place(&self) -> Option<PathBuf> {
-        self.home
-            .into
-            .clone()
-            .or_else(|| dirs::download_dir().filter(|folder| folder.is_dir()))
-            .or_else(dirs::home_dir)
-    }
-
-    fn follow_rescue(&mut self, event: Event<Amount, Result<Restored, Unfinished>>) {
-        let cancel = match &self.home.rescue {
-            Rescue::Counting(cancel) | Rescue::Running(_, cancel) => cancel.clone(),
-            _ => return,
-        };
-        self.home.rescue = match event {
-            Event::Progress(amount) => Rescue::Running(amount, cancel),
-            Event::Done(Ok(done)) => {
-                self.home.ticks.clear();
-                self.say_where_it_goes();
-                Rescue::Done(done)
-            }
-            Event::Done(Err(unfinished)) if unfinished.failure == Failure::Stopped => {
-                self.notice = Some(Notice::information(t("rescue_stopped")));
-                Rescue::Idle
-            }
-            Event::Done(Err(unfinished)) => {
-                self.notice = Some(Notice::rescue(&unfinished));
-                Rescue::Failed(unfinished)
-            }
-        };
     }
 
     pub(super) fn ask(&mut self, ids: Vec<String>, request: Request) -> Task<Message> {
@@ -1173,12 +1148,15 @@ impl App {
     /// The name of the open folder and of those around it, from the first
     /// level down.
     pub fn trail(&self) -> Vec<(String, String)> {
-        let Some(folder) = &self.home.folder else {
-            return Vec::new();
-        };
+        let folder = self.home.folder.as_deref();
+        folder.map_or_else(Vec::new, |folder| self.trail_to(folder))
+    }
+
+    /// The same for any folder of the copy.
+    pub fn trail_to(&self, folder: &str) -> Vec<(String, String)> {
         let roots = self.roots();
         if folder == steam::ALL {
-            return vec![(folder_name(folder).to_string(), folder.clone())];
+            return vec![(folder_name(folder).to_string(), folder.to_string())];
         }
         let game = Self::game_around(&roots, folder);
         let root = roots
@@ -1245,21 +1223,21 @@ fn mount(volume: &Volume) -> Result<(), Failure> {
 
 /// What it takes to open a repository, on another thread.
 #[derive(Clone)]
-struct Access {
-    places: Places,
+pub(super) struct Access {
+    pub places: Places,
     settings: Settings,
-    destination: Destination,
+    pub destination: Destination,
     repository: Option<Repository>,
 }
 
 impl Access {
     /// Keeps the disk mounted until it is dropped.
-    fn reading(&self) -> Option<Reading> {
+    pub fn reading(&self) -> Option<Reading> {
         Reading::start(&self.places, &self.destination.id)
     }
 
     /// The repository opened before, if its disk is still there.
-    fn open(self, cancel: &Cancel) -> Result<Repository, Failure> {
+    pub fn open(self, cancel: &Cancel) -> Result<Repository, Failure> {
         match self.repository {
             Some(repository) if repository::is_present(&repository.address) => Ok(repository),
             _ => run::open(&self.places, &self.settings, &self.destination, cancel),

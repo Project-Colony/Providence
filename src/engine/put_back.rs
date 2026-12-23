@@ -62,6 +62,26 @@ pub struct Conflict {
     seen: Mark,
 }
 
+#[cfg(test)]
+impl Conflict {
+    pub fn made_up(place: PathBuf, old: Face, today: Face) -> Self {
+        Self {
+            from: place.clone(),
+            place,
+            old,
+            today,
+            choice: Choice::default(),
+            is_asked_again: false,
+            seen: Mark {
+                inode: 0,
+                size: 0,
+                modified: None,
+                changed: None,
+            },
+        }
+    }
+}
+
 /// What can be told about a file without opening it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Face {
@@ -540,6 +560,20 @@ impl Prepared {
         self.abandon(places);
         self.done.skipped += self.conflicts.len() as u64;
         self.done.has_acted().then_some(self.done)
+    }
+
+    #[cfg(test)]
+    pub fn with(conflicts: Vec<Conflict>) -> Self {
+        let order = Order {
+            snapshot: String::new(),
+            items: Vec::new(),
+            mark: String::new(),
+            rest: String::new(),
+        };
+        Self {
+            conflicts,
+            ..Self::made_up(order, Vec::new())
+        }
     }
 
     #[cfg(test)]

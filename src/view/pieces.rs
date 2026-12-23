@@ -142,6 +142,42 @@ pub fn link_with_line<'a>(
     .padding(LINK)
 }
 
+/// A [`link`] that stays pressed: a plate in its colour says that it is on.
+pub fn toggle<'a>(
+    look: &Look,
+    label: impl Into<String>,
+    size: u16,
+    color: Color,
+    background: Color,
+    message: Message,
+    is_on: bool,
+) -> Press<'a, Message> {
+    let look = *look;
+    let ink = if is_on { look.on(color) } else { color };
+    Press::new(
+        words(&look, label, size, Weight::Plain, ink),
+        move |frame, status| {
+            let radius = 6.0 * look.zoom();
+            if is_on {
+                shape::rounded(frame, radius, mix(color, look.ink, 0.15 * status.hover));
+            } else if status.hover > 0.0 {
+                shape::rounded(frame, radius, mix(background, color, 0.16 * status.hover));
+            }
+            let around = Padding {
+                bottom: 1.0,
+                ..LINK
+            };
+            shape::underline(frame, around, ink, if is_on { 0.0 } else { 0.6 });
+            if status.focused {
+                let around = if is_on { color } else { background };
+                shape::rim(frame, radius, look.ring(around), 2.0);
+            }
+        },
+    )
+    .on_press(message)
+    .padding(LINK)
+}
+
 /// `control`, with a word that appears under it when the pointer rests there.
 pub fn with_tip<'a>(
     look: &Look,

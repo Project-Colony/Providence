@@ -126,6 +126,21 @@ pub fn drive(frame: &mut Frame, size: Size, sign: Sign, ink: Color) {
     }
 }
 
+/// The sign of a search, this large around `center`.
+pub fn magnifier(frame: &mut Frame, center: Point, radius: f32, ink: Color) {
+    let glass = Path::circle(
+        center - Vector::new(radius * 0.2, radius * 0.2),
+        radius * 0.8,
+    );
+    let handle = Path::line(
+        center + Vector::new(radius * 0.4, radius * 0.4),
+        center + Vector::new(radius, radius),
+    );
+    for line in [&glass, &handle] {
+        frame.stroke(line, round_stroke(ink, radius * 0.32));
+    }
+}
+
 /// A plus in the middle of the box.
 pub fn plus(frame: &mut Frame, ink: Color) {
     let (x, y) = (frame.width() / 2.0, frame.height() / 2.0);

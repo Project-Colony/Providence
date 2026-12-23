@@ -11,7 +11,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
          \x20         The timer that {name} installs starts this every hour.\n\
          \x20 status  Print the state as JSON. Exit code: 0 up to date, 10 waiting,\n\
          \x20         11 late, 12 failed, 13 not set up, 14 up to date without all\n\
-         \x20         the files, 1 cannot tell\n\n\
+         \x20         the files, 1 cannot tell\n\
+         \x20 show PATH  Open the window on the versions of a file, or on a folder\n\n\
          Options:\n\
          \x20 -h, --help     Print this help and exit\n\
          \x20 -V, --version  Print the version and exit",
@@ -561,7 +562,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_close", "close what is on top"),
     (
         "key_names",
-        "Tab, Shift+Tab|Space|Enter|Backspace|Left, Right|Page Up, Page Down|Home, End|Ctrl+B|Ctrl+R|Ctrl+I|Ctrl+,|F5|Escape",
+        "Tab, Shift+Tab|Space|Enter|Backspace|Left, Right|Page Up, Page Down|Home, End|Ctrl+B|Ctrl+R|Ctrl+I|Ctrl+,|F5|Letters, Ctrl+F|H|Enter|Ctrl+Z|Escape",
     ),
     // What went wrong, and what to do about it
     (
@@ -1330,4 +1331,241 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "The copy is done. The names of its files are being added to the search.",
     ),
     ("word_listing", "Listing"),
+    // The day under the axis
+    ("day_is", "{day}:"),
+    ("day_added_one", "{n} file added"),
+    ("day_added_many", "{n} files added"),
+    ("day_changed_one", "{n} changed"),
+    ("day_changed_many", "{n} changed"),
+    ("day_removed_one", "{n} removed"),
+    ("day_removed_many", "{n} removed"),
+    ("day_since", "since the copy of {day}"),
+    ("day_asks", "{day}: comparing with the copy before it"),
+    (
+        "day_first",
+        "{day}: this is the first copy, everything in it is new",
+    ),
+    (
+        "day_nothing",
+        "{day}: no file changed since the copy before it",
+    ),
+    ("day_only", "Click to see only these files."),
+    ("day_all", "Click to see all files again."),
+    ("sifted_added", "Added {when}"),
+    ("sifted_changed", "Changed {when}"),
+    ("sifted_removed", "Removed {when}"),
+    ("sifted_none", "Nothing here."),
+    ("leave_out_later", "Leave out from now on"),
+    (
+        "leave_out_later_what",
+        "The next copies no longer take it. Those already made keep it.",
+    ),
+    (
+        "left_out_later_one",
+        "{n} item left out of the copies to come",
+    ),
+    (
+        "left_out_later_many",
+        "{n} items left out of the copies to come",
+    ),
+    (
+        "left_out_later_todo",
+        "You find it again on the card \"Not in the copy\".",
+    ),
+    // One file through time
+    ("trace_open", "Its versions"),
+    ("trace_title", "{name}, {versions}"),
+    ("trace_versions_one", "{n} version"),
+    ("trace_versions_many", "{n} versions"),
+    ("trace_reads", "Looking for this file in all copies"),
+    ("trace_looks", "Reading this version"),
+    ("trace_none", "No copy on this disk has this file."),
+    (
+        "trace_no_name",
+        "The name of this file is not plain text, so its versions cannot be listed. It can still be restored.",
+    ),
+    ("trace_version", "Version {n} of {all}: {size}"),
+    ("trace_last_day", "last copy that has it"),
+    ("today_missing", "No longer on this computer."),
+    ("today_same", "Today: the same."),
+    ("today_different", "Today: different, {size}, {when}."),
+    ("today_different_size", "Today: different, {size}."),
+    ("today_unreadable", "The one of today cannot be read."),
+    ("moment", "{day} at {time}"),
+    ("look_larger", "Enlarge"),
+    ("look_smaller", "Make smaller"),
+    ("look_only_old", "- gone since this version"),
+    ("look_only_today", "+ added since"),
+    ("look_skipped_one", "{n} line is the same"),
+    ("look_skipped_many", "{n} lines are the same"),
+    (
+        "look_cut",
+        "The rest is not shown. Restore the file to read all of it.",
+    ),
+    ("look_empty", "This version is empty."),
+    (
+        "look_unknown",
+        "There is no preview for this kind of file, or it is too large.",
+    ),
+    ("look_old", "this version, {width} × {height}"),
+    ("look_today", "today, {width} × {height}"),
+    // The search over all dates
+    ("search", "Search"),
+    (
+        "search_what",
+        "Look for a name in all copies, whatever their date. You can also just type it.",
+    ),
+    ("search_hint", "Part of a name"),
+    (
+        "search_type",
+        "Type a part of the name of a file or of a folder. Several words narrow the search, the name of a folder too.",
+    ),
+    ("search_found_one", "{n} name found"),
+    ("search_found_many", "{n} names found"),
+    (
+        "search_found_cut",
+        "the first {n} names, type more to narrow it down",
+    ),
+    ("search_until", "up to the copy of {day}"),
+    (
+        "search_none",
+        "No name in your copies has \"{text}\" in it.",
+    ),
+    (
+        "search_choose",
+        "click on a name to see the days when it existed, double-click to open its folder",
+    ),
+    ("search_seen", "seen {day}"),
+    ("search_here", "still here"),
+    (
+        "search_gone_what",
+        "No longer on this computer. Last seen in the copy of {day}.",
+    ),
+    ("search_here_what", "Still on this computer."),
+    (
+        "search_not_ready",
+        "The search is not ready yet. The names of your files are listed after the next copy. Your files can be restored without it.",
+    ),
+    ("search_prepare", "Prepare it now"),
+    (
+        "search_is_off",
+        "The search is switched off. It keeps a list of the names of all your copied files on this computer.",
+    ),
+    ("search_switch_on", "Switch it on"),
+    ("section_search", "Search"),
+    (
+        "search_desc",
+        "The search finds a file on any date, even one that was deleted long ago. For this, Providence keeps the names of all copied files on this computer, not encrypted and readable by you only. Switched off, the list is removed. Restoring never needs it.",
+    ),
+    ("search_on", "Keep the list of names"),
+    (
+        "search_on_what",
+        "It is brought up to date after each copy.",
+    ),
+    ("search_size", "The list takes {size} now."),
+    // Files back in their place
+    ("put_in_place_one", "in its place"),
+    ("put_in_place_many", "in their place"),
+    (
+        "put_in_place_what",
+        "Goes back where it was. What is missing comes back. If something is no longer the same today, you are asked first. Files that exist only today are not touched.",
+    ),
+    ("put_goes", "Putting them back"),
+    ("put_came_one", "{n} file back in its place"),
+    ("put_came_many", "{n} files back in their place"),
+    ("put_replaced_one", "{n} replaced"),
+    ("put_replaced_many", "{n} replaced"),
+    ("put_beside_one", "{n} old version put beside"),
+    ("put_beside_many", "{n} old versions put beside"),
+    ("put_same_one", "{n} was already the same"),
+    ("put_same_many", "{n} were already the same"),
+    ("put_skipped_one", "{n} left as it is"),
+    ("put_skipped_many", "{n} left as they are"),
+    ("put_undo", "Undo"),
+    ("put_undo_last", "Undo the last files put back"),
+    ("put_undone_one", "{n} file is as it was before"),
+    ("put_undone_many", "{n} files are as they were before"),
+    (
+        "put_undone_not_one",
+        "{n} file changed since, or left the bin. It stays as it is.",
+    ),
+    (
+        "put_undone_not_many",
+        "{n} files changed since, or left the bin. They stay as they are.",
+    ),
+    ("put_given_up", "Nothing was put back."),
+    (
+        "put_changed_meanwhile",
+        "Something changed on the disk while you answered. Please answer for these again.",
+    ),
+    (
+        "put_failed_one",
+        "{n} item could not be put back in its place",
+    ),
+    (
+        "put_failed_many",
+        "{n} items could not be put back in their place",
+    ),
+    ("put_failed_kept", "What came back is in {folder}."),
+    (
+        "put_failed_todo",
+        "It is still in the copies. Restore it in a new folder.",
+    ),
+    ("put_without_bin", "Both versions were kept"),
+    (
+        "put_without_bin_todo",
+        "This disk has no bin for the files of today, so nothing was replaced.",
+    ),
+    ("put_ask_one", "{n} file is not the same today"),
+    ("put_ask_many", "{n} files are not the same today"),
+    ("put_ask_again_one", "{n} file changed in the meantime"),
+    ("put_ask_again_many", "{n} files changed in the meantime"),
+    (
+        "put_ask_what",
+        "Nothing has been touched yet. Kept beside, the old version gets the date of its copy in its name. Replaced, the file of today goes to the bin.",
+    ),
+    (
+        "put_ask_what_no_bin",
+        "Nothing has been touched yet. Kept beside, the old version gets the date of its copy in its name.",
+    ),
+    ("put_for_all", "For all of them:"),
+    ("put_keep_both", "Keep both"),
+    (
+        "put_keep_both_what",
+        "The file of today stays where it is, and the old version is put beside it.",
+    ),
+    ("put_replace", "Replace"),
+    (
+        "put_replace_what",
+        "The old version takes the place of the file of today, which goes to the bin.",
+    ),
+    ("put_skip", "Skip"),
+    ("put_skip_what", "The file of today stays as it is."),
+    ("put_go", "Continue"),
+    ("put_nothing", "Put nothing back"),
+    ("put_old", "In the copy"),
+    ("put_today", "Today"),
+    // providence show
+    ("show_nowhere", "No copy has {name}"),
+    (
+        "show_no_disk",
+        "No disk with your copies answers. Plug one in, and try again.",
+    ),
+    (
+        "show_not_chosen",
+        "It is in none of the folders you chose. The card \"Not in the copy\" can add its folder.",
+    ),
+    ("show_left_out", "Your rule \"{rule}\" leaves it out."),
+    (
+        "show_in_cache",
+        "It is in {folder}, a cache that is left out.",
+    ),
+    (
+        "show_too_new",
+        "It may be newer than the last copy. The next one will take it.",
+    ),
+    ("keys_type", "search for a name on any date"),
+    ("keys_versions", "the versions of the file that is chosen"),
+    ("keys_day", "on the handle: what that copy changed"),
+    ("keys_undo", "take back the last files put in place"),
 ];

@@ -2,6 +2,7 @@
 //! [`crate::view`].
 
 pub mod copies;
+pub mod day;
 #[cfg(test)]
 pub(crate) mod driver;
 pub mod home;
@@ -9,15 +10,20 @@ pub mod outside;
 pub mod past;
 mod pick;
 pub mod practice;
+pub mod put_back;
+pub mod rescue;
 #[cfg(test)]
 pub(crate) mod sample;
+pub mod search;
 pub mod setup;
 pub mod sheet;
 #[cfg(test)]
 mod shots;
+pub mod show;
 #[cfg(test)]
 mod tests;
 pub mod ticks;
+pub mod trace;
 
 use crate::background;
 use crate::engine::caches::Scan;
@@ -33,7 +39,7 @@ use crate::engine::schedule::Schedule;
 use crate::engine::settings::{Destination, Settings};
 use crate::engine::status::Status;
 use crate::engine::volume::{Devices, Standing, Volume};
-use crate::engine::{Failure, Places, disk, files, keyring, request, sources};
+use crate::engine::{Failure, Places, catalogue, disk, files, keyring, request, sources};
 use crate::i18n::{self, t, t_with};
 use crate::preferences::{self, Language, Prefs};
 use crate::ui::focus;
@@ -42,18 +48,24 @@ use crate::{single_instance, view, wording};
 use colony_ui::preferences::Change;
 use colony_ui::theme::{active_palette, effective_accent};
 use copies::{Copies, CopiesMessage};
+use day::DayMessage;
 use home::{Home, HomeMessage, Panel};
 use iced::keyboard::{self, Key, key::Named};
 use iced::time::{self, Duration, Instant};
-use iced::{Element, Subscription, Task, Theme, window};
+use iced::{Element, Event, Subscription, Task, Theme, event, window};
 use jiff::{Timestamp, ZonedDateTime};
 use outside::{Outside, OutsideMessage};
 use practice::{PracticeMessage, PracticeView};
+use put_back::PutBackMessage;
+use rescue::Rescue;
+use search::SearchMessage;
 use setup::{Setup, SetupMessage};
 use sheet::{SheetMessage, SheetView};
+use show::ShowMessage;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
+use trace::TraceMessage;
 
 pub struct App {
     pub prefs: Prefs,
@@ -88,6 +100,8 @@ pub struct App {
     /// The password of a sheet, typed to prove that it can be read.
     pub practice: Option<PracticeView>,
     pub notice: Option<Notice>,
+    /// The file someone asked to see, until the copies are read.
+    to_show: Option<PathBuf>,
 }
 
 #[derive(Debug, Default)]
@@ -120,6 +134,8 @@ pub struct Around {
     pub here: Option<HashSet<String>>,
     /// Where the disks of the others are, by id.
     pub standing: HashMap<String, Standing>,
+    /// What the lists of names take on the disk of this computer.
+    pub names_size: u64,
     /// The file systems the settings do not know yet, by id.
     pub volumes: Vec<(String, Volume)>,
 }
@@ -177,6 +193,7 @@ impl Around {
                     (!is_known).then(|| (one.id.clone(), now))
                 })
                 .collect(),
+            names_size: catalogue::size(places),
             scan,
             gone: folders
                 .iter()
@@ -224,6 +241,15 @@ impl Notice {
             todo: None,
             detail: None,
             until: Some(Instant::now() + LASTS),
+        }
+    }
+
+    /// Something the user should know, which stays until it is closed.
+    pub fn warning(what: &str) -> Self {
+        Self {
+            mood: Mood::Warning,
+            until: None,
+            ..Self::information(what)
         }
     }
 
@@ -290,12 +316,21 @@ pub enum Message {
     Outside(OutsideMessage),
     /// A key that acts on the main screen, wherever the user is.
     Shortcut(HomeMessage),
+    Day(DayMessage),
+    Trace(TraceMessage),
+    Search(SearchMessage),
+    PutBack(PutBackMessage),
     Setup(Box<SetupMessage>),
     Sheet(SheetMessage),
     Practice(PracticeMessage),
+    Show(ShowMessage),
 
     Focus(bool),
+    /// Letters typed on the main screen, where no field took them.
+    Typed(String),
     Escape,
+    /// Escape in a text field, which only leaves the field on its own.
+    LeaveField,
     CopyText(String),
     ShowFile(PathBuf),
     DismissNotice,
@@ -322,6 +357,7 @@ impl Default for App {
             sheet: None,
             practice: None,
             notice: None,
+            to_show: None,
         }
     }
 }
@@ -329,7 +365,8 @@ impl Default for App {
 impl App {
     /// The state at launch, with the saved preferences in effect before the
     /// first frame is drawn.
-    pub fn boot() -> (Self, Task<Message>) {
+    /// `file` is the one to show, for `providence show`.
+    pub fn boot(file: Option<PathBuf>) -> (Self, Task<Message>) {
         let prefs_path = preferences::file_path();
         let loaded = prefs_path
             .as_deref()
@@ -363,12 +400,14 @@ impl App {
                 .inspect_err(|error| tracing::warn!("no timer: {error}"))
                 .ok(),
             status,
+            to_show: file,
             ..Self::default()
         };
         // The keyring first: everything that opens a repository needs it.
         let start = background::once(keyring::connect).discard();
         let read = app.read_status();
-        (app, start.chain(read))
+        let recovered = app.recover_put_back();
+        (app, start.chain(read).chain(recovered))
     }
 
     pub fn status(&self) -> Option<&Status> {
@@ -424,17 +463,29 @@ impl App {
                     && match self.home.panel {
                         Panel::None => true,
                         Panel::Outside if matches!(message, HomeMessage::Up) => true,
+                        // The versions follow each other on the whole window too.
+                        Panel::Look => !matches!(message, HomeMessage::Up),
                         _ => matches!(message, HomeMessage::Panel(_)),
                     };
                 if is_on_screen {
                     return self.update_home(message);
                 }
             }
+            Message::Day(message) => return self.update_day(message),
+            Message::Trace(message) => return self.update_trace(message),
+            Message::Search(message) => return self.update_search(message),
+            Message::PutBack(message) => return self.update_put_back(message),
             Message::Setup(message) => return self.update_setup(*message),
             Message::Sheet(message) => return self.update_sheet(message),
             Message::Practice(message) => return self.update_practice(message),
+            Message::Show(message) => return self.update_show(message),
             Message::Focus(forward) => return focus::step(forward),
+            Message::Typed(text) => return self.type_on_screen(text),
             Message::Escape => return self.escape(),
+            Message::LeaveField if self.search().is_some() && !self.preferences_open => {
+                self.close_search();
+            }
+            Message::LeaveField => {}
             Message::CopyText(text) => return iced::clipboard::write(text),
             Message::ShowFile(path) => self.show_folder(&path),
             Message::DismissNotice => self.notice = None,
@@ -457,6 +508,28 @@ impl App {
         }
     }
 
+    /// Is the main screen in front, with nothing over it?
+    fn is_home(&self) -> bool {
+        matches!(self.page, Page::Home) && !self.preferences_open && self.home.panel == Panel::None
+    }
+
+    /// `H` shows the versions of the file that is chosen. Any other letter begins a
+    /// search.
+    fn type_on_screen(&mut self, text: String) -> Task<Message> {
+        if !self.is_home() {
+            return Task::none();
+        }
+        if text.eq_ignore_ascii_case("h") {
+            if self.home.trace.is_some() {
+                return self.close_trace();
+            }
+            if self.ticked_file().is_some() {
+                return self.update(TraceMessage::Open.into());
+            }
+        }
+        self.update(SearchMessage::Begin(text).into())
+    }
+
     /// Closes what is on top, one thing at a time. It never stops a copy.
     fn escape(&mut self) -> Task<Message> {
         if self.notice.take().is_some() {
@@ -468,6 +541,8 @@ impl App {
                 setup.caches_open = false;
             }
             Task::none()
+        } else if matches!(self.home.rescue, Rescue::Asking(_)) {
+            self.update(PutBackMessage::GiveUp.into())
         } else if self.home.panel == Panel::Outside {
             self.update(HomeMessage::Up.into())
         } else if self.home.panel != Panel::None {
@@ -475,10 +550,10 @@ impl App {
             self.sheet = None;
             self.practice = None;
             Task::none()
-        } else if self.home.folder.is_some() {
+        } else if self.home.is_inside() {
             self.update(HomeMessage::Up.into())
         } else {
-            Task::none()
+            self.update(DayMessage::Close.into())
         }
     }
 
@@ -528,6 +603,7 @@ impl App {
         let mut tasks = vec![self.refresh_past()];
         let ids = self.unread_repositories(before);
         tasks.push(self.read_repositories(ids));
+        tasks.push(self.show_file());
         if first {
             // Once at each launch: Colony may have moved the program since.
             tasks.push(self.follow_schedule());
@@ -631,10 +707,15 @@ impl App {
         let Some(places) = &self.places else {
             return Task::none();
         };
-        let come = if single_instance::is_called(places) {
-            come_forward()
-        } else {
-            Task::none()
+        let come = match single_instance::called(places) {
+            Some(call) => {
+                self.to_show = call.file.or(self.to_show.take());
+                Task::batch([come_forward(), self.show_file()])
+            }
+            None => Task::none(),
+        };
+        let Some(places) = &self.places else {
+            return come;
         };
         if matches!(self.page, Page::Setup(_)) {
             return Task::batch([come, self.look_for_disks()]);
@@ -687,13 +768,11 @@ impl App {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let keys = keyboard::listen().filter_map(|event| match event {
-            keyboard::Event::KeyPressed {
-                key,
-                physical_key,
-                modifiers,
-                ..
-            } => key_message(&key, physical_key, modifiers),
+        let keys = event::listen_with(|event, status, _| match event {
+            Event::Keyboard(event) => match status {
+                event::Status::Ignored => key_message(&event),
+                event::Status::Captured => key_in_field(&event),
+            },
             _ => None,
         });
         // The open proof asks for the disks that are away. Their buttons must
@@ -746,15 +825,31 @@ fn come_forward() -> Task<Message> {
     })
 }
 
+/// The keys a text field took for itself.
+fn key_in_field(event: &keyboard::Event) -> Option<Message> {
+    let keyboard::Event::KeyPressed { key, .. } = event else {
+        return None;
+    };
+    (*key == Key::Named(Named::Escape)).then_some(Message::LeaveField)
+}
+
 /// The keys no control took for itself.
-fn key_message(
-    key: &Key,
-    physical: keyboard::key::Physical,
-    modifiers: keyboard::Modifiers,
-) -> Option<Message> {
+fn key_message(event: &keyboard::Event) -> Option<Message> {
+    let keyboard::Event::KeyPressed {
+        key,
+        physical_key,
+        modifiers,
+        text,
+        ..
+    } = event
+    else {
+        return None;
+    };
     if modifiers.command() {
         // The character, not the position: these are named after a letter.
-        return match key.to_latin(physical) {
+        return match key.to_latin(*physical_key) {
+            Some('f') => Some(SearchMessage::Begin(String::new()).into()),
+            Some('z') => Some(PutBackMessage::Undo.into()),
             Some('b') => Some(Message::Shortcut(HomeMessage::CopyNow)),
             Some('r') => Some(Message::Shortcut(HomeMessage::Rescue)),
             Some('i') => Some(Message::Shortcut(HomeMessage::Panel(Panel::Proof))),
@@ -763,7 +858,11 @@ fn key_message(
         };
     }
     let Key::Named(named) = key else {
-        return None;
+        let is_plain = !modifiers.alt() && !modifiers.logo();
+        let text = text
+            .as_ref()
+            .filter(|text| is_plain && !text.is_empty() && !text.chars().any(char::is_control));
+        return text.map(|text| Message::Typed(text.to_string()));
     };
     let message = match named {
         Named::Tab => return Some(Message::Focus(!modifiers.shift())),
@@ -772,6 +871,7 @@ fn key_message(
         Named::Backspace => HomeMessage::Up,
         Named::ArrowLeft => HomeMessage::Step(-1),
         Named::ArrowRight => HomeMessage::Step(1),
+        Named::ArrowDown => return Some(SearchMessage::Results.into()),
         Named::PageUp => HomeMessage::Month(false),
         Named::PageDown => HomeMessage::Month(true),
         Named::Home => HomeMessage::First,

@@ -58,6 +58,26 @@ pub struct DayCopy {
     pub upheavals: Vec<Upheaval>,
 }
 
+impl DayCopy {
+    /// The same copy, with nothing to say about it.
+    pub fn without_trouble(self) -> Self {
+        Self {
+            unread: 0,
+            missing: 0,
+            nothing_from: 0,
+            drops: Vec::new(),
+            upheavals: Vec::new(),
+            ..self
+        }
+    }
+
+    /// Is this the copy with this number, the one it has now or the one it was made
+    /// with?
+    pub fn is(&self, number: &str) -> bool {
+        self.snapshot == number || self.recorded == number
+    }
+}
+
 impl Day {
     pub fn unread(&self) -> u64 {
         self.most(|copy| copy.unread)

@@ -21,7 +21,7 @@ use jiff::Timestamp;
 
 /// Is there a card at the end of the folders?
 pub fn has_card(app: &App) -> bool {
-    app.home.folder.is_none() && !app.around.outside.is_empty()
+    folders::is_first_level(app) && !app.around.outside.is_empty()
 }
 
 /// The last card of the row.

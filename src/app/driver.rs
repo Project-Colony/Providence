@@ -1,7 +1,7 @@
 //! Runs the window without a display, for the tests: it draws, moves the
 //! pointer, presses keys, and carries out the tasks as iced would.
 
-use super::{App, Message, key_message};
+use super::{App, Message, key_in_field, key_message};
 use crate::i18n::{Locale, set_locale};
 use crate::preferences::Prefs;
 use iced::advanced::clipboard;
@@ -123,17 +123,11 @@ impl Driver {
             );
             statuses[0]
         });
-        if let (
-            Status::Ignored,
-            Event::Keyboard(keyboard::Event::KeyPressed {
-                key,
-                physical_key,
-                modifiers,
-                ..
-            }),
-        ) = (status, &event)
-        {
-            messages.extend(key_message(key, *physical_key, *modifiers));
+        if let Event::Keyboard(event) = &event {
+            messages.extend(match status {
+                Status::Ignored => key_message(event),
+                Status::Captured => key_in_field(event),
+            });
         }
         for message in messages {
             self.send(message);

@@ -1,9 +1,11 @@
 //! One window at a time. Two would each show settings the other has changed
 //! since, and a second launch wants the window that is there anyway.
 
+use crate::engine::files::ExactPath;
 use crate::engine::{Places, files};
 use std::fs::{self, File, TryLockError};
 use std::io;
+use std::path::{Path, PathBuf};
 
 /// Kept as long as the window lives. The system lets go of the lock when the
 /// process ends, however it ends.
@@ -11,10 +13,10 @@ use std::io;
 pub struct Claim(#[expect(dead_code, reason = "held for its lock")] Option<File>);
 
 /// Takes the place of the one window. `None` when there is one already: it is
-/// asked to come forward. When the lock cannot be used, a second window is
+/// asked to come forward, and to show `file`. When the lock cannot be used, a second window is
 /// better than none.
-pub fn claim(places: &Places) -> Option<Claim> {
-    match lock(places) {
+pub fn claim(places: &Places, file: Option<&Path>) -> Option<Claim> {
+    match lock(places, file) {
         Ok(None) => None,
         Ok(file) => {
             // From a launch that found a window about to close.
@@ -25,7 +27,7 @@ pub fn claim(places: &Places) -> Option<Claim> {
     }
 }
 
-fn lock(places: &Places) -> io::Result<Option<File>> {
+fn lock(places: &Places, shown: Option<&Path>) -> io::Result<Option<File>> {
     let path = places.window_lock();
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
@@ -35,16 +37,37 @@ fn lock(places: &Places) -> io::Result<Option<File>> {
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(TryLockError::WouldBlock) => {
-            files::open_private(File::options().create(true).append(true), &places.show())?;
+            call(places, shown)?;
             Ok(None)
         }
         Err(TryLockError::Error(error)) => Err(error),
     }
 }
 
-/// Did another launch ask for this window since the last call?
-pub fn is_called(places: &Places) -> bool {
-    places.show().exists() && files::remove(&places.show()).is_ok()
+/// Leaves a word for the window: come forward, and show this file. It appears
+/// whole, or the window could read half of a path.
+fn call(places: &Places, shown: Option<&Path>) -> io::Result<()> {
+    let written = places.show().with_extension(std::process::id().to_string());
+    let shown = shown.map(|path| ExactPath(path.to_path_buf()));
+    files::save_volatile(&written, &shown)?;
+    fs::rename(&written, places.show())
+}
+
+/// What another launch asked of this window since the last call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Call {
+    pub file: Option<PathBuf>,
+}
+
+pub fn called(places: &Places) -> Option<Call> {
+    if !places.show().exists() {
+        return None;
+    }
+    let file: Option<ExactPath> = files::load(&places.show()).unwrap_or_default();
+    files::remove(&places.show()).ok()?;
+    Some(Call {
+        file: file.map(|path| path.0),
+    })
 }
 
 #[cfg(test)]
@@ -56,13 +79,16 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let places = Places::inside(folder.path().into());
 
-        let first = claim(&places).unwrap();
-        assert!(!is_called(&places));
-        assert!(claim(&places).is_none());
-        assert!(is_called(&places));
-        assert!(!is_called(&places), "one call is answered once");
+        let first = claim(&places, None).unwrap();
+        assert_eq!(called(&places), None);
+        assert!(claim(&places, None).is_none());
+        assert_eq!(called(&places), Some(Call { file: None }));
+        assert_eq!(called(&places), None, "one call is answered once");
+        let file = Path::new("/home/ada/notes.txt");
+        assert!(claim(&places, Some(file)).is_none());
+        assert_eq!(called(&places).unwrap().file.as_deref(), Some(file));
 
         drop(first);
-        assert!(claim(&places).is_some());
+        assert!(claim(&places, None).is_some());
     }
 }

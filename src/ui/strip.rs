@@ -8,6 +8,7 @@ use colony_ui::effects_enabled;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, mouse, renderer};
+use iced::keyboard::{self, Key, key::Named};
 use iced::time::{Duration, Instant};
 use iced::{Color, Element, Event, Length, Point, Rectangle, Renderer, Size, Theme};
 use iced::{touch, window};
@@ -53,6 +54,11 @@ pub struct Strip<'a, Message> {
     growing: Option<f32>,
     words: Box<dyn Words + 'a>,
     on_choose: Box<dyn Fn(usize) -> Message + 'a>,
+    on_ask: Option<Message>,
+    /// The days that count, the others are pale. `None` when all of them do.
+    lit: Option<Vec<bool>>,
+    /// The names of the days give their place to something else.
+    has_labels: bool,
     /// Beyond the height of the design.
     extra: f32,
     /// How far the date on the handle may go beyond the ends.
@@ -83,6 +89,9 @@ impl<'a, Message> Strip<'a, Message> {
             growing: None,
             words: Box::new(words),
             on_choose: Box::new(on_choose),
+            on_ask: None,
+            lit: None,
+            has_labels: true,
             extra: 0.0,
             margin: 0.0,
         }
@@ -91,6 +100,30 @@ impl<'a, Message> Strip<'a, Message> {
     pub fn growing(mut self, part: Option<f32>) -> Self {
         self.growing = part;
         self
+    }
+
+    /// Sent when a day was chosen with the pointer and the button is up again, and
+    /// by Enter: the user wants to know more about it.
+    pub fn on_ask(mut self, message: Message) -> Self {
+        self.on_ask = Some(message);
+        self
+    }
+
+    pub fn lit(mut self, lit: Option<Vec<bool>>) -> Self {
+        self.lit = lit;
+        self
+    }
+
+    pub fn labels(mut self, has_labels: bool) -> Self {
+        self.has_labels = has_labels;
+        self
+    }
+
+    /// How far below its top the names of the days are, and how far they reach.
+    pub fn labels_at(&self) -> (f32, f32) {
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(1000.0, HEIGHT));
+        let top = self.places(bounds, 0).labels;
+        (top, top + self.look.typo.sz(13) * 1.3)
     }
 
     /// Room beyond the height of the design. Taller bars take most of it.
@@ -160,7 +193,7 @@ impl<'a, Message> Strip<'a, Message> {
             bars_bottom,
             axis: bars_bottom + look.gap(6.0),
             knob: bars_bottom + look.gap(22.0),
-            labels: bars_bottom + look.gap(41.0),
+            labels: bars_bottom + look.gap(39.0),
         }
     }
 
@@ -275,7 +308,7 @@ impl State {
     }
 }
 
-impl<Message> Widget<Message, Theme, Renderer> for Strip<'_, Message> {
+impl<Message: Clone> Widget<Message, Theme, Renderer> for Strip<'_, Message> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<State>()
     }
@@ -400,8 +433,22 @@ impl<Message> Widget<Message, Theme, Renderer> for Strip<'_, Message> {
                 state.from = state.handle(&places).unwrap_or(0.0);
                 state.drag = None;
                 state.left_at = state.now.map(|_| Instant::now());
+                if let Some(ask) = &self.on_ask {
+                    shell.publish(ask.clone());
+                }
                 shell.capture_event();
                 shell.request_redraw();
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: Key::Named(Named::Enter),
+                modifiers,
+                repeat: false,
+                ..
+            }) if state.focus.is_on() && modifiers.is_empty() && !shell.is_event_captured() => {
+                if let Some(ask) = &self.on_ask {
+                    shell.publish(ask.clone());
+                    shell.capture_event();
+                }
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
                 let hidden = self.days.len().saturating_sub(places.shown);
@@ -461,7 +508,9 @@ impl<Message> Widget<Message, Theme, Renderer> for Strip<'_, Message> {
             0.0,
         );
         self.draw_arrows(&mut pen, &places);
-        self.draw_labels(&mut pen, &places);
+        if self.has_labels {
+            self.draw_labels(&mut pen, &places);
+        }
         if let Some(day) = state
             .hovered
             .filter(|day| state.drag.is_none() && self.chosen != Some(*day) && places.shows(*day))
@@ -511,8 +560,19 @@ impl<Message> Strip<'_, Message> {
             }
             let x = places.x(index as f32);
             let color = self.color(day.tone);
+            let is_lit = self
+                .lit
+                .as_ref()
+                .is_none_or(|lit| lit.get(index) == Some(&true));
             let color = match self.chosen {
                 Some(chosen) if has_handle && index == chosen => self.look.ink,
+                // With a selection, only the days that have it stand out.
+                _ if self.lit.is_some() && is_lit => color,
+                _ if !is_lit => mix(
+                    self.look.surface,
+                    self.look.muted,
+                    if self.look.strong { 0.5 } else { 0.25 },
+                ),
                 Some(chosen) if has_handle && index > chosen => mix(
                     self.look.surface,
                     color,
@@ -733,7 +793,7 @@ impl<Message> Strip<'_, Message> {
     }
 }
 
-impl<'a, Message: 'a> From<Strip<'a, Message>> for Element<'a, Message> {
+impl<'a, Message: Clone + 'a> From<Strip<'a, Message>> for Element<'a, Message> {
     fn from(strip: Strip<'a, Message>) -> Self {
         Self::new(strip)
     }

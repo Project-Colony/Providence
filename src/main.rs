@@ -10,16 +10,17 @@ fn main() -> ExitCode {
 
     // Before the log, the preferences and the window, so --version and --help
     // work without a display and leave nothing on the disk.
-    if let Some(code) = cli::answer(std::env::args_os().skip(1)) {
-        return code;
-    }
+    let file = match cli::answer(std::env::args_os().skip(1)) {
+        cli::Answer::Done(code) => return code,
+        cli::Answer::Window(file) => file,
+    };
 
     without_opengl();
 
     // Before the log, which belongs to the window that is open.
     let claim = Places::of_user()
         .ok()
-        .map(|places| single_instance::claim(&places));
+        .map(|places| single_instance::claim(&places, file.as_deref()));
     if matches!(claim, Some(None)) {
         return ExitCode::SUCCESS;
     }
@@ -32,7 +33,11 @@ fn main() -> ExitCode {
     let result = colony_ui::fonts::BYTES
         .into_iter()
         .fold(
-            iced::application(app::App::boot, app::App::update, app::App::view),
+            iced::application(
+                move || app::App::boot(file.clone()),
+                app::App::update,
+                app::App::view,
+            ),
             |application, font| application.font(font),
         )
         .title(NAME)

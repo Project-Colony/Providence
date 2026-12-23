@@ -1,6 +1,7 @@
 //! What the window shows, as functions of [`App`].
 
 mod banner;
+mod day;
 mod disks;
 pub mod folders;
 mod left_out;
@@ -10,12 +11,17 @@ mod pieces;
 pub mod practice;
 mod preferences;
 mod proof;
+mod question;
+mod rescue;
+mod search;
 mod setup;
 mod sheet;
+mod trace;
 
 pub(crate) use preferences::COPIES;
 
 use crate::app::home::{HomeMessage, Panel};
+use crate::app::rescue::Rescue;
 use crate::app::{App, Message, Notice, Page};
 use crate::ui::Look;
 use crate::ui::still::Still;
@@ -31,7 +37,8 @@ pub fn window(app: &App) -> Element<'_, Message> {
         let look = Look::current(size);
         let is_main = !app.preferences_open
             && !matches!(app.page, Page::Setup(_))
-            && app.home.panel == Panel::None;
+            && app.home.panel == Panel::None
+            && !matches!(app.home.rescue, Rescue::Asking(_));
         let notice = app.notice.as_ref().filter(|_| !is_main);
         let body = with_notice(&look, notice, size.width, body(app, &look, size));
         // In the colour of the banner, or a pale line shows where it goes on.
@@ -74,6 +81,9 @@ fn body<'a>(app: &'a App, look: &Look, size: Size) -> Element<'a, Message> {
         return setup::view(app, setup, look, size);
     }
     let side = folders::side(look, size);
+    if let Rescue::Asking(prepared) = &app.home.rescue {
+        return Unfold::new(question::page(app, prepared, look, size)).into();
+    }
     match app.home.panel {
         // The same shape as under the open banner, so that the timeline and the
         // cards stay as they are when it opens and closes.
@@ -89,6 +99,10 @@ fn body<'a>(app: &'a App, look: &Look, size: Size) -> Element<'a, Message> {
             let under = container(home(app, look, None)).padding(Padding::ZERO.top(1.0));
             stack![Still::new(under), column![banner, below.on_press(close)]].into()
         }
+        Panel::Look => match &app.home.trace {
+            Some(trace) => Unfold::new(trace::page(app, look, trace, side)).into(),
+            None => home(app, look, None),
+        },
         Panel::Practice => Unfold::new(practice::panel(app, look, side)).into(),
         Panel::Outside => Unfold::new(outside::page(app, look, size)).into(),
         Panel::Sheet => Unfold::new(sheet::panel(app, look, side)).into(),
@@ -120,7 +134,14 @@ fn height_of_days(app: &App, look: &Look, size: Size) -> Option<f32> {
     // The labels leave some room below them, which a banner of two lines may take
     // before anything has to scroll.
     let missing = (least + strip - size.height).max(0.0);
-    (missing <= look.gap(24.0) + 0.5).then_some(strip - missing)
+    let spare = look.gap(24.0);
+    // An old version needs every line there is.
+    let given = if app.home.trace.is_some() {
+        spare
+    } else {
+        missing
+    };
+    (missing <= spare + 0.5).then_some(strip - given)
 }
 
 /// When the window is too small for both, the two scroll together.
@@ -136,7 +157,15 @@ fn folders_and_days<'a>(
             let (plan, _) = folders::plan(app, &look, size, None);
             let content = column![
                 folders::view(app, &look, size, plan),
-                container(past::view(app, &look, plan.side(), 0.0, None)).height(strip),
+                container(past::view(
+                    app,
+                    &look,
+                    plan.side(),
+                    (size.width, strip),
+                    0.0,
+                    None
+                ))
+                .height(strip),
             ];
             let scrolled = scrollable(content)
                 .height(Length::Fill)
@@ -152,13 +181,25 @@ fn folders_and_days<'a>(
         // than an empty floor.
         let (plan, height) = folders::plan(app, &look, size, Some(size.height - strip));
         let spare = (size.height - strip - height).max(0.0);
-        let extra = (spare * 0.75).min(look.gap(300.0));
-        let plan = plan.with_spare(spare - extra);
+        let (extra, plan) = if app.home.trace.is_some() {
+            (0.0, plan)
+        } else {
+            let extra = (spare * 0.75).min(look.gap(300.0));
+            (extra, plan.with_spare(spare - extra))
+        };
         // The two may meet between two pixels, and the colour of the banner would
         // show through.
         container(column![
             container(folders::view(app, &look, size, plan)).height(Length::Fill),
-            container(past::view(app, &look, plan.side(), extra, notice)).height(strip + extra),
+            container(past::view(
+                app,
+                &look,
+                plan.side(),
+                (size.width, strip + extra),
+                extra,
+                notice
+            ))
+            .height(strip + extra),
         ])
         .style(move |_theme: &Theme| container::background(look.surface))
         .into()

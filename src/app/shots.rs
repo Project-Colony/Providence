@@ -7,16 +7,19 @@
 //! With `PROVIDENCE_RENDERER=wgpu`, the graphics card draws them. With
 //! `PROVIDENCE_ONLY=72,80b`, only those whose name starts like this.
 
+use super::day::{Answer, DayMessage};
 use super::driver::{Driver, with_globals};
-use super::home::{HomeMessage, Listing, Panel, Rescue, may_leave};
-
+use super::home::{HomeMessage, Listing, Panel, may_leave};
 use super::practice::PracticeMessage;
+use super::rescue::Rescue;
 use super::sample::{self, destination, entry, of_the_design, settings, status};
 use super::setup::{Counting, Drive, Setup, Step};
 use super::sheet::SheetMessage;
-use super::{App, Message, Notice, Page, outside};
+use super::trace::Versions;
+use super::{App, Message, Notice, Page, outside, search};
 use crate::engine::Failure;
 use crate::engine::caches::{Scan, SkippedCache};
+use crate::engine::difference::Change;
 use crate::engine::disk::Space;
 use crate::engine::due::State;
 use crate::engine::files::Stamp;
@@ -26,6 +29,7 @@ use crate::engine::history::{
 use crate::engine::outside::{Place, Subject, Why};
 use crate::engine::presence::{Gone, Presence};
 use crate::engine::progress::{Activity, Amount, Running};
+use crate::engine::put_back::Summary;
 use crate::engine::reach::Left;
 use crate::engine::repository::NodeKind;
 use crate::engine::restore::Restored;
@@ -39,7 +43,7 @@ use crate::engine::upheaval::Upheaval;
 use crate::engine::volume::{Standing, Volume};
 use crate::i18n::{Locale, set_locale};
 use crate::view::COPIES;
-use colony_ui::preferences::{Change, StandardPreferences};
+use colony_ui::preferences::{Change as ThemeChange, StandardPreferences};
 use colony_ui::{FontSize, TextSize};
 use iced::keyboard::key::Named;
 use iced::{Point, Size};
@@ -90,6 +94,7 @@ fn draw_every_screen() {
         looks(&shots);
         states(&shots);
         panels(&shots);
+        past_answers(&shots);
         first_run(&shots);
         preferences(&shots);
     });
@@ -126,7 +131,7 @@ fn main_screen(shots: &Shots) {
 }
 
 /// One change of the preferences, drawn, then undone.
-fn with(change: &[Change], draw: impl FnOnce()) {
+fn with(change: &[ThemeChange], draw: impl FnOnce()) {
     let mut prefs = crate::preferences::Prefs::default().standard;
     prefs.reduce_motion = true;
     for one in change {
@@ -141,23 +146,23 @@ fn with(change: &[Change], draw: impl FnOnce()) {
 }
 
 fn looks(shots: &Shots) {
-    let theme = |family, variant| Change::Theme { family, variant };
+    let theme = |family, variant| ThemeChange::Theme { family, variant };
     for (name, change) in [
         ("20-theme-enya", vec![theme("stellar_blade", "enya")]),
         ("21-theme-parchment", vec![theme("parchment", "light")]),
         ("22-theme-tachy", vec![theme("stellar_blade", "tachy")]),
         ("23-theme-tokyonight", vec![theme("tokyonight", "night")]),
-        ("24-high-contrast", vec![Change::HighContrast(true)]),
+        ("24-high-contrast", vec![ThemeChange::HighContrast(true)]),
         (
             "25-high-contrast-dark",
-            vec![theme("gruvbox", "dark"), Change::HighContrast(true)],
+            vec![theme("gruvbox", "dark"), ThemeChange::HighContrast(true)],
         ),
-        ("26-dyslexia", vec![Change::DyslexiaFont(true)]),
+        ("26-dyslexia", vec![ThemeChange::DyslexiaFont(true)]),
         (
             "27-text-168",
             vec![
-                Change::FontSize(FontSize::Large),
-                Change::TextSize(TextSize::XLarge),
+                ThemeChange::FontSize(FontSize::Large),
+                ThemeChange::TextSize(TextSize::XLarge),
             ],
         ),
     ] {
@@ -171,16 +176,19 @@ fn looks(shots: &Shots) {
     for (name, change) in [
         ("77-facts-tokyonight", theme("tokyonight", "night")),
         ("77b-facts-parchment", theme("parchment", "light")),
-        ("77c-facts-high-contrast", Change::HighContrast(true)),
-        ("77d-facts-large-text", Change::TextSize(TextSize::XLarge)),
-        ("77e-facts-dyslexia", Change::DyslexiaFont(true)),
+        ("77c-facts-high-contrast", ThemeChange::HighContrast(true)),
+        (
+            "77d-facts-large-text",
+            ThemeChange::TextSize(TextSize::XLarge),
+        ),
+        ("77e-facts-dyslexia", ThemeChange::DyslexiaFont(true)),
     ] {
         with(&[change], || shots.of(name, open()));
     }
     let largest = [
-        Change::FontSize(FontSize::Large),
-        Change::TextSize(TextSize::XLarge),
-        Change::DyslexiaFont(true),
+        ThemeChange::FontSize(FontSize::Large),
+        ThemeChange::TextSize(TextSize::XLarge),
+        ThemeChange::DyslexiaFont(true),
     ];
     with(&largest, || {
         shots.sized("28-text-168-dyslexia-1920", of_the_design(), 1920.0, 1080.0);
@@ -580,14 +588,17 @@ fn what_is_outside(shots: &Shots) {
     for (name, change) in [
         (
             "72k-outside-tokyonight",
-            Change::Theme {
+            ThemeChange::Theme {
                 family: "tokyonight",
                 variant: "night",
             },
         ),
-        ("72l-outside-high-contrast", Change::HighContrast(true)),
-        ("72m-outside-large-text", Change::TextSize(TextSize::XLarge)),
-        ("72n-outside-dyslexia", Change::DyslexiaFont(true)),
+        ("72l-outside-high-contrast", ThemeChange::HighContrast(true)),
+        (
+            "72m-outside-large-text",
+            ThemeChange::TextSize(TextSize::XLarge),
+        ),
+        ("72n-outside-dyslexia", ThemeChange::DyslexiaFont(true)),
     ] {
         with(&[change], || shots.of(name, page(&[1])));
     }
@@ -1235,14 +1246,14 @@ fn first_run(shots: &Shots) {
         760.0,
     );
     let largest = [
-        Change::FontSize(FontSize::Large),
-        Change::TextSize(TextSize::XLarge),
+        ThemeChange::FontSize(FontSize::Large),
+        ThemeChange::TextSize(TextSize::XLarge),
     ];
     with(&largest, || {
         shots.of("91-setup-text-168", setup(Step::Folders, choose));
     });
     with(
-        &[Change::Theme {
+        &[ThemeChange::Theme {
             family: "stellar_blade",
             variant: "tachy",
         }],
@@ -1353,4 +1364,145 @@ fn preferences(shots: &Shots) {
         driver.key(Named::Tab);
     }
     shots.save("99-preferences-focus", &mut driver);
+}
+
+/// The answers of the timeline.
+fn past_answers(shots: &Shots) {
+    let day = || {
+        let mut app = of_the_design();
+        app.home.ticks.clear();
+        sample::know_the_day(&mut app);
+        app
+    };
+    shots.of("100-day", day());
+    let mut app = day();
+    app.home.day.know("copy53", Answer::Asking);
+    shots.of("100b-day-asks", app);
+    let mut app = day();
+    app.home.day.know("copy53", Answer::First);
+    shots.of("100c-day-first", app);
+    let mut app = day();
+    app.home
+        .day
+        .know("copy53", Answer::Failed(Failure::DestinationAbsent));
+    shots.of("100d-day-away", app);
+    shots.sized("100e-day-520", day(), 520.0, 760.0);
+    shots.sized("100f-day-1920", day(), 1920.0, 1080.0);
+
+    let sifted = |change, folder: Option<&str>| {
+        let mut driver = Driver::new(day(), DESIGN);
+        driver.send(DayMessage::Filter(change));
+        if let Some(folder) = folder {
+            driver.send(HomeMessage::GoTo(Some(folder.into())));
+        }
+        driver
+    };
+    shots.save("101-added", &mut sifted(Change::Added, None));
+    let mut driver = sifted(Change::Added, Some("/home/ada/Projets"));
+    driver.click_on("vm.qcow2");
+    shots.save("101b-added-inside", &mut driver);
+    shots.save(
+        "101c-removed",
+        &mut sifted(Change::Removed, Some("/home/ada/Documents")),
+    );
+
+    let text = || sample::traced(sample::old_text());
+    shots.of("102-versions", text());
+    shots.sized("102b-versions-520", text(), 520.0, 760.0);
+    shots.sized("102c-versions-1920", text(), 1920.0, 1080.0);
+    let mut app = text();
+    app.home.panel = Panel::Look;
+    shots.of("102d-version-large", app);
+    let mut app = text();
+    app.home.past.choose_first();
+    shots.of("102e-version-loads", app);
+    shots.of("102f-pictures", sample::traced(sample::old_picture()));
+    let mut app = sample::traced(sample::old_picture());
+    app.home.panel = Panel::Look;
+    shots.of("102g-pictures-large", app);
+    shots.of("102h-same", sample::traced(sample::same_file()));
+    let mut app = text();
+    if let Some(trace) = &mut app.home.trace {
+        trace.versions = Versions::Loading;
+    }
+    shots.of("102i-versions-load", app);
+
+    let search = |text: &str| sample::searched(text);
+    shots.of("103-search", search("rapport"));
+    let mut driver = Driver::new(search("rapport"), DESIGN);
+    driver.click_on("rapport final.odt");
+    shots.save("103b-search-chosen", &mut driver);
+    shots.of("103c-search-none", search("zzz"));
+    shots.of("103d-search-empty", search(""));
+    let mut app = search("rapport");
+    if let Some(search) = &mut app.home.search {
+        search.answer = Some(search::Answer {
+            is_empty_handed: true,
+            ..search::Answer::default()
+        });
+    }
+    shots.of("103e-search-prepares", app);
+    let mut app = search("rapport");
+    if let Some(Ok(status)) = &mut app.status {
+        status.settings.search = false;
+    }
+    shots.of("103f-search-off", app);
+    let mut driver = Driver::new(search("rapport"), Size::new(520.0, 760.0));
+    driver.click_on("rapport final.odt");
+    shots.save("103g-search-520", &mut driver);
+
+    let mut driver = Driver::new(of_the_design(), DESIGN);
+    driver.click_on("à leur place");
+    shots.save("104-in-place", &mut driver);
+    let asking = |number, width, height| {
+        let mut app = of_the_design();
+        app.home.rescue = Rescue::Asking(Box::new(sample::question(number)));
+        Driver::new(app, Size::new(width, height))
+    };
+    shots.save("104b-question", &mut asking(3, 1160.0, 560.0));
+    shots.save("104c-question-one", &mut asking(1, 1160.0, 560.0));
+    shots.save("104d-question-many-520", &mut asking(60, 520.0, 760.0));
+    let mut app = of_the_design();
+    app.home.ticks.clear();
+    app.home.can_undo = true;
+    app.home.rescue = Rescue::Placed(Summary {
+        came: 12,
+        replaced: 1,
+        beside: 2,
+        same: 214,
+        folder: Some("/home/ada/Documents".into()),
+        ..Summary::default()
+    });
+    shots.of("104e-put-back", app);
+    let mut app = of_the_design();
+    app.home.ticks.clear();
+    app.home.can_undo = true;
+    shots.of("104f-undo-later", app);
+    shots.sized("104g-in-place-520", of_the_design(), 520.0, 760.0);
+
+    let look = Change::Added;
+    let theme = |family, variant| ThemeChange::Theme { family, variant };
+    let largest = [
+        ThemeChange::FontSize(FontSize::Large),
+        ThemeChange::TextSize(TextSize::XLarge),
+        ThemeChange::DyslexiaFont(true),
+    ];
+    for (name, change) in [
+        ("tokyonight", vec![theme("tokyonight", "night")]),
+        ("parchment", vec![theme("parchment", "light")]),
+        ("high-contrast", vec![ThemeChange::HighContrast(true)]),
+        ("largest", largest.into()),
+    ] {
+        with(&change, || {
+            shots.save(&format!("105-day-{name}"), &mut sifted(look, None));
+            shots.of(&format!("105b-versions-{name}"), text());
+            let mut driver = Driver::new(search("rapport"), DESIGN);
+            driver.click_on("rapport final.odt");
+            shots.save(&format!("105c-search-{name}"), &mut driver);
+            shots.save(
+                &format!("105d-question-{name}"),
+                &mut asking(3, 1160.0, 560.0),
+            );
+        });
+    }
 }

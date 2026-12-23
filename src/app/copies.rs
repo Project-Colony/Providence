@@ -3,6 +3,7 @@
 
 use super::{App, Message, Notice, Page, pick};
 use crate::background;
+use crate::engine::catalogue;
 use crate::engine::exclusion::Exclusion;
 use crate::engine::repository::path_on_disk;
 use crate::engine::restic::Restic;
@@ -59,6 +60,8 @@ pub enum CopiesMessage {
     /// These files are not to be copied, by path inside a copy.
     ExcludeFiles(Vec<String>),
     GameSaves(bool),
+    /// Keep the names of the files for the search, or remove them.
+    Search(bool),
     /// This cache was copied all the same, and is not to be any more.
     SkipCache(PathBuf),
     Kind(String, DiskKind),
@@ -159,6 +162,7 @@ impl App {
                 })
             }
             CopiesMessage::ExcludeFiles(files) => self.exclude_files(files),
+            CopiesMessage::Search(wanted) => self.switch_search(wanted),
             CopiesMessage::GameSaves(wanted) => {
                 self.change(move |settings| settings.game_saves = wanted)
             }
@@ -272,6 +276,21 @@ impl App {
                 settings.accepted_unread.insert(file.clone(), now);
             }
         })
+    }
+
+    /// Without the search, no list of names stays on the disk.
+    fn switch_search(&mut self, wanted: bool) -> Task<Message> {
+        let changed = self.change(move |settings| settings.search = wanted);
+        self.search_again();
+        let Some(places) = self.places.clone().filter(|_| !wanted) else {
+            return changed;
+        };
+        let removed = background::once(move || {
+            if let Err(error) = catalogue::remove_all(&places) {
+                tracing::warn!("cannot remove the names of the files: {error}");
+            }
+        });
+        Task::batch([changed, removed.discard()])
     }
 
     fn exclude(&mut self, rule: Result<Exclusion, setup::Refusal>) -> Task<Message> {

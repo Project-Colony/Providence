@@ -2,16 +2,23 @@
 //! with 64 days of copies.
 
 use super::App;
+use super::day::{Answer, Changes};
 use super::home::Listing;
+use super::search::{self, Hit};
 use super::sheet::SheetView;
+use super::trace::{Seen, SeenContent, SeenPicture, Trace};
+use crate::engine::difference::{Altered, Change};
 use crate::engine::disk::Space;
 use crate::engine::exclusion::Exclusion;
+use crate::engine::files::Stamp;
 use crate::engine::history::{Copy, Entry, FolderCount, History, Outcome, RestoreTest, Task};
 use crate::engine::outside::{Place, Size, Subject, Why};
 use crate::engine::password::Password;
 use crate::engine::practice::Practice;
 use crate::engine::presence::{self, Presence};
+use crate::engine::preview::{Line, Side, Today};
 use crate::engine::progress::Activity;
+use crate::engine::put_back::{Conflict, Face, Kind, Prepared};
 use crate::engine::rebuildable::Tool;
 use crate::engine::repository::{Node, NodeKind};
 use crate::engine::schedule::TimerState;
@@ -19,6 +26,8 @@ use crate::engine::settings::{Destination, DiskKind, Settings};
 use crate::engine::sheet::Sheet;
 use crate::engine::status::{DestinationStatus, Status};
 use crate::engine::unread::{Reason, Unread};
+use crate::engine::versions::Version;
+use iced::widget::image::Handle;
 use jiff::civil::Date;
 use jiff::{Timestamp, ToSpan, ZonedDateTime};
 use std::collections::BTreeMap;
@@ -354,4 +363,218 @@ pub fn open_folder(app: &mut App) {
     .collect();
     app.home
         .set_listing("/home/ada/Projets", Listing::Ready(nodes));
+}
+
+/// What 12 December changed.
+pub fn know_the_day(app: &mut App) {
+    let of = |change, files: &[(&str, u64)]| -> Vec<Altered> {
+        let files = files.iter().map(|(path, size)| Altered {
+            path: format!("/home/ada/{path}"),
+            change,
+            kind: NodeKind::File,
+            size: Some(*size),
+        });
+        files.collect()
+    };
+    let mut altered = of(
+        Change::Added,
+        &[
+            ("Projets/vm.qcow2", 21_000_000_000),
+            ("Projets/site/public/film.mp4", 1_400_000_000),
+            ("Projets/site/index.html", 4_100),
+            ("Projets/notes de réunion.md", 2_100),
+            ("Photos/2026/DSC_0412.jpg", 8_400_000),
+            ("Photos/2026/DSC_0413.jpg", 7_900_000),
+            ("Documents/facture.pdf", 210_000),
+        ],
+    );
+    altered.extend(of(
+        Change::Changed,
+        &[
+            ("Projets/Colony/src/main.rs", 12_000),
+            ("Documents/budget.ods", 48_000),
+        ],
+    ));
+    altered.extend(of(
+        Change::Removed,
+        &[
+            ("Documents/rapport final.odt", 310_000),
+            ("Documents/ancien/devis.pdf", 90_000),
+        ],
+    ));
+    let changes = Changes::new("copy52".into(), date("2026-12-11"), altered, true);
+    app.home.day.know("copy53", Answer::Ready(changes));
+}
+
+/// The versions of one file on the timeline, the last one under the handle.
+pub fn traced(seen: Seen) -> App {
+    let mut app = of_the_design();
+    app.home.ticks.clear();
+    app.home.folder = Some("/home/ada/Projets".into());
+    let is_picture = matches!(seen.content, SeenContent::Pictures { .. });
+    let name = if is_picture {
+        "maquette.png"
+    } else {
+        "notes de réunion.md"
+    };
+    let path = format!("/home/ada/Projets/{name}");
+    app.home.ticks.toggle(&path, NodeKind::File, |_| None);
+    let version = |copies: std::ops::Range<usize>, size, day: &str| Version {
+        size,
+        modified: Some(night(date(day))),
+        changed: None,
+        copies: copies.map(|copy| format!("copy{copy}")).collect(),
+        is_deleted: false,
+    };
+    let versions = vec![
+        version(12..31, 900, "2026-11-01"),
+        version(31..32, 1_400, "2026-11-20"),
+        version(32..50, 1_700, "2026-11-21"),
+        version(50..64, 2_100, "2026-12-09"),
+    ];
+    let mut trace = Trace::new(path, "games".into(), app.home.folder.clone());
+    trace.know(versions, seen);
+    app.home.trace = Some(trace);
+    let _ = app.go_to_version();
+    app
+}
+
+fn today(size: u64) -> Today {
+    Today::Different(Stamp {
+        size,
+        modified: Some(night(date("2026-12-20"))),
+        changed: None,
+    })
+}
+
+pub fn old_text() -> Seen {
+    let lines = [
+        (Side::Both, "# Réunion du 8 décembre"),
+        (Side::Both, ""),
+        (Side::Old, "Présents : Ada, Grace, Alan"),
+        (Side::Today, "Présents : Ada, Grace"),
+        (Side::Both, ""),
+        (Side::Both, "- La maquette est validée."),
+        (Side::Old, "- Livraison le 15 janvier, si le budget suit."),
+        (Side::Old, "- Demander un devis pour l’hébergement."),
+        (Side::Today, "- Livraison le 30 janvier."),
+        (Side::Both, "- Prochaine réunion le 22."),
+        (Side::Skipped(41), ""),
+        (Side::Both, "Relu par Grace."),
+    ];
+    let lines = lines.map(|(side, text)| Line {
+        side,
+        text: text.into(),
+    });
+    Seen {
+        today: today(1_900),
+        content: SeenContent::Text {
+            lines: lines.into(),
+            is_cut: false,
+        },
+    }
+}
+
+pub fn old_picture() -> Seen {
+    // A sky over a field, with a sun that moved.
+    let picture = |sun: (u32, u32)| {
+        let (width, height) = (600u32, 400u32);
+        let point = |at: u32| {
+            let (x, y) = (at % width, at / width);
+            let near = x.abs_diff(sun.0).pow(2) + y.abs_diff(sun.1).pow(2) < 45 * 45;
+            match (near, y > 270) {
+                (true, _) => [250, 214, 90, 255],
+                (_, true) => [74, 140, 82, 255],
+                _ => [150, 196, 232, 255],
+            }
+        };
+        let pixels: Vec<u8> = (0..width * height).flat_map(point).collect();
+        SeenPicture {
+            handle: Handle::from_rgba(width, height, pixels),
+            width,
+            height,
+            full: (3000, 2000),
+        }
+    };
+    Seen {
+        today: today(9_400_000),
+        content: SeenContent::Pictures {
+            old: picture((130, 110)),
+            today: Some(picture((450, 90))),
+        },
+    }
+}
+
+pub fn same_file() -> Seen {
+    Seen {
+        today: Today::Same,
+        content: SeenContent::Unknown,
+    }
+}
+
+/// A search over the 64 copies.
+pub fn searched(text: &str) -> App {
+    let mut app = of_the_design();
+    app.home.ticks.clear();
+    let hit = |path: &str, kind, is_gone, copies: std::ops::Range<i64>| {
+        let copies = copies.map(|copy| {
+            let day = date("2026-10-20").saturating_add(copy.days());
+            ("games".to_string(), night(day), format!("copy{copy}"))
+        });
+        let copies: Vec<_> = copies.collect();
+        Hit {
+            path: format!("/home/ada/{path}"),
+            kind,
+            is_gone,
+            last_seen: copies.last().unwrap().1,
+            copies,
+        }
+    };
+    let results = if text == "rapport" {
+        vec![
+            hit("Documents/rapport final.odt", NodeKind::File, true, 20..53),
+            hit("Documents/rapport.odt", NodeKind::File, true, 0..12),
+            hit(
+                "Projets/labo/rapport de stage (brouillon).docx",
+                NodeKind::File,
+                true,
+                30..41,
+            ),
+            hit("Documents/Rapports", NodeKind::Folder, false, 0..64),
+            hit(
+                "Documents/Rapports/rapport 2026.pdf",
+                NodeKind::File,
+                false,
+                40..64,
+            ),
+        ]
+    } else {
+        Vec::new()
+    };
+    let covered = night(date("2026-12-22"));
+    app.home.search = Some(search::made_up(text, results, covered));
+    app
+}
+
+/// Files that are another thing today.
+pub fn question(number: usize) -> Prepared {
+    let files = [
+        ("Documents/budget.ods", Kind::File, Kind::File),
+        ("Projets/notes de réunion.md", Kind::File, Kind::File),
+        ("Projets/labo", Kind::Folder, Kind::Link),
+    ];
+    let conflicts = (0..number).map(|rank| {
+        let (path, old, today) = files[rank % files.len()];
+        let face = |kind, size, day| Face {
+            kind,
+            size,
+            modified: Some(night(date(day))),
+        };
+        Conflict::made_up(
+            format!("/home/ada/{path}").into(),
+            face(old, 48_000, "2026-12-03"),
+            face(today, 51_300, "2026-12-20"),
+        )
+    });
+    Prepared::with(conflicts.collect())
 }
