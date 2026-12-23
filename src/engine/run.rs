@@ -329,7 +329,7 @@ struct OnePass<'a> {
     scan: Option<Scan>,
 }
 
-impl OnePass<'_> {
+impl<'a> OnePass<'a> {
     /// Does what is due, or was asked for, at one destination.
     fn serve(&mut self, destination: &Destination) {
         const CHECKS: [Task; 2] = [Task::RestoreTest, Task::ReadCheck];
@@ -477,10 +477,11 @@ impl OnePass<'_> {
         let last = |pass: &Self, task| pass.history.last(id, task).cloned();
         let is_done = |last: &Entry| last.outcome.is_success();
         // Before the check, which takes long.
-        let surveyed = self.work(reached, Task::Cleaning, repository, |pass, open, _| {
-            pass.survey(&reached.destination, open, pass.cancel)
-                .map(drop)
-        });
+        let (surveyed, reporter) =
+            self.work(reached, Task::Cleaning, repository, |pass, open, _| {
+                pass.survey(&reached.destination, open, pass.cancel)
+                    .map(drop)
+            });
         if let Err(failure) = surveyed {
             self.note(
                 id,
@@ -488,8 +489,10 @@ impl OnePass<'_> {
                 now.timestamp(),
                 Outcome::Failed(failure),
             );
+            reporter.finish();
             return self.tell_no_room_made(reached);
         }
+        reporter.finish();
         let is_recent = |last: &Entry| last.ended > now.saturating_sub(RECENT.hours()).timestamp();
         let checked = last(self, Task::ReadCheck).filter(is_done);
         if !checked.is_some_and(|last| is_recent(&last)) {
@@ -772,22 +775,25 @@ impl OnePass<'_> {
     /// Runs one task and writes its result down, whatever it is.
     fn attempt(&mut self, reached: &Reached, task: Task, open_repository: &mut Option<Repository>) {
         let started = Timestamp::now();
-        let result = self.work(reached, task, open_repository, |pass, open, reporter| {
-            pass.perform(&reached.destination, task, started, open, reporter)
-        });
+        let (result, reporter) =
+            self.work(reached, task, open_repository, |pass, open, reporter| {
+                pass.perform(&reached.destination, task, started, open, reporter)
+            });
         let outcome = result.unwrap_or_else(Outcome::Failed);
         self.note(&reached.destination.id, task, started, outcome);
+        reporter.finish();
     }
 
     /// Does something with a repository, opened first if nobody has, while the window
-    /// shows this task.
+    /// shows this task. Finish the report once the result is written down: the window
+    /// then looks for it.
     fn work<T>(
         &mut self,
         reached: &Reached,
         task: Task,
         open_repository: &mut Option<Repository>,
         work: impl FnOnce(&mut Self, &Repository, &mut Reporter<'_>) -> Result<T, Failure>,
-    ) -> Result<T, Failure> {
+    ) -> (Result<T, Failure>, Reporter<'a>) {
         let destination = &reached.destination;
         let was_there = reached.is_there();
         let now = Timestamp::now();
@@ -820,8 +826,7 @@ impl OnePass<'_> {
             Ok(_) => tracing::info!("{task:?} done"),
             Err(failure) => tracing::warn!("{task:?} failed: {failure:?}"),
         }
-        reporter.finish();
-        result
+        (result, reporter)
     }
 
     /// Writes down how a task ended.
