@@ -273,13 +273,15 @@ impl App {
                 snapshots: listed,
                 ..
             } = access.look(&cancel)?;
-            if repository.restic.version < WEIGHS {
+            let status = Status::read(&places, &now).map(Box::new)?;
+            let mut all = status.destinations.iter();
+            // Copies may have disappeared since the last look. That comes first.
+            let is_whole = all.all(|one| one.destination.id != id || one.gone.is_empty());
+            if is_whole && repository.restic.version < WEIGHS {
                 return Err(Failure::ResticTooOld {
                     found: repository.restic.version.to_string(),
                 });
             }
-            // Copies may have disappeared since the last look. That comes first.
-            let status = Status::read(&places, &now).map(Box::new)?;
             let facts = Facts {
                 history: &status.history,
                 destination: &id,
