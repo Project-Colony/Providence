@@ -25,7 +25,7 @@ use iced::{Element, Length, Padding, Point};
 /// the timeline must not move when a folder is ticked.
 pub fn below_when_narrow(look: &Look, room: f32) -> f32 {
     let lines = if fits_on_a_line(look, room) { 2.0 } else { 3.0 };
-    lines * look.px(20.0)
+    lines * look.px(17.0)
 }
 
 /// Do the two places stand side by side?
@@ -39,8 +39,8 @@ fn fits_on_a_line(look: &Look, room: f32) -> bool {
 
 /// Lines close to each other.
 const TIGHT: Padding = Padding {
-    top: 2.0,
-    bottom: 2.0,
+    top: 1.0,
+    bottom: 1.0,
     ..LINK
 };
 

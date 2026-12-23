@@ -141,6 +141,8 @@ pub struct Summary {
     pub rest: Option<PathBuf>,
     /// A folder that got files.
     pub folder: Option<PathBuf>,
+    /// All of it was written down.
+    pub can_undo: bool,
 }
 
 impl Summary {
@@ -196,6 +198,8 @@ struct Swapped {
     /// Everything that is at `place` now.
     marks: Vec<(ExactPath, Mark)>,
     bin: Binned,
+    /// What went there. Another file may have its name in the bin by now.
+    old: Mark,
 }
 
 impl Journal {
@@ -413,8 +417,13 @@ impl Prepared {
         if self.conflicts.is_empty() && self.moves.is_empty() {
             self.set_the_rest_aside();
             self.remove_works();
-            journal.works.retain(|work| !self.works.contains(&work.0));
-            journal.save(places)?;
+            journal.works.clear();
+            // What was done is done, even when nothing more can be written.
+            let saved = journal.save(places);
+            self.done.can_undo = saved.is_ok() && journal.can_undo();
+            if let Err(error) = saved {
+                tracing::warn!("cannot save the journal: {error}");
+            }
             return Ok(Step::Done(self.done));
         }
         journal.save(places)?;
@@ -491,6 +500,7 @@ impl Prepared {
                     place: place.clone().into(),
                     marks: marks(place).0,
                     bin,
+                    old: one.seen,
                 });
             }
             Err(error) => {
@@ -509,13 +519,14 @@ impl Prepared {
     /// What could not be put back goes to a folder the user can see, on the same
     /// disk.
     fn set_the_rest_aside(&mut self) {
-        for work in &self.works {
+        for work in std::mem::take(&mut self.works) {
             let of_it: Vec<_> = self
                 .stuck
                 .iter()
-                .filter(|one| one.starts_with(work))
+                .filter(|one| one.starts_with(&work))
                 .collect();
             let Some(beside) = work.parent().filter(|_| !of_it.is_empty()) else {
+                self.works.push(work);
                 continue;
             };
             let rest = first_free(beside, &self.order.rest, files::create_private_folder);
@@ -527,9 +538,15 @@ impl Prepared {
                 Ok(rest)
             });
             match kept {
-                Ok(rest) => self.done.rest = Some(rest),
-                // They are still in the copies.
-                Err(error) => tracing::warn!("cannot make a folder for the rest: {error}"),
+                Ok(rest) => {
+                    self.done.rest = Some(rest);
+                    self.works.push(work);
+                }
+                // Not removed then, whatever is in it.
+                Err(error) => {
+                    tracing::warn!("cannot make a folder for the rest: {error}");
+                    self.done.rest = Some(work);
+                }
             }
         }
     }
@@ -559,6 +576,7 @@ impl Prepared {
     pub fn stop_here(mut self, places: &Places) -> Option<Summary> {
         self.abandon(places);
         self.done.skipped += self.conflicts.len() as u64;
+        self.done.can_undo = can_undo(places);
         self.done.has_acted().then_some(self.done)
     }
 
@@ -625,7 +643,7 @@ pub fn undo(places: &Places) -> Result<Undone, Failure> {
     let mut journal = Journal::load(places)?;
     let mut undone = Undone::default();
     for one in std::mem::take(&mut journal.swapped) {
-        let is_untouched = marks(&one.place).0 == one.marks;
+        let is_untouched = marks(&one.place).0 == one.marks && one.old.is_the_one_at(&one.bin.file);
         let result = if is_untouched {
             files::swap(&one.bin.file, &one.place)
         } else {
@@ -1066,16 +1084,20 @@ mod tests {
         fs::write(world.home("a"), "worked on").unwrap();
         fs::write(world.home("b"), "worked on").unwrap();
         fs::write(world.home("folder/new"), "mine").unwrap();
-        // Emptied by the user.
+        // The user emptied the bin, and threw another file of this name away.
         let bin = world.places.bin().join("files/d");
-        fs::remove_file(bin).unwrap();
+        fs::write(world.home("other"), "another d").unwrap();
+        fs::remove_file(&bin).unwrap();
+        fs::rename(world.home("other"), bin).unwrap();
         let undone = undo(&world.places).unwrap();
         assert_eq!((undone.files, undone.refused), (1, 3));
         assert_eq!(world.read("a"), "worked on");
         assert_eq!(world.read("b"), "worked on");
         assert_eq!(world.names("folder"), ["new"]);
         assert_eq!(world.read("d"), "old d");
-        assert_eq!(world.in_bin(), ["today b"], "still there to be found");
+        let mut in_bin = world.in_bin();
+        in_bin.sort();
+        assert_eq!(in_bin, ["another d", "today b"], "still there to be found");
     }
 
     #[test]

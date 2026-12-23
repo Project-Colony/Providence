@@ -26,9 +26,10 @@ them.
 > repositories, files taken back. The window is tested without a display, drawn
 > by the processor and by a graphics card. Mounting is tested against a made-up
 > udisks on a private bus. Not tried yet: the hourly timer in a live systemd
-> session, clearing the clipboard, a printer, a real USB disk plugged in or
-> pulled out by hand, very large folders. On Windows and macOS the program
-> builds and its own tests pass, but nothing there starts the copies on its own.
+> session, clearing the clipboard, a printer, the bin of a real desktop, a real
+> USB disk plugged in or pulled out by hand, very large folders. On Windows and
+> macOS the program builds and its own tests pass, but nothing there starts the
+> copies on its own.
 
 ## Why Providence
 
@@ -128,9 +129,35 @@ after each copy, if Providence mounted it.
 - **Recovery sheet.** Every two months Providence asks for its password and tries
   it on the copies. A lost sheet can be printed again as long as the keyring has
   the password.
-- **Taking files back.** Into a new folder, never over existing files. restic
-  reads each file again after writing it, Providence counts them, and the folder
-  gets its final name at the end.
+- **What changed that day.** A click on a bar, or `Enter` on the handle, compares
+  that copy with the one before it and writes the number of files added, changed
+  and removed under the timeline. A click on a number shows these files only, the
+  largest first, and "Leave out from now on" adds what is ticked to the
+  exclusions. Removed files are taken from the copy before.
+- **One file through time.** `H`, with one file ticked, keeps the days when that
+  file changed on the timeline, and the last day of a file that was deleted. The
+  version under the handle is shown next to the file of today: the lines that
+  differ for a text up to 1 MB, the two pictures side by side up to 20 MB, and
+  for anything else whether the two are the same. Nothing is written to the disk
+  for this.
+- **Search.** Typing on the main screen looks for a name in all copies, whatever
+  their date. Files that are no longer on the computer come first, and the
+  timeline shows on which days the chosen one existed. For this Providence keeps
+  the names of all copied files, not encrypted, in one SQLite file for each disk.
+  It is brought up to date after each copy. One switch in Preferences turns the
+  search off and removes the list; restoring never reads it.
+- **Taking files back.** Into a new folder, or in their place. restic reads each
+  file again after writing it, Providence counts them, and a new folder gets its
+  final name at the end.
+- **In their place.** The files arrive in a hidden folder beside their place and
+  are compared with what is there. What is missing moves in. What is the same
+  stays. For the rest Providence shows both dates and sizes and asks, for each
+  file or for all: keep both (the old version gets the date of its copy in its
+  name), replace, or skip. A replaced file goes to the bin, in one step with the
+  arrival of the other one; on a disk without a bin both are kept. A file that is
+  saved while you answer is asked about again. Files that exist only today are
+  not touched. "Undo" works until the next time, and leaves alone a file that
+  changed since. Replacing works on Linux only.
 - **Skipped caches.** Folders that programs mark as a cache (`CACHEDIR.TAG`) are
   not copied, and always listed with their size. One switch copies them all.
 
@@ -138,6 +165,8 @@ There is no copy to a server, and no removal of old copies: a disk that fills up
 has to be replaced or completed by another one.
 
 <img src="assets/screenshots/proof.png" alt="The banner opened over the folders: for the disk Jeux, the dates of the last copy, restore test and read check, the next copy, 145 GB free, the recovery sheet checked 22 days ago and no error, with four buttons.">
+
+<img src="assets/screenshots/versions.png" alt="The versions of the file notes de réunion.md: the timeline has four bars, and above it the text of 9 December with the lines that are gone since then in red and the new ones in green.">
 
 <img src="assets/screenshots/outside.png" alt="The page of what is not in the copy: dashed cards for the folders never chosen, other disks, links and exclusions, each with its size. The downloads are chosen, with the reason and the size on the right under the button Protect this place.">
 
@@ -151,12 +180,17 @@ has to be replaced or completed by another one.
 | `Space` | tick a folder or a file |
 | `Enter` | open a folder, or press a control |
 | `Backspace` | go up one folder |
-| `Left`, `Right` | previous and next copy |
+| `Left`, `Right` | previous and next copy, or version of a file |
 | `Page Up`, `Page Down` | one month back or forward |
 | `Home`, `End` | first and last copy |
 | `Ctrl+B` | copy now |
 | `Ctrl+R` | restore what is ticked |
 | `Ctrl+I` | the facts behind the banner: dates, checks, free space, errors |
+| letters, `Ctrl+F` | search for a name on any date |
+| `Down` | from the search to its first result |
+| `H` | the versions of the file that is ticked, and back |
+| `Enter` on the handle | what that copy changed |
+| `Ctrl+Z` | undo the last files put back in their place |
 | `Ctrl+,` | Preferences, also behind the program's name |
 | `F5` | read everything again |
 | `Escape` | close what is on top; it never stops a copy |
@@ -167,7 +201,12 @@ has to be replaced or completed by another one.
 providence            opens the window, or calls the one that is open
 providence run        makes the copies and the checks that are due, then exits
 providence status     prints the state as JSON
+providence show PATH  opens the window on the versions of a file, or on a folder
 ```
+
+`providence show` works from a file manager or a shortcut, also for a file that
+was deleted. When no copy has the file, the window says why: a folder nobody
+chose, an exclusion, a cache, or a file newer than the last copy.
 
 `providence status` exits with 0 when the copies are up to date, 10 when one is
 waiting, 11 when one is late, 12 when one failed, 13 before the setup, and 1
@@ -206,7 +245,8 @@ cargo build --release
 Requires Rust 1.100 or newer. The binary is `target/release/providence`
 (`providence.exe` on Windows).
 
-On Linux you also need a C compiler (gcc or clang), and no development package:
+You also need a C compiler, for the SQLite that is built into the program. On
+Linux gcc or clang will do, and no development package:
 Wayland, X11 and the graphics drivers are loaded when the program starts.
 Picking a folder with the mouse goes through the desktop portal; without one,
 its address can be typed.
@@ -278,6 +318,8 @@ network code and connects to no server.
 | Last look at each disk | `seen/` in the data folder | the copies that disappeared |
 | What the last copy met, last pass | `skipped-caches.json` and `heartbeat.json` in the data folder | caches, links and exclusions with their size, and proof that the timer works |
 | Sizes of what is not copied | `sizes.json` in the data folder | they take minutes to count |
+| Names of the copied files | `catalogue/` in the cache folder | the search; it can be deleted, and Preferences can switch it off |
+| What was last put back in place | `put-back.json` in the data folder | to undo it, and to clean up after a power cut |
 | Logs | `providence.log` and `providence-run.log` in the data folder | warnings and errors; the window starts its file over at each launch, the passes at 1 MB |
 | Index of the copies | `restic` in the cache folder | speed; it can be deleted |
 

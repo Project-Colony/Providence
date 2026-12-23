@@ -587,7 +587,8 @@ impl App {
                 self.sheet = None;
                 self.practice = None;
                 self.forget_rescue();
-                self.refresh_past()
+                let refreshed = self.refresh_past();
+                Task::batch([refreshed, self.look_for()])
             }
             HomeMessage::Mount(id) => self.mount(id),
             HomeMessage::Mounted(result) => {

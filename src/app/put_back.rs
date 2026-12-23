@@ -82,7 +82,10 @@ impl App {
             }
             PutBackMessage::GaveUp(done) => {
                 self.home.rescue = match done {
-                    Some(summary) => Rescue::Placed(summary),
+                    Some(summary) => {
+                        self.home.can_undo = summary.can_undo;
+                        Rescue::Placed(summary)
+                    }
                     None => {
                         self.notice = Some(Notice::information(t("put_given_up")));
                         Rescue::Idle
@@ -192,7 +195,7 @@ impl App {
             }
             Ok(Step::Done(summary)) => {
                 self.home.ticks.clear();
-                self.home.can_undo = summary.has_acted();
+                self.home.can_undo = summary.can_undo;
                 self.notice = what_to_say(&summary);
                 self.home.rescue = Rescue::Placed(summary);
             }

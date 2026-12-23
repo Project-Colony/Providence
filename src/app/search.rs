@@ -188,8 +188,9 @@ impl App {
         self.results().iter().find(|one| one.path == *chosen)
     }
 
-    /// Reads the lists of names, a moment after the last letter.
-    fn look_for(&mut self) -> Task<Message> {
+    /// Reads the lists of names for the search that is open, a moment after the last
+    /// letter.
+    pub(super) fn look_for(&mut self) -> Task<Message> {
         let (Some(places), Some(settings), Some(search)) =
             (self.places.clone(), self.settings(), &self.home.search)
         else {

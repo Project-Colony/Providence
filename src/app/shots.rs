@@ -119,9 +119,10 @@ fn main_screen(shots: &Shots) {
     for (stop, name) in [
         (1, "09-focus-facts"),
         (3, "10-focus-copy-now"),
-        (5, "11-focus-card"),
-        (9, "12-focus-button"),
-        (11, "13-focus-timeline"),
+        (7, "11-focus-card"),
+        (13, "12-focus-button"),
+        (15, "12b-focus-in-place"),
+        (16, "13-focus-timeline"),
     ] {
         while driver.stops().1.is_none_or(|on| on + 1 < stop) {
             driver.key(Named::Tab);
@@ -202,6 +203,8 @@ fn looks(shots: &Shots) {
     let mut driver = Driver::new(app, Size::new(1160.0, 700.0));
     driver.click_on("Téléchargements");
     shots.save("30c-english-outside", &mut driver);
+    shots.of("30d-english-versions", sample::traced(sample::old_text()));
+    shots.of("30e-english-search", sample::searched("rapport"));
     let mut app = setup(Step::Sheet, choose);
     app.sheet = Some(sample::sheet());
     let mut driver = Driver::new(app, Size::new(1160.0, 600.0));
@@ -1355,6 +1358,9 @@ fn preferences(shots: &Shots) {
         "98-preferences-disks",
         &mut open(COPIES, &["destinations", "schedule", "restic"]),
     );
+    let mut driver = open(COPIES, &["search"]);
+    driver.app.around.names_size = 38_000_000;
+    shots.save("98b-preferences-search", &mut driver);
     let mut driver = open(COPIES, &["folders", "left_out"]);
     driver.resize(Size::new(520.0, 760.0));
     shots.save("97b-preferences-520", &mut driver);

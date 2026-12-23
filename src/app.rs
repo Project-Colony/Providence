@@ -604,6 +604,8 @@ impl App {
         let ids = self.unread_repositories(before);
         tasks.push(self.read_repositories(ids));
         tasks.push(self.show_file());
+        // A copy that has just ended has new names.
+        tasks.push(self.look_for());
         if first {
             // Once at each launch: Colony may have moved the program since.
             tasks.push(self.follow_schedule());
