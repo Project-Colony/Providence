@@ -1275,7 +1275,7 @@ mod with_restic {
 
     #[test]
     fn three_questions_lead_to_files_that_come_back() {
-        keyring_core::set_default_store(keyring_core::mock::Store::new().unwrap());
+        crate::engine::keyring::in_memory();
         with_globals(|| {
             let root = tempfile::tempdir().unwrap();
             let root = root.path().canonicalize().unwrap();
@@ -1439,7 +1439,7 @@ mod with_restic {
 
     #[test]
     fn the_timeline_answers_and_files_go_back_in_place() {
-        keyring_core::set_default_store(keyring_core::mock::Store::new().unwrap());
+        crate::engine::keyring::in_memory();
         with_globals(|| {
             let root = tempfile::tempdir().unwrap();
             let root = root.path().canonicalize().unwrap();

@@ -576,7 +576,8 @@ mod tests {
         let both = &["/home/ada/Docs", "/home/ada/Photos"];
         let counted = |photos| Copy {
             folders: vec![FolderCount {
-                path: "/home/ada/Photos".into(),
+                // Another text on Windows.
+                path: path_in_copy("/home/ada/Photos".as_ref()),
                 files: photos,
                 bytes: 0,
                 game: None,
