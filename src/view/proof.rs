@@ -11,6 +11,7 @@ use crate::app::server::ServerMessage;
 use crate::app::sheet::SheetMessage;
 use crate::app::{App, Message};
 use crate::engine::address::Address;
+use crate::engine::cleaning::Obstacle;
 use crate::engine::due::{self, State};
 use crate::engine::history::{Copy, Different, Entry, Outcome, Task as Job};
 use crate::engine::progress::Activity;
@@ -848,7 +849,14 @@ fn no_room(app: &App, status: &Status, one: &DestinationStatus) -> Option<String
         return Some(t(key).to_string());
     }
     let too_old = app.restic_too_old(id);
-    too_old.or_else(|| app.obstacle(id).map(|held| obstacle(held).to_string()))
+    let held = || {
+        Some(match app.obstacle(id)? {
+            // The other words lead to the page this stands on.
+            Obstacle::Gone => t("obstacle_gone_here"),
+            held => obstacle(held),
+        })
+    };
+    too_old.or_else(|| held().map(str::to_string))
 }
 
 /// The same in sight, since a button that does nothing explains itself to a mouse only.

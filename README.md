@@ -183,8 +183,11 @@ a fire. Malware on the computer can use the same key and delete them.
   the names of all copied files, not encrypted, in one SQLite file for each disk.
   It is brought up to date after each copy, for at most 2 minutes on a removable
   disk and 15 on another one. A first list that does not fit gets up to four times
-  as long, and until it is there the search says so. One switch in Preferences turns the
-  search off and removes the list; restoring never reads it.
+  as long. When comparing two copies takes more than two minutes, the list moves
+  to once a week. A search in a list that is behind, or without the list of one
+  disk, says up to which copy it looked and which disk is missing, and "Complete
+  the list" makes it now. One switch in Preferences turns the search off and removes
+  the list; restoring never reads it.
 - **Taking files back.** Into a new folder, or in their place. restic reads each
   file again after writing it, Providence counts them, and a new folder gets its
   final name at the end.
@@ -248,9 +251,11 @@ providence status     prints the state as JSON
 providence show PATH  opens the window on the versions of a file, or on a folder
 ```
 
-`providence show` works from a file manager or a shortcut, also for a file that
-was deleted. When no copy has the file, the window says why: a folder nobody
-chose, an exclusion, a cache, or a file newer than the last copy.
+`providence show` works from a file manager or a shortcut, also for a file or a
+folder that was deleted: a folder opens in the last copy that has it. When no copy
+has it, the window says why: a folder nobody chose, an exclusion, a cache, or a
+file newer than the last copy. When a disk or a server with copies could not be
+read, the window names it.
 
 `providence status` exits with 0 when the copies are up to date, 10 when one is
 waiting, 11 when one is late, 12 when one failed, 13 before the setup, and 1

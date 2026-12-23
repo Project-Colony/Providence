@@ -43,47 +43,65 @@ pub fn line<'a>(app: &App, look: &Look, room: f32) -> Option<Element<'a, Message
     let day = date::day(day, app.now.date());
     // The handle says the day too, and a narrow window needs the room.
     let is_narrow = room < look.px(560.0);
+    let gap = look.gap(10.0);
+    let width = |text: &str, size| {
+        let size = look.typo.sz(size);
+        measure(text, look.typo.regular, size, f32::INFINITY).width + gap
+    };
+    let link_width = |key| width(t(key), 12) + TIGHT.left + TIGHT.right;
 
-    let mut line: Row<'a, Message> = match answer {
-        Answer::Asking => row![
-            plain(t_with("day_asks", &[("day", &day)])),
-            pieces::dots(look, look.safe, app.now.second()),
-        ],
-        Answer::First => row![plain(t_with("day_first", &[("day", &day)]))],
+    let (text, after) = match answer {
+        Answer::Asking => (t_with("day_asks", &[("day", &day)]), None),
+        Answer::First => (t_with("day_first", &[("day", &day)]), None),
         Answer::Failed(failure) => {
             let what = lower_first(&explain_here(failure).what);
-            row![plain(t_with("day_note", &[("day", &day), ("what", &what)]))]
+            (t_with("day_note", &[("day", &day), ("what", &what)]), None)
         }
         Answer::Ready(changes) if changes.files == [0; 3] => {
-            row![plain(t_with("day_nothing", &[("day", &day)]))]
+            (t_with("day_nothing", &[("day", &day)]), None)
         }
-        Answer::Ready(changes) => {
-            let mut line =
-                row![].push((!is_narrow).then(|| plain(t_with("day_is", &[("day", &day)]))));
-            for (change, key) in CHANGES {
-                let files = changes.files[change as usize];
-                let is_on = app.home.day.filter == Some(change);
-                line = line.push(number(look, count(key, files), change, files > 0, is_on));
-            }
-            let before = date::day(changes.date, app.now.date());
-            let since = t_with("day_since", &[("day", &before)]);
-            // A narrow window keeps the numbers.
-            let font = look.typo.regular;
-            let width = measure(&since, font, look.typo.sz(13), f32::INFINITY).width;
-            line.push((room > width + look.px(550.0)).then(|| plain(since)))
-        }
+        Answer::Ready(changes) => (t_with("day_is", &[("day", &day)]), Some(changes)),
     };
+    let has_text = after.is_none() || !is_narrow;
+    let mut left = room - link_width("close");
+    if has_text {
+        left -= width(&text, 13);
+    }
+    let mut line: Row<'a, Message> = row![].push(has_text.then(|| plain(text)));
+    if matches!(answer, Answer::Asking) {
+        line = line.push(pieces::dots(look, look.safe, app.now.second()));
+    }
+    for (change, key) in CHANGES {
+        let Some(changes) = after else { break };
+        let files = changes.files[change as usize];
+        let is_on = app.home.day.filter == Some(change);
+        let is_short = is_narrow && change == Change::Added;
+        let label = count(if is_short { "day_added_short" } else { key }, files);
+        left -= width(&label, 13) + TIGHT.left + TIGHT.right;
+        line = line.push(number(look, label, change, files > 0, is_on));
+    }
     let is_kept = app
         .home
         .past
         .copy()
         .is_some_and(|copy| app.is_kept(copy.at));
+    let keys = if is_kept {
+        ["day_keep_not", "day_keep_not_short"]
+    } else {
+        ["day_keep", "day_keep_short"]
+    };
     // The way out of a narrow window comes first.
-    let keep = (room >= look.px(760.0)).then(|| {
-        let key = if is_kept { "day_keep_not" } else { "day_keep" };
+    let key = keys.into_iter().find(|key| link_width(key) <= left);
+    let keep = key.map(|key| {
+        left -= link_width(key);
         let message = CleaningMessage::Keep(!is_kept).into();
         let link = pieces::link(look, t(key), 12, muted, Some(message)).padding(TIGHT);
         pieces::with_tip(look, link, t("day_keep_what").to_string())
+    });
+    let since = after.and_then(|changes| {
+        let before = date::day(changes.date, app.now.date());
+        let since = t_with("day_since", &[("day", &before)]);
+        (width(&since, 13) <= left).then(|| plain(since))
     });
     let close = pieces::link(look, t("close"), 12, muted, Some(DayMessage::Close.into()));
     // It ends where the axis does.
@@ -92,12 +110,13 @@ pub fn line<'a>(app: &App, look: &Look, room: f32) -> Option<Element<'a, Message
         ..TIGHT
     });
     line = line
+        .push(since)
         .push(space().width(Length::Fill))
         .push(keep)
         .push(close);
     Some(
         // A number that is on has a plate, which must not touch its neighbours.
-        line.spacing(look.gap(10.0))
+        line.spacing(gap)
             .align_y(Vertical::Center)
             .height(height(look))
             .into(),

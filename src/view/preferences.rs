@@ -530,6 +530,8 @@ fn about<'a>(app: &App, look: &Look) -> Element<'a, Message> {
             logging::file_path().map(|path| path.display().to_string()),
         ))
         .push(keys(look))
+        // The bar of the list stands at the edge of the page.
+        .width(Length::Fill)
         .into()
 }
 
