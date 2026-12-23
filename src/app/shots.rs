@@ -216,7 +216,7 @@ fn after(settings: Settings, entries: impl IntoIterator<Item = Outcome>) -> App 
 fn running(task: Task, part: f32) -> Activity {
     Activity::Running(Some(Running {
         destination: "games".into(),
-        task,
+        task: Some(task),
         started: sample::now().timestamp(),
         amount: Amount {
             part,

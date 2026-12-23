@@ -8,6 +8,7 @@
 mod answers;
 mod disks;
 mod games;
+mod past;
 
 use providence::engine::due::State;
 use providence::engine::exclusion::Exclusion;

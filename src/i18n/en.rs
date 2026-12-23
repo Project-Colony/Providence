@@ -1323,4 +1323,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "They hold characters that are not text. Rename them, or leave out the folder they are in.",
     ),
     ("card_in", "in {name}"),
+    // Search
+    ("running_names", "The list for the search is being made"),
+    (
+        "running_names_what",
+        "The copy is done. The names of its files are being added to the search.",
+    ),
+    ("word_listing", "Listing"),
 ];

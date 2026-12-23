@@ -19,6 +19,7 @@ use super::unread::{Group, Reason};
 use crate::NAME;
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
@@ -270,6 +271,25 @@ impl Repository {
         .check()
     }
 
+    /// Hands the content of a file to `on_bytes`, piece by piece, until it says
+    /// that it has seen enough.
+    pub fn dump(
+        &self,
+        snapshot: &str,
+        path: &str,
+        cancel: &Cancel,
+        on_bytes: impl FnMut(&[u8]) -> bool,
+    ) -> Result<(), Failure> {
+        self.restic.read(
+            &self.address,
+            self.cache.as_deref(),
+            &self.password,
+            ["--no-lock", "dump", snapshot, path],
+            cancel,
+            on_bytes,
+        )
+    }
+
     /// Every copy in the repository, the oldest first.
     pub fn snapshots(&self, cancel: &Cancel) -> Result<Vec<Snapshot>, Failure> {
         let mut snapshots: Vec<Snapshot> = self.document(&["snapshots"], cancel)?;
@@ -328,10 +348,16 @@ impl Repository {
         cancel: &Cancel,
         mut on_node: impl FnMut(Node),
     ) -> Result<(), Failure> {
+        /// More than this, and the command line could become too long.
+        const NAMED: usize = 500;
         let mut arguments = vec!["--recursive", snapshot];
-        arguments.extend(items.iter().map(|item| askable(item)));
+        if items.len() <= NAMED {
+            arguments.extend(items.iter().map(|item| askable(item)));
+        }
+        let wanted: HashSet<&str> = items.iter().map(String::as_str).collect();
         self.for_each_node(&arguments, cancel, |node| {
-            if items.is_empty() || items.iter().any(|item| is_inside(&node.path, item)) {
+            let mut around = std::iter::successors(Some(node.path.as_str()), |path| parent(path));
+            if items.is_empty() || around.any(|path| wanted.contains(path)) {
                 on_node(node);
             }
         })
@@ -432,7 +458,7 @@ impl Repository {
     }
 
     /// Runs a command that prints a single JSON document.
-    fn document<T: DeserializeOwned>(
+    pub(super) fn document<T: DeserializeOwned>(
         &self,
         arguments: &[&str],
         cancel: &Cancel,
@@ -447,7 +473,7 @@ impl Repository {
         serde_json::from_str(&json).map_err(unreadable)
     }
 
-    fn for_each_node(
+    pub(super) fn for_each_node(
         &self,
         arguments: &[&str],
         cancel: &Cancel,
@@ -592,7 +618,7 @@ fn unreadable(error: serde_json::Error) -> Failure {
 /// between folders on every system, so a `\` is part of a name. Where restic
 /// put a replacement character, a set of that one character matches what the
 /// name really holds; the character alone does not.
-fn pattern_in_copy(path: &str) -> String {
+pub(super) fn pattern_in_copy(path: &str) -> String {
     escape(path, &['*', '?', '[', '\\']).replace(char::REPLACEMENT_CHARACTER, "[\u{fffd}]")
 }
 

@@ -1,0 +1,9 @@
+{"message_type":"change","path":"/home/ada/docs/a.txt","modifier":"M"}
+{"message_type":"change","path":"/home/ada/docs/bb","modifier":"-"}
+{"message_type":"change","path":"/home/ada/docs/caf�","modifier":"M"}
+{"message_type":"change","path":"/home/ada/docs/new.txt","modifier":"+"}
+{"message_type":"change","path":"/home/ada/docs/sub","modifier":"T"}
+{"message_type":"change","path":"/home/ada/fresh/","modifier":"+"}
+{"message_type":"change","path":"/home/ada/fresh/deep/","modifier":"+"}
+{"message_type":"change","path":"/home/ada/fresh/deep/q","modifier":"+"}
+{"message_type":"statistics","source_snapshot":"8cdc08174e1d3953562b1fb17df68972a7f5c4f55b70c2641d82c8649a0a6027","target_snapshot":"88f862b46d2b394faef7d276f7f733a4b0e9cbced6a96e1f190ef0ed25c36062","changed_files":2,"added":{"files":2,"dirs":2,"others":0,"data_blobs":5,"tree_blobs":12,"bytes":8029},"removed":{"files":1,"dirs":0,"others":0,"data_blobs":3,"tree_blobs":11,"bytes":7234}}

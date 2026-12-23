@@ -77,6 +77,27 @@ pub enum DiffLine {
     Other,
 }
 
+/// An element of `restic find`: what one copy has under the path that was asked
+/// for. Copies without it are not listed.
+#[derive(Debug, Deserialize)]
+pub struct FoundIn {
+    pub snapshot: String,
+    pub matches: Vec<Match>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Match {
+    pub path: String,
+    #[serde(default, rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub mtime: Option<Timestamp>,
+    #[serde(default)]
+    pub ctime: Option<Timestamp>,
+}
+
 /// A line of any command, on standard error. Some are plain text instead.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "message_type", rename_all = "snake_case")]
@@ -162,4 +183,51 @@ pub struct ListLine<'a> {
     pub mtime: Option<Timestamp>,
     #[serde(default)]
     pub ctime: Option<Timestamp>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What restic 0.20.0 answered about a small folder. 0.17.0 and 0.18.1 say the
+    /// same.
+    #[test]
+    fn recorded_answers_are_understood() {
+        let diff = include_str!("../../tests/data/restic-diff.jsonl");
+        let changes: Vec<_> = diff
+            .lines()
+            .filter_map(|line| match serde_json::from_str(line).unwrap() {
+                DiffLine::Change { path, modifier } => Some((path, modifier)),
+                DiffLine::Other => None,
+            })
+            .collect();
+        let has = |path: &str, modifier: &str| {
+            changes.contains(&(format!("/home/ada/{path}"), modifier.to_string()))
+        };
+        assert_eq!(changes.len(), 8);
+        assert!(has("docs/a.txt", "M") && has("docs/bb", "-") && has("fresh/deep/", "+"));
+        // A folder that became a file: not a word about what was in it.
+        assert!(has("docs/sub", "T") && !diff.contains("docs/sub/"));
+
+        let list = include_str!("../../tests/data/restic-ls.jsonl");
+        let list: Vec<ListLine> = list
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert!(list[0].path.is_none(), "the copy itself");
+        let odd = list.iter().find(|one| {
+            let path = one.path.as_deref();
+            path == Some("/home/ada/docs/[b] *?.txt")
+        });
+        assert_eq!(odd.map(|one| (&*one.kind, one.size)), Some(("file", 2)));
+
+        let found = include_str!("../../tests/data/restic-find.json");
+        let found: Vec<FoundIn> = serde_json::from_str(found).unwrap();
+        let kinds: Vec<_> = found
+            .iter()
+            .map(|one| one.matches[0].kind.as_str())
+            .collect();
+        assert_eq!(kinds, ["file", "dir", "dir"], "the newest copy first");
+        assert_eq!(found[1].matches.len(), 2, "with what the folder holds");
+    }
 }

@@ -1430,4 +1430,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Il contient des caractères qui ne sont pas du texte. Renommez-les, ou excluez le dossier où ils se trouvent.",
     ),
     ("card_in", "dans {name}"),
+    // Search
+    ("running_names", "La liste pour la recherche se prépare"),
+    (
+        "running_names_what",
+        "La copie est faite. Les noms de ses fichiers s’ajoutent à la recherche.",
+    ),
+    ("word_listing", "Liste en cours"),
 ];

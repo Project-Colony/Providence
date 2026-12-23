@@ -465,7 +465,7 @@ fn cards<'a>(app: &'a App, look: &Look, outside_at: Option<usize>) -> Element<'a
 }
 
 fn is_copying(app: &App) -> bool {
-    matches!(&app.activity, Activity::Running(Some(running)) if running.task == Job::Copy)
+    matches!(&app.activity, Activity::Running(Some(running)) if running.task == Some(Job::Copy))
 }
 
 /// The settings or the history cannot be read: what the system says, for

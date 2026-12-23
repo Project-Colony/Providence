@@ -559,9 +559,10 @@ fn under_way(running: Option<&Running>, status: &Status) -> Sentence {
         };
     };
     let title = t(match running.task {
-        Task::Copy => "running_copy",
-        Task::RestoreTest => "running_test",
-        Task::ReadCheck => "running_check",
+        Some(Task::Copy) => "running_copy",
+        Some(Task::RestoreTest) => "running_test",
+        Some(Task::ReadCheck) => "running_check",
+        None => "running_names",
     })
     .to_string();
     let title = match status.settings.destination(&running.destination) {
@@ -571,10 +572,11 @@ fn under_way(running: Option<&Running>, status: &Status) -> Sentence {
         _ => title,
     };
     let second = match running.task {
-        Task::Copy if running.amount.files_total > 0 => amount(&running.amount),
-        Task::Copy => t("running_looks").to_string(),
-        Task::RestoreTest => t("running_test_what").to_string(),
-        Task::ReadCheck => t("running_check_what").to_string(),
+        Some(Task::Copy) if running.amount.files_total > 0 => amount(&running.amount),
+        Some(Task::Copy) => t("running_looks").to_string(),
+        Some(Task::RestoreTest) => t("running_test_what").to_string(),
+        Some(Task::ReadCheck) => t("running_check_what").to_string(),
+        None => t("running_names_what").to_string(),
     };
     Sentence {
         mood: Mood::Working,

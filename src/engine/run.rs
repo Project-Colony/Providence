@@ -5,6 +5,7 @@
 //! [`super::request`] and reads through [`super::status`].
 
 use super::caches::{self, Scan};
+use super::catalogue::{self, Catalogue};
 use super::disk::{self, Space};
 use super::due::{self, State};
 use super::failure::Failure;
@@ -225,6 +226,9 @@ fn passes(
     loop {
         let mut settings = Settings::load(places)?;
         Devices::default().follow(&mut settings);
+        if let Err(error) = catalogue::tidy(places, &settings) {
+            tracing::warn!("cannot remove an old catalogue: {error}");
+        }
         let mut heartbeat = Heartbeat::load(places).unwrap_or_else(|error| {
             tracing::warn!("cannot read the heartbeat, starting a new one: {error}");
             Heartbeat::default()
@@ -290,8 +294,10 @@ fn take_lock(places: &Places) -> io::Result<Option<File>> {
 fn note_cut_short(places: &Places, history: &mut History) -> io::Result<()> {
     // This process holds the lock, so whatever is written there is over.
     if let Some(running) = progress::left_behind(places) {
-        history.add(running.cut_short());
-        history.save(places)?;
+        if let Some(entry) = running.cut_short() {
+            history.add(entry);
+            history.save(places)?;
+        }
         files::remove(&places.running())?;
     }
     Ok(())
@@ -331,6 +337,10 @@ impl OnePass<'_> {
             .iter()
             .any(|task| asked.has(id, *task) || (!waits && check_is_due(self, *task)));
         if !must_copy && !must_check {
+            // A search that is not ready is no reason to mount a disk.
+            if !waits && repository::is_present(&destination.path) {
+                self.list_names(destination, &mut None);
+            }
             self.let_go(destination);
             return;
         }
@@ -362,6 +372,11 @@ impl OnePass<'_> {
             }
         }
 
+        // The copy is safe, and the rest of the visit is for the search.
+        if reached.is_there() {
+            self.list_names(&reached.destination, &mut repository);
+        }
+
         // What was asked for meanwhile is for this visit too. The disk must not be
         // mounted again once the user heard that it can be taken away.
         while !self.cancel.is_stopped() {
@@ -384,6 +399,48 @@ impl OnePass<'_> {
             self.answer_late_copies(id, how);
             self.say_goodbye(destination, how);
         }
+    }
+
+    /// Adds the names of the copied files to the search. Whatever goes wrong here
+    /// is worth a line in the log and no more: the copies are made, and the next
+    /// pass goes on.
+    fn list_names(&mut self, destination: &Destination, open_repository: &mut Option<Repository>) {
+        let (id, now) = (&destination.id, Timestamp::now());
+        let known = self.still_there(id);
+        let Some(number) = destination.repository.as_deref() else {
+            return;
+        };
+        let newest = known.last_copy(id).map(|(made, _)| made);
+        let is_wanted = self.settings.search
+            && !self.cancel.is_stopped()
+            && Catalogue::read(self.places, number).is_none_or(|one| one.is_behind(newest, now));
+        if !is_wanted {
+            return;
+        }
+        // Someone may be waiting to take this disk away.
+        let patience = Duration::from_mins(match destination.disk {
+            DiskKind::AlwaysPlugged => 15,
+            DiskKind::Removable => 2,
+        });
+        let reporter = Reporter::start(self.places, id, None, now);
+        let open = match open_repository.take() {
+            Some(open) => Ok(open),
+            None => open(self.places, self.settings, destination, self.cancel),
+        };
+        let listed = open.and_then(|open| {
+            let snapshots = open.snapshots(self.cancel);
+            let listed = snapshots.and_then(|snapshots| {
+                let mut catalogue = Catalogue::open(self.places, number)?;
+                catalogue.update(&open, &snapshots, now, patience, self.cancel)
+            });
+            *open_repository = Some(open);
+            listed
+        });
+        match listed {
+            Ok(is_whole) => tracing::info!("the names are listed, whole: {is_whole}"),
+            Err(failure) => tracing::warn!("cannot list the names: {failure:?}"),
+        }
+        reporter.finish();
     }
 
     /// Takes the requests that came since the last time.
@@ -419,7 +476,7 @@ impl OnePass<'_> {
         } else {
             Task::ReadCheck
         };
-        let reporter = Reporter::start(self.places, id, task, Timestamp::now());
+        let reporter = Reporter::start(self.places, id, Some(task), Timestamp::now());
         let ours = OurMount {
             uuid: volume.uuid.clone(),
             at: Awake::now(),
@@ -569,7 +626,7 @@ impl OnePass<'_> {
         let destination = &reached.destination;
         let was_there = reached.is_there();
         let started = Timestamp::now();
-        let mut reporter = Reporter::start(self.places, &destination.id, task, started);
+        let mut reporter = Reporter::start(self.places, &destination.id, Some(task), started);
         tracing::info!("{task:?} on {} starts", destination.path.display());
 
         let result = match open_repository.take() {

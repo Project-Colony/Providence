@@ -169,8 +169,10 @@ impl Status {
         Devices::default().follow(&mut settings);
         let mut history: History = super::files::read(&places.history())?;
         let activity = progress::activity(places);
-        if let Activity::CutShort(running) = &activity {
-            history.add(running.clone().cut_short());
+        if let Activity::CutShort(running) = &activity
+            && let Some(entry) = running.clone().cut_short()
+        {
+            history.add(entry);
         }
         let looks = presence::of_all(places, &settings);
         let destinations = DestinationStatus::all(&settings, &history, &looks, now);
@@ -412,7 +414,7 @@ mod tests {
         .save(&places)
         .unwrap();
         let started = "2026-12-10T08:00:00Z".parse().unwrap();
-        let _killed = Reporter::start(&places, "d", Task::Copy, started);
+        let _killed = Reporter::start(&places, "d", Some(Task::Copy), started);
 
         let now = "2026-12-10T12:00[UTC]".parse().unwrap();
         let status = Status::with_timer(&places, &now, TimerState::Active).unwrap();

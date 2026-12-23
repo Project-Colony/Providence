@@ -10,7 +10,7 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -62,6 +62,58 @@ impl Restic {
         cancel: &Cancel,
         mut on_line: impl FnMut(&str),
     ) -> Result<Ending, Failure> {
+        self.start(address, cache, password, arguments, cancel, |stdout| {
+            for_each_line(stdout, &mut on_line)
+        })
+    }
+
+    /// [`Self::run`] for a command whose standard output is the content of a file.
+    /// It ends early, without an error, when `on_bytes` says that it has seen
+    /// enough.
+    pub fn read<S: AsRef<OsStr>>(
+        &self,
+        address: &Path,
+        cache: Option<&Path>,
+        password: &Password,
+        arguments: impl IntoIterator<Item = S>,
+        cancel: &Cancel,
+        mut on_bytes: impl FnMut(&[u8]) -> bool,
+    ) -> Result<(), Failure> {
+        let mut is_enough = false;
+        // Without `--quiet`, restic 0.17 writes a word about the password before
+        // the file.
+        let quiet = [OsString::from("--quiet")].into_iter();
+        let arguments = quiet.chain(arguments.into_iter().map(|one| one.as_ref().into()));
+        let ending = self.start(address, cache, password, arguments, cancel, |mut stdout| {
+            let mut buffer = vec![0; 128 * 1024];
+            loop {
+                match stdout.read(&mut buffer)? {
+                    0 => return Ok(()),
+                    read if on_bytes(&buffer[..read]) => {}
+                    _ => {
+                        is_enough = true;
+                        cancel.interrupt();
+                        return Ok(());
+                    }
+                }
+            }
+        })?;
+        if is_enough {
+            cancel.check()
+        } else {
+            ending.check()
+        }
+    }
+
+    fn start<S: AsRef<OsStr>>(
+        &self,
+        address: &Path,
+        cache: Option<&Path>,
+        password: &Password,
+        arguments: impl IntoIterator<Item = S>,
+        cancel: &Cancel,
+        read: impl FnOnce(ChildStdout) -> io::Result<()>,
+    ) -> Result<Ending, Failure> {
         let mut command = Command::new(&self.program);
         // A RESTIC_ variable meant for the user's own copies would redirect
         // ours or change what they hold.
@@ -100,7 +152,7 @@ impl Restic {
         // An early end, such as an unknown repository, closes this pipe before
         // reading it. The exit code says why.
         let _ = send_password(stdin, password);
-        let read = for_each_line(stdout, &mut on_line);
+        let read = read(stdout);
 
         let code = cancel.finish()?;
         let errors = errors.join().unwrap_or_default();

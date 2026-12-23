@@ -335,7 +335,7 @@ enum Progress {
 
 fn progress(app: &App) -> Option<Progress> {
     match &app.activity {
-        Activity::Running(Some(running)) if running.task == Job::Copy => {
+        Activity::Running(Some(running)) if running.task == Some(Job::Copy) => {
             Some(Progress::Known(running.amount.part))
         }
         Activity::Running(Some(_)) => Some(Progress::Unknown),

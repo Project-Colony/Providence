@@ -89,7 +89,7 @@ fn strip<'a>(app: &'a App, look: &Look, side: f32, extra: f32) -> Strip<'a, Mess
     let past = &app.home.past;
     let growing = match &app.activity {
         Activity::Running(Some(running))
-            if running.task == Job::Copy
+            if running.task == Some(Job::Copy)
                 && app
                     .home
                     .only

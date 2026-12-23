@@ -45,6 +45,8 @@ pub struct Settings {
     pub destinations: Vec<Destination>,
     /// The restic program, when it is not the one Providence finds.
     pub restic: Option<PathBuf>,
+    /// Keep the names of all copied files, for the search over all dates.
+    pub search: bool,
     /// Copy on a schedule. Off, only "copy now" copies.
     pub automatic: bool,
 }
@@ -66,6 +68,7 @@ impl Default for Settings {
             known_gone: BTreeSet::new(),
             destinations: Vec::new(),
             restic: None,
+            search: true,
             automatic: true,
         }
     }

@@ -5,7 +5,11 @@
 //! run` (see [`run`]) does what is due and is the only writer of the history;
 //! the window and `providence status` read what it left (see [`status`]).
 
+#[cfg_attr(not(target_os = "linux"), path = "no_bin.rs")]
+pub mod bin;
 pub mod caches;
+pub mod catalogue;
+pub mod difference;
 pub mod disk;
 pub mod due;
 pub mod exclusion;
@@ -22,7 +26,9 @@ pub mod places;
 pub mod playing;
 pub mod practice;
 pub mod presence;
+pub mod preview;
 pub mod progress;
+pub mod put_back;
 pub mod reach;
 pub mod reading;
 pub mod rebuildable;
@@ -47,6 +53,7 @@ pub mod unread;
 pub mod upheaval;
 pub mod uptime;
 mod vdf;
+pub mod versions;
 pub mod volume;
 
 pub use failure::Failure;

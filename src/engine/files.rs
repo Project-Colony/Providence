@@ -68,6 +68,65 @@ pub fn readable<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::E
     serializer.serialize_str(&path.to_string_lossy())
 }
 
+/// A path that is written exactly, for a file only a program reads. A name on Linux
+/// is any bytes, and JSON holds text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExactPath(pub PathBuf);
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Written {
+    Text(String),
+    Bytes(Vec<u8>),
+}
+
+impl std::ops::Deref for ExactPath {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for ExactPath {
+    fn as_ref(&self) -> &Path {
+        self
+    }
+}
+
+impl From<PathBuf> for ExactPath {
+    fn from(path: PathBuf) -> Self {
+        Self(path)
+    }
+}
+
+impl Serialize for ExactPath {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[cfg(unix)]
+        if self.0.to_str().is_none() {
+            use std::os::unix::ffi::OsStrExt;
+            let bytes = self.0.as_os_str().as_bytes().to_vec();
+            return Written::Bytes(bytes).serialize(serializer);
+        }
+        Written::Text(self.0.to_string_lossy().into_owned()).serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ExactPath {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self(match Written::deserialize(deserializer)? {
+            Written::Text(text) => text.into(),
+            #[cfg(unix)]
+            Written::Bytes(bytes) => {
+                use std::os::unix::ffi::OsStringExt;
+                std::ffi::OsString::from_vec(bytes).into()
+            }
+            #[cfg(not(unix))]
+            Written::Bytes(bytes) => String::from_utf8_lossy(&bytes).into_owned().into(),
+        }))
+    }
+}
+
 /// Can this path be written in the settings and found again there?
 pub fn has_plain_name(path: &Path) -> bool {
     path.to_str().is_some_and(|text| {
@@ -114,15 +173,20 @@ pub struct Stamp {
 impl Stamp {
     /// `None` when there is no such file.
     pub fn of(file: &Path) -> Option<Self> {
-        let metadata = fs::metadata(file).ok()?;
-        Some(Self {
+        Some(Self::from(&fs::metadata(file).ok()?))
+    }
+}
+
+impl From<&fs::Metadata> for Stamp {
+    fn from(metadata: &fs::Metadata) -> Self {
+        Self {
             size: metadata.len(),
             modified: metadata
                 .modified()
                 .ok()
                 .and_then(|time| Timestamp::try_from(time).ok()),
-            changed: changed(&metadata),
-        })
+            changed: changed(metadata),
+        }
     }
 }
 
@@ -136,6 +200,39 @@ fn changed(metadata: &fs::Metadata) -> Option<Timestamp> {
 #[cfg(not(unix))]
 fn changed(_metadata: &fs::Metadata) -> Option<Timestamp> {
     None
+}
+
+/// Gives something another name, only if nothing has that name.
+pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        use rustix::io::Errno;
+        match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+            Ok(()) => return Ok(()),
+            // Some file systems do not know this flag.
+            Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    if fs::symlink_metadata(to).is_ok() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    fs::rename(from, to)
+}
+
+/// Puts each of two files, folders or links in the place of the other, in one step:
+/// at no moment is one of the two places empty. An error where the file system
+/// cannot do that.
+#[cfg(target_os = "linux")]
+pub fn swap(one: &Path, other: &Path) -> io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    Ok(renameat_with(CWD, one, CWD, other, RenameFlags::EXCHANGE)?)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn swap(_one: &Path, _other: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 /// Removes a file that may not be there.
@@ -199,6 +296,17 @@ pub fn real_path(path: &Path) -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn any_name_survives_a_trip_through_json() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        for name in [b"/a/plain ".as_slice(), b"/a/caf\xe9\xff\n"] {
+            let path = ExactPath(Path::new(OsStr::from_bytes(name)).into());
+            let json = serde_json::to_string(&path).unwrap();
+            assert_eq!(serde_json::from_str::<ExactPath>(&json).unwrap(), path);
+        }
+    }
 
     #[test]
     fn folders_that_forbid_writing_are_removed_too() {

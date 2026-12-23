@@ -33,8 +33,9 @@ pub fn state(app: &App, one: &DestinationStatus) -> (Sign, &'static str) {
         && running.destination == *id
     {
         return match running.task {
-            Job::Copy => (Sign::Arrow, "word_copying"),
-            Job::RestoreTest | Job::ReadCheck => (Sign::Glass, "word_checking"),
+            Some(Job::Copy) => (Sign::Arrow, "word_copying"),
+            Some(Job::RestoreTest | Job::ReadCheck) => (Sign::Glass, "word_checking"),
+            None => (Sign::Glass, "word_listing"),
         };
     }
     match one.verdict.state {
