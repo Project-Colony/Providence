@@ -24,14 +24,14 @@ them.
 > **Status:** 0.1.0 is not released yet, and nobody has used it on a real
 > desktop so far. The engine is tested on Linux against restic 0.17.0, 0.18.1
 > and 0.20.0: copies, full and missing disks, killed copies, damaged
-> repositories, files taken back. The window is tested without a display, drawn
-> by the processor and by a graphics card. Mounting is tested against a made-up
-> udisks on a private bus, and copies over SFTP against an `sshd` of the same
-> computer. Not tried yet: a server elsewhere on the network, the hourly timer in a live systemd
-> session, clearing the clipboard, a printer, the bin of a real desktop, a real
-> USB disk plugged in or pulled out by hand, very large folders. On Windows and
-> macOS the program builds and its own tests pass, but nothing there starts the
-> copies on its own.
+> repositories, files taken back. The window is tested without a display,
+> drawn by the processor and by a graphics card. Mounting is tested against a
+> made-up udisks on a private bus, and copies over SFTP against an `sshd` of
+> the same computer. Not tried yet: a server elsewhere on the network, the
+> hourly timer in a live systemd session, clearing the clipboard, a printer,
+> the bin of a real desktop, a real USB disk plugged in or pulled out by hand,
+> very large folders. On Windows and macOS the program builds and its own
+> tests pass, but nothing there starts the copies on its own.
 
 ## Why Providence
 
@@ -59,10 +59,11 @@ a fire. Malware on the computer can use the same key and delete them.
 
 ## What it does
 
-- **First run.** Three steps: which folders, which disk, and the recovery
-  sheet, printed or copied by hand. On a new computer, "I already have a copy"
-  asks for the disk and the password, then brings back the list of folders and
-  exclusions, which are kept in each copy, next to the folders you chose here.
+- **First run.** Three steps: which folders, which disk or server, and the
+  recovery sheet, printed or copied by hand. On a new computer, "I already have
+  a copy" asks for the disk and the password, then brings back the list of
+  folders and exclusions, which are kept in each copy, next to the folders you
+  chose here.
 - **The proof.** A click on the sentence opens the banner over the folders: for
   each disk, the dates of the last copy, restore test and read check, the free
   space, the last error, and buttons to copy, test or check now.
@@ -90,16 +91,18 @@ a fire. Malware on the computer can use the same key and delete them.
   to a lock file or a folder that holds a Python environment and nothing else,
   and leaves it out when you say so. A folder removed from the list shows the
   date of the last copy that has it.
-- **On a server.** The second step takes `user@server`, a port and a folder instead
-  of a disk. Providence shows the fingerprint of the server and the command that
-  gives the same one over there, then a line for `~/.ssh/authorized_keys` that
-  opens SFTP and nothing else. The key is its own, and so is the list of known
-  servers: `~/.ssh` is neither read nor written. A server that does not answer is
-  waited for, and late after three days. One that refuses the key, or shows another
-  fingerprint, is a failure with its own words, and trying again never accepts the
-  new fingerprint: that takes a comparison and a button of its own. The recovery
-  sheet has the address, the port and how to give a new key to the server. It takes
-  OpenSSH on this computer.
+- **On a server.** The second step takes `user@server`, a port and a folder
+  instead of a disk. Providence shows the fingerprint of the server and the
+  command that gives the same one over there, then a line for
+  `~/.ssh/authorized_keys` that opens SFTP and nothing else. The key is its
+  own, and so is the list of known servers: `~/.ssh` is neither read nor
+  written. A server that does not answer is waited for, and late after three
+  days. One that refuses the key, or shows another fingerprint, is a failure
+  with its own words, and trying again never accepts the new fingerprint: that
+  takes a comparison and a button of its own. A second folder on a server you
+  already use shows the fingerprint it had before. The recovery sheet has the
+  address, the port, the fingerprint and how to give a new key to the server.
+  It takes OpenSSH on this computer.
 - **Game saves.** One card for the saves of the Windows games that Steam runs:
   `pfx/drive_c/users` of each prefix in each Steam library, and `userdata`. The
   list is worked out again at each copy, so a new game needs no click. Temporary
@@ -138,20 +141,25 @@ a fire. Malware on the computer can use the same key and delete them.
 - **Free space.** No copy starts with less than 2 GB or 2 percent of the disk
   free, the larger of the two (a tenth of the disk under 20 GB). After 14 days
   with a copy, Providence says how long the space will last at the pace of the
-  last 30, and warns once under 60 days. Some servers do not say how much room they
-  have; the facts then say so.
-- **Making room.** "Make room", among the facts of a disk, shows which old copies
-  could go: their bars turn hollow, with the number of copies and the room they
-  take. Every copy of the last 30 days stays, then one a week for a year, then one a
-  month for ever. The oldest copy, the newest, the last one with no file missing,
-  the last one of a folder you no longer copy, and a complete copy beside a partial
-  one stay too. A click on a hollow bar keeps that day for ever, and so does "Keep
-  for ever" in the line about a day. The work is done seven days after you say yes,
-  or at once. Only copies you saw and agreed to ever go; those that got old enough
-  in the meantime wait for the next time. The copies are checked before and after,
-  and an interrupted cleaning goes on at the next pass. Nothing goes while a loss of
-  files, a mass change or a failed check has no answer, when the last check is two
-  weeks old, or when a date is in the future. This needs restic 0.20 or newer.
+  last 30, and warns once under 60 days. Some servers do not say how much room
+  they have; the facts then say so.
+- **Making room.** "Make room", among the facts of a disk, shows which old
+  copies could go: their bars turn hollow, with the number of copies and the
+  room they take. Every copy of the last 30 days stays, then one a week for a
+  year, then one a month for ever. The oldest copy, the newest, the last one
+  with no file missing, the last one of a folder you no longer copy, and a
+  complete copy beside a partial one stay too. A click on a hollow bar keeps
+  that day for ever, and so does "Keep for ever" in the line about a day. The
+  work is done seven days after you say yes, or at once. Only copies you saw
+  and agreed to ever go; those that got old enough in the meantime wait for the
+  next time. "Cancel" stands beside the date until the last of them is gone,
+  one for each disk. The copies are checked before, unless that was done in the
+  last 24 hours, and after. An interrupted cleaning goes on at the next pass.
+  Nothing goes while a loss of files, a mass change, a failed check or a copy
+  that disappeared has no answer, when the last check is two weeks old, or when
+  a date is in the future. The list of copies is read again just before they
+  go, and once more before their room is freed. This needs restic 0.20 or
+  newer.
 - **Recovery sheet.** Every two months Providence asks for its password and tries
   it on the copies. A lost sheet can be printed again as long as the keyring has
   the password.
@@ -251,14 +259,14 @@ and something calls for a look: files or folders missing from the last one,
 older copies that disappeared from the disk, or a file that changed behind its
 dates. Fields may be added to its JSON, not renamed. `last_seen` is the last
 time the repository of a disk was opened, `missing_copies` counts the copies
-that disappeared from it, and `files_changed_behind_their_dates` lists the files
-whose content is no longer the one of the copy while their size and dates are.
-`copies_to_remove` counts the old copies you agreed to let go and that are still
-there. `folders_changed_at_once` lists the folders most of whose files changed in one
-copy, and `waits_for_game` is true while a copy waits for the end of a game. What
-you accepted in the window is in none of these lists.
-The command reads what the last pass wrote: it asks for no
-password and does not start restic.
+that disappeared from it, and `files_changed_behind_their_dates` lists the
+files whose content is no longer the one of the copy while their size and dates
+are. `copies_to_remove` counts the old copies you agreed to let go and that are
+still there. `folders_changed_at_once` lists the folders most of whose files
+changed in one copy, and `waits_for_game` is true while a copy waits for the
+end of a game. What you accepted in the window is in none of these lists. The
+command reads what the last pass wrote: it asks for no password and does not
+start restic.
 
 ## Installation
 
@@ -296,10 +304,13 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
-The tests need restic in `PATH` on Linux, `dbus-daemon` for the ones about disks,
-and `sshd` with its `sftp-server` for the ones about servers. They draw the window without a display;
-`PROVIDENCE_SHOTS=<folder> cargo test --lib -- --ignored draw_every_screen`
-saves every screen as a picture.
+The tests need restic in `PATH` on Linux, `dbus-daemon` for the ones about
+disks, and `sshd` with its `sftp-server` for the ones about servers. They draw
+the window without a display, and this saves every screen as a picture:
+
+```sh
+PROVIDENCE_SHOTS=<folder> cargo test --lib -- --ignored draw_every_screen
+```
 
 The rest is in the
 [contributing guide](https://github.com/Project-Colony/.github/blob/main/CONTRIBUTING.md)
