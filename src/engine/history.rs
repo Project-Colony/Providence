@@ -6,12 +6,13 @@ use super::failure::Failure;
 use super::files::{self, Stamp};
 use super::places::Places;
 use super::repository::{is_inside, path_in_copy, path_on_disk};
-use super::unread::Unread;
+use super::steam;
+use super::unread::{Group, Unread};
 use super::upheaval::Upheaval;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
 use std::mem::discriminant;
@@ -20,6 +21,8 @@ use std::path::PathBuf;
 /// About five years of daily copies with their checks. The copies themselves
 /// stay in the repository, which lists them.
 const KEPT: usize = 5000;
+/// How many copies of a destination say how much each game has.
+const WITH_GAMES: usize = 30;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -81,6 +84,9 @@ pub struct Copy {
     /// of a destination keeps their names.
     pub unread: Vec<Unread>,
     pub unread_count: u64,
+    /// How many of them there are for each reason, for the last copy only.
+    /// Unknown for the copies made by 0.1.0.
+    pub unread_groups: Vec<Group>,
     /// The chosen folders that no longer exist.
     pub missing: Vec<String>,
     /// The chosen folders that hold files, none of which is in this copy.
@@ -171,10 +177,35 @@ impl Copy {
         self.unread_count > 0 || !self.missing.is_empty() || !self.nothing_from.is_empty()
     }
 
+    /// Puts these games together, under [`steam::ALL`].
+    fn fold_games(&mut self, games: &HashSet<String>) {
+        let is_folded = |one: &FolderCount| one.is_one_game() && games.contains(&one.path);
+        let folded = self.folders.iter().filter(|one| is_folded(one));
+        let (files, bytes) = folded.fold((0, 0), |(files, bytes), one| {
+            (files + one.files, bytes + one.bytes)
+        });
+        let before = self.folders.len();
+        self.folders.retain(|one| !is_folded(one));
+        if self.folders.len() < before {
+            self.folders.push(FolderCount {
+                path: steam::ALL.into(),
+                files,
+                bytes,
+                game: None,
+            });
+        }
+    }
+
     /// The name of the game whose saves are at `path`.
     pub fn game_at(&self, path: &str) -> Option<&str> {
         let folder = self.folders.iter().find(|one| one.path == path)?;
         folder.game.as_deref()
+    }
+}
+
+impl FolderCount {
+    fn is_one_game(&self) -> bool {
+        self.game.is_some()
     }
 }
 
@@ -213,8 +244,9 @@ pub struct Known<'a> {
     /// The Steam libraries that are not there now. `None` when no saves are
     /// wanted.
     pub libraries: Option<&'a [PathBuf]>,
-    /// How many files the user has asked to leave out since the last copy.
-    pub left_out: u64,
+    /// How many files the user has asked to leave out since the last copy, by
+    /// folder.
+    pub left_out: Option<&'a BTreeMap<String, u64>>,
 }
 
 impl History {
@@ -266,13 +298,52 @@ impl History {
                     && old.destination == entry.destination
                 {
                     copy.unread = Vec::new();
+                    copy.unread_groups = Vec::new();
                     copy.wishes = None;
                 }
             }
         }
         self.entries.push(entry);
+        self.fold_games();
         let extra = self.entries.len().saturating_sub(KEPT);
         self.entries.drain(..extra);
+    }
+
+    /// Forty games every day for years are twenty megabytes, read each minute.
+    /// Only the last copies keep a count for each of them, and the last copy that
+    /// has a game: nothing else tells the name of one that was removed since.
+    fn fold_games(&mut self) {
+        let Some(last) = self.entries.last() else {
+            return;
+        };
+        let destination = last.destination.clone();
+        let entries = self.entries.iter_mut().rev();
+        let copies = entries
+            .filter(|entry| entry.destination == destination)
+            .filter_map(|entry| match &mut entry.outcome {
+                Outcome::Copied(copy) => Some(copy),
+                _ => None,
+            });
+        let mut newer: HashSet<String> = HashSet::new();
+        for (rank, copy) in copies.enumerate().skip(WITH_GAMES - 1) {
+            let games = copy.folders.iter().filter(|one| one.is_one_game());
+            let games: Vec<String> = games.map(|one| one.path.clone()).collect();
+            if rank >= WITH_GAMES {
+                copy.fold_games(&newer);
+            }
+            newer.extend(games);
+        }
+    }
+
+    /// The name of the game whose saves are, or were, at `path`.
+    pub fn name_of_game(&self, path: &str) -> Option<&str> {
+        let copies = self.entries.iter().rev();
+        copies
+            .filter_map(|entry| match &entry.outcome {
+                Outcome::Copied(copy) => copy.game_at(path),
+                _ => None,
+            })
+            .next()
     }
 
     /// The entries of one destination, the last one first.
@@ -353,9 +424,10 @@ impl History {
                 .drops
                 .iter()
                 .find(|drop| drop.path == folder.path && !drop.is_accepted(accepted));
+            let (before, since) = open.map_or((files, now), |drop| (drop.before, drop.since));
             // Files that went because the user said so are not lost.
-            let expected = files.saturating_sub(known.left_out);
-            let (before, since) = open.map_or((expected, now), |drop| (drop.before, drop.since));
+            let left_out = known.left_out.and_then(|all| all.get(&folder.path));
+            let before = before.saturating_sub(left_out.copied().unwrap_or(0));
             (folder.files < before.div_ceil(2)).then(|| Drop {
                 path: folder.path.clone(),
                 before,
@@ -427,17 +499,22 @@ impl History {
         lost
     }
 
-    /// Since when each of these files cannot be read: the last copy may have met
-    /// them too.
-    pub fn date_unread(&self, destination: &str, unread: &mut [Unread], now: Timestamp) {
-        let known: BTreeMap<&str, Option<Timestamp>> = self
-            .last_copy(destination)
-            .iter()
-            .flat_map(|(_, copy)| &copy.unread)
-            .map(|one| (one.path.as_str(), one.since))
-            .collect();
-        for one in unread {
-            one.since = known.get(one.path.as_str()).copied().unwrap_or(Some(now));
+    /// Since when each file of a new copy cannot be read: the last copy may have
+    /// met it too. Another reason is another case: a file that belongs to
+    /// someone else is normal, and a disk that fails under it is not.
+    pub fn date_unread(&self, destination: &str, copy: &mut Copy, now: Timestamp) {
+        let last = self.last_copy(destination).map(|(_, copy)| copy);
+        let files = last.iter().flat_map(|copy| &copy.unread);
+        let known: BTreeMap<&str, &Unread> = files.map(|one| (one.path.as_str(), one)).collect();
+        for one in &mut copy.unread {
+            let before = known.get(one.path.as_str());
+            let before = before.filter(|old| old.reason == one.reason || old.has_no_reason());
+            one.since = before.map_or(Some(now), |old| old.since);
+        }
+        for group in &mut copy.unread_groups {
+            let mut groups = last.iter().flat_map(|copy| &copy.unread_groups);
+            let before = groups.find(|old| old.reason == group.reason);
+            group.since = before.map_or(Some(now), |old| old.since);
         }
     }
 }
@@ -534,19 +611,34 @@ pub mod tests {
     struct Days {
         history: History,
         accepted: BTreeMap<String, Timestamp>,
-        known: Known<'static>,
+        left_out: BTreeMap<String, u64>,
         day: u8,
     }
 
     impl Days {
+        fn new() -> Self {
+            Self {
+                history: History::default(),
+                accepted: BTreeMap::new(),
+                left_out: BTreeMap::new(),
+                day: 0,
+            }
+        }
+
+        fn leave_out(&mut self, folder: &str, files: u64) {
+            self.left_out.insert(folder.into(), files);
+        }
+
         fn next(&mut self, folders: &[(&str, u64)]) -> Vec<(String, u64, u64)> {
             self.day += 1;
             let at = format!("2026-12-{:02}T12:00:00Z", self.day);
             let mut copy = copy_of(folders);
             let now = at.parse().unwrap();
-            copy.drops = self
-                .history
-                .drops("d", &copy, &self.accepted, self.known, now);
+            let known = Known {
+                libraries: None,
+                left_out: Some(&self.left_out),
+            };
+            copy.drops = self.history.drops("d", &copy, &self.accepted, known, now);
             let drops = copy.drops.clone();
             self.history
                 .add(entry(&at, Task::Copy, Outcome::Copied(copy)));
@@ -559,12 +651,7 @@ pub mod tests {
 
     #[test]
     fn a_folder_that_lost_more_than_half_is_a_drop() {
-        let mut days = Days {
-            history: History::default(),
-            accepted: BTreeMap::new(),
-            known: Known::default(),
-            day: 0,
-        };
+        let mut days = Days::new();
         assert_eq!(
             days.next(&[("/a", 100), ("/b", 100), ("/c", 0), ("/one", 3)]),
             []
@@ -580,12 +667,7 @@ pub mod tests {
     /// Nobody opens the window every day: the loss must still be there later.
     #[test]
     fn a_drop_lasts_until_the_files_are_back_or_the_user_accepts_it() {
-        let mut days = Days {
-            history: History::default(),
-            accepted: BTreeMap::new(),
-            known: Known::default(),
-            day: 0,
-        };
+        let mut days = Days::new();
         days.next(&[("/a", 100)]);
         let lost = [("/a".to_string(), 100, 2)];
         assert_eq!(days.next(&[("/a", 2)]), lost);
@@ -602,17 +684,112 @@ pub mod tests {
 
     #[test]
     fn files_the_user_left_out_are_not_lost() {
-        let mut days = Days {
-            history: History::default(),
-            accepted: BTreeMap::new(),
-            known: Known::default(),
-            day: 0,
-        };
-        days.next(&[("/a", 1000)]);
-        days.known.left_out = 900;
-        assert_eq!(days.next(&[("/a", 100)]), []);
-        days.known.left_out = 0;
+        let mut days = Days::new();
+        days.next(&[("/a", 1000), ("/photos", 800)]);
+        days.leave_out("/a", 900);
+        let lost = [("/photos".to_string(), 800, 10)];
+        assert_eq!(
+            days.next(&[("/a", 100), ("/photos", 10)]),
+            lost,
+            "what one folder leaves out hides nothing in another"
+        );
+        days.leave_out("/a", 0);
+        assert_eq!(days.next(&[("/a", 100), ("/photos", 10)]), lost);
         assert_eq!(days.next(&[("/a", 40)]), [("/a".into(), 100, 40)]);
+    }
+
+    /// A folder has lost files, and the user then leaves out another part of it.
+    #[test]
+    fn a_loss_is_measured_without_what_was_left_out_since() {
+        let mut days = Days::new();
+        days.next(&[("/a", 1000)]);
+        assert_eq!(days.next(&[("/a", 400)]), [("/a".into(), 1000, 400)]);
+        days.leave_out("/a", 300);
+        assert_eq!(days.next(&[("/a", 100)]), [("/a".into(), 700, 100)]);
+        days.leave_out("/a", 0);
+        assert_eq!(days.next(&[("/a", 100)]), [("/a".into(), 700, 100)]);
+        assert_eq!(days.next(&[("/a", 400)]), [], "enough of them are back");
+    }
+
+    #[test]
+    fn an_unread_file_with_another_reason_is_another_case() {
+        use crate::engine::unread::Reason;
+        let at = |day: u8| -> Timestamp { format!("2026-12-0{day}T12:00:00Z").parse().unwrap() };
+        let unread = |reason: Reason, since| Unread {
+            path: "/a/locked".into(),
+            reason,
+            since,
+        };
+        let mut history = History::default();
+        let mut next = |day: u8, reason: Reason| {
+            let group = Group {
+                reason: reason.clone(),
+                files: 1,
+                since: None,
+            };
+            let mut copy = Copy {
+                unread: vec![unread(reason, None)],
+                unread_groups: vec![group],
+                ..Copy::default()
+            };
+            history.date_unread("d", &mut copy, at(day));
+            let dates = (copy.unread[0].since, copy.unread_groups[0].since);
+            let copied = Outcome::Copied(copy);
+            history.add(entry(&at(day).to_string(), Task::Copy, copied));
+            dates
+        };
+        let both = |day| (Some(at(day)), Some(at(day)));
+        assert_eq!(next(1, Reason::NotAllowed), both(1));
+        assert_eq!(next(2, Reason::NotAllowed), both(1));
+        assert_eq!(next(3, Reason::Damaged), both(3));
+        assert_eq!(next(4, Reason::Damaged), both(3));
+
+        // Version 0.1.0 did not know why, so any reason may be the same.
+        let old = Copy {
+            unread: vec![unread(Reason::Other(String::new()), None)],
+            ..Copy::default()
+        };
+        let mut history = History::default();
+        history.add(entry(
+            "2026-12-01T12:00:00Z",
+            Task::Copy,
+            Outcome::Copied(old),
+        ));
+        let mut copy = Copy {
+            unread: vec![unread(Reason::Damaged, None)],
+            ..Copy::default()
+        };
+        history.date_unread("d", &mut copy, at(2));
+        assert_eq!(copy.unread[0].since, None);
+    }
+
+    /// 45 games for five years were a file of 19 MB, read each minute.
+    #[test]
+    fn only_the_last_copies_count_each_game() {
+        let mut history = History::default();
+        for day in 0..40i64 {
+            let mut copy = copy_of(&[("/a", 7), ("/one", 1), ("/two", 2), ("/old", 4)]);
+            // Removed after three copies.
+            copy.folders.truncate(if day < 3 { 4 } else { 3 });
+            for folder in &mut copy.folders[1..] {
+                folder.game = Some(folder.path.clone());
+            }
+            let first: Timestamp = "2026-11-01T12:00:00Z".parse().unwrap();
+            let at = first + jiff::SignedDuration::from_hours(24 * day);
+            history.add(entry(&at.to_string(), Task::Copy, Outcome::Copied(copy)));
+        }
+        let counts = |copy: usize| -> Vec<(&str, u64)> {
+            let Outcome::Copied(copy) = &history.entries[copy].outcome else {
+                unreachable!()
+            };
+            let folders = copy.folders.iter();
+            folders.map(|one| (one.path.as_str(), one.files)).collect()
+        };
+        assert_eq!(counts(9), [("/a", 7), (steam::ALL, 3)]);
+        assert_eq!(counts(10), [("/a", 7), ("/one", 1), ("/two", 2)]);
+        assert_eq!(counts(1), [("/a", 7), (steam::ALL, 7)]);
+        assert_eq!(counts(2), [("/a", 7), ("/old", 4), (steam::ALL, 3)]);
+        assert_eq!(history.name_of_game("/old"), Some("/old"));
     }
 
     #[test]

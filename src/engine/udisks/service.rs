@@ -16,6 +16,7 @@ use zbus::{Connection, Message, OwnedObjectPath, OwnedVariant, Variant};
 const SERVICE: &str = "org.freedesktop.UDisks2";
 const BLOCK: &str = "org.freedesktop.UDisks2.Block";
 const FILE_SYSTEM: &str = "org.freedesktop.UDisks2.Filesystem";
+const ENCRYPTED: &str = "org.freedesktop.UDisks2.Encrypted";
 const DRIVE: &str = "org.freedesktop.UDisks2.Drive";
 
 /// The disks that are plugged in and not mounted, but those the system keeps
@@ -77,6 +78,25 @@ pub fn unmount(volume: &Volume) -> Result<(), Refusal> {
             }
         }
         Err(Refusal::Busy)
+    })
+}
+
+/// Locks the encrypted disk around a file system that is unmounted. While it is
+/// open, the drive counts as in use. Nothing to do when there is none.
+pub fn lock(volume: &Volume) -> Result<(), Refusal> {
+    const PATIENCE: Duration = Duration::from_secs(30);
+    let Some(container) = volume.container.clone() else {
+        return Ok(());
+    };
+    within(PATIENCE, move || async move {
+        let objects = Objects::read().await?;
+        let has_number = |all: &HashMap<String, Properties>| {
+            text(all, BLOCK, "IdUUID").is_some_and(|found| found == container)
+        };
+        let mut all = objects.0.iter();
+        let found = all.find(|(_, all)| all.contains_key(ENCRYPTED) && has_number(all));
+        let (path, _) = found.ok_or(Refusal::Absent)?;
+        call(path, ENCRYPTED, "Lock", false).await.map(drop)
     })
 }
 

@@ -5,6 +5,7 @@ use super::failure::Failure;
 use super::files;
 use super::places::Places;
 use super::practice::Practice;
+use super::unread::AcceptedGroup;
 use super::volume::Volume;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,8 @@ pub struct Settings {
     /// The files the user knows cannot be read, by path inside a copy, and when
     /// they said so.
     pub accepted_unread: BTreeMap<String, Timestamp>,
+    /// The same for the reasons with more files than a copy names.
+    pub accepted_unread_groups: Vec<AcceptedGroup>,
     /// The files that changed while their dates stayed the same, and that the
     /// user finds normal, by path inside a copy, and when they said so.
     pub accepted_changes: BTreeMap<String, Timestamp>,
@@ -58,6 +61,7 @@ impl Default for Settings {
             accepted_drops: BTreeMap::new(),
             accepted_upheavals: BTreeMap::new(),
             accepted_unread: BTreeMap::new(),
+            accepted_unread_groups: Vec::new(),
             accepted_changes: BTreeMap::new(),
             known_gone: BTreeSet::new(),
             destinations: Vec::new(),

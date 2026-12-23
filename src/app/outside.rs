@@ -11,13 +11,23 @@ use crate::engine::settings::Settings;
 use crate::i18n::t;
 use crate::wording::amount::count;
 use iced::Task;
+use iced::time::{Duration, Instant};
+use std::collections::HashSet;
 use std::path::PathBuf;
 
-#[derive(Debug, Default)]
+/// The cards of a section that are drawn at first, and with each click after
+/// that. A disk of projects holds thousands of folders to make again, and each
+/// card costs a little at each frame.
+const FIRST: usize = 50;
+const MORE: usize = 200;
+
+#[derive(Debug)]
 pub struct Outside {
     /// Cards of one kind only: they are all brought into the copies, or all left
     /// out of them.
-    pub chosen: Vec<Subject>,
+    pub chosen: HashSet<Subject>,
+    /// How many cards of each section are drawn.
+    pub limit: usize,
     /// The hidden folders are on the screen, one by one.
     pub in_group: bool,
     /// The sizes are being counted.
@@ -29,15 +39,29 @@ pub struct Counting {
     /// How many folders are done, and how many there are.
     pub done: usize,
     pub total: usize,
+    /// The files met so far.
+    pub files: u64,
     cancel: Cancel,
+}
+
+impl Default for Outside {
+    fn default() -> Self {
+        Self {
+            chosen: HashSet::new(),
+            limit: FIRST,
+            in_group: false,
+            counting: None,
+        }
+    }
 }
 
 impl Counting {
     #[cfg(test)]
-    pub fn made_up(done: usize, total: usize) -> Self {
+    pub fn made_up(done: usize, total: usize, files: u64) -> Self {
         Self {
             done,
             total,
+            files,
             cancel: Cancel::default(),
         }
     }
@@ -47,13 +71,17 @@ impl Counting {
 #[derive(Debug, Clone)]
 pub struct Counted {
     done: usize,
-    total: usize,
+    files: u64,
     size: Option<(PathBuf, Size)>,
 }
 
 #[derive(Debug, Clone)]
 pub enum OutsideMessage {
     Tick(Subject),
+    /// Chooses everything that could be made again, or lets go of it.
+    TickRebuildable,
+    /// Draws more cards.
+    More,
     /// Opens the group of the hidden folders, or closes it.
     Group(bool),
     /// Does what the button says to everything that is chosen.
@@ -65,6 +93,13 @@ pub enum OutsideMessage {
 impl Outside {
     pub fn is_chosen(&self, subject: &Subject) -> bool {
         self.chosen.contains(subject)
+    }
+
+    /// Nothing is chosen, and each section starts with its largest cards.
+    pub fn start_over(&mut self, in_group: bool) {
+        self.in_group = in_group;
+        self.chosen.clear();
+        self.limit = FIRST;
     }
 }
 
@@ -94,8 +129,17 @@ impl App {
                 Task::none()
             }
             OutsideMessage::Group(open) => {
-                self.outside.in_group = open;
-                self.outside.chosen.clear();
+                self.outside.start_over(open);
+                Task::none()
+            }
+            OutsideMessage::TickRebuildable => {
+                let all = self.rebuildable();
+                let has_all = self.outside.chosen == all;
+                self.outside.chosen = if has_all { HashSet::new() } else { all };
+                Task::none()
+            }
+            OutsideMessage::More => {
+                self.outside.limit += MORE;
                 Task::none()
             }
             OutsideMessage::Answer => self.answer_outside(),
@@ -108,7 +152,7 @@ impl App {
             OutsideMessage::Counted(Event::Progress(counted)) => {
                 if let Some(counting) = &mut self.outside.counting {
                     counting.done = counted.done;
-                    counting.total = counted.total;
+                    counting.files = counted.files;
                 }
                 if let Some((folder, size)) = counted.size {
                     outside::set_size(&mut self.around.outside, &folder, size);
@@ -123,31 +167,36 @@ impl App {
     }
 
     fn tick_outside(&mut self, subject: Subject) {
-        if self.outside.is_chosen(&subject) {
-            self.outside.chosen.retain(|one| *one != subject);
+        if self.outside.chosen.remove(&subject) {
             return;
         }
-        let find = |subject: &Subject| {
-            let mut places = self.places_outside().iter();
-            places.find(|one| one.subject == *subject)
-        };
-        let kind = |place: &Place| (place.is_copied(), place.can_be_protected());
-        let Some(wanted) = find(&subject).map(kind) else {
+        let kind = |place: &Place| (place.is_copied(), place.has_answer());
+        let mut places = self.places_outside().iter();
+        let Some(wanted) = places.find(|one| one.subject == subject).map(kind) else {
             return;
         };
         // One button cannot do two things, and a card with nothing to do is
         // only there to be read.
-        let mut chosen = self.outside.chosen.clone();
-        chosen.retain(|one| find(one).map(kind) == Some(wanted) && wanted != (false, false));
-        chosen.push(subject);
-        self.outside.chosen = chosen;
+        let chosen = self.chosen_outside().into_iter();
+        let same = chosen.filter(|one| kind(one) == wanted && one.has_answer());
+        let same: HashSet<_> = same.map(|one| one.subject.clone()).collect();
+        self.outside.chosen = same;
+        self.outside.chosen.insert(subject);
+    }
+
+    /// What could be made again and be left out.
+    pub fn rebuildable(&self) -> HashSet<Subject> {
+        let places = self.places_outside().iter();
+        places
+            .filter(|one| one.is_copied() && one.has_answer())
+            .map(|one| one.subject.clone())
+            .collect()
     }
 
     fn answer_outside(&mut self) -> Task<Message> {
         let places: Vec<Place> = self.chosen_outside().into_iter().cloned().collect();
         let is_out = places.iter().all(Place::is_copied);
-        let can = |place: &Place| place.is_copied() || place.can_be_protected();
-        if places.is_empty() || !places.iter().all(can) {
+        if places.is_empty() || !places.iter().all(Place::has_answer) {
             return Task::none();
         }
         self.outside.chosen.clear();
@@ -189,26 +238,45 @@ impl App {
         self.outside.counting = Some(Counting {
             done: 0,
             total,
+            files: 0,
             cancel: cancel.clone(),
         });
         background::run(move |progress| {
             sizes.keep(&outside::countable(&list));
+            let folders_to_count = folders.len();
+            let (mut files, mut last) = (0, Instant::now());
+            // One folder may take minutes, and must show that it goes on.
+            let mut say = |done, files| {
+                const PAUSE: Duration = Duration::from_millis(400);
+                if last.elapsed() >= PAUSE {
+                    last = Instant::now();
+                    progress.send(Counted {
+                        done,
+                        files,
+                        size: None,
+                    });
+                }
+            };
             for (index, folder) in folders.into_iter().enumerate() {
-                let Some(size) = outside::count(&folder, &settings, &cancel) else {
+                let on_files = |so_far| say(index, files + so_far);
+                let Some(size) = outside::count(&folder, &settings, &cancel, on_files) else {
                     return;
                 };
+                files += size.files;
                 sizes.set(folder.clone(), size);
                 if let Err(error) = sizes.save(&places) {
                     tracing::warn!("cannot save the sizes: {error}");
                 }
                 progress.send(Counted {
                     done: index + 1,
-                    total,
+                    files,
                     size: Some((folder, size)),
                 });
             }
             if must_scan
-                && let Some(scan) = caches::scan(&settings, &cancel, |_| {})
+                && let Some(scan) = caches::scan(&settings, &cancel, |so_far| {
+                    say(folders_to_count, files + so_far);
+                })
                 && let Err(error) = scan.save(&places)
             {
                 tracing::warn!("cannot save the list of skipped caches: {error}");
@@ -234,7 +302,8 @@ impl App {
 fn apply(place: &Place, settings: &mut Settings) {
     match (&place.subject, &place.why) {
         (Subject::Folder(path), Why::Rebuildable(_)) => {
-            let rule = path.to_str().and_then(Exclusion::parse);
+            let rule = Exclusion::of_path(path);
+            let rule = rule.filter(|rule| !settings.exclusions.contains(rule));
             settings.exclusions.extend(rule);
         }
         (Subject::Folder(path), Why::Cache) => settings.kept_caches.push(path.clone()),

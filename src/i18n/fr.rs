@@ -1157,9 +1157,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "outside_choose",
         "cliquez sur une carte pour savoir pourquoi, et quoi faire",
     ),
-    ("outside_counts", "Calcul des tailles, {done} sur {total}"),
+    (
+        "outside_counts",
+        "Calcul des tailles, {done} sur {total}, {files}",
+    ),
     ("outside_all_in", "Tout est dans les copies."),
-    ("outside_never", "Jamais choisis"),
+    ("outside_never", "Jamais copiés"),
     (
         "outside_never_what",
         "Dans votre dossier personnel, et dans aucune copie.",
@@ -1205,7 +1208,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "why_games_beside",
-        "Les jeux et les copies de {name} sont sur le même disque\u{a0}: s’il lâche, les deux sont perdus.",
+        "Les jeux et les copies de «\u{a0}{name}\u{a0}» sont sur le même disque\u{a0}: s’il lâche, les deux sont perdus.",
     ),
     (
         "why_loose",
@@ -1213,7 +1216,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "why_disk",
-        "Un autre disque de cet ordinateur. Rien de ce qu’il contient n’est copié.",
+        "Un autre disque de cet ordinateur. Rien de ce qu’il contient n’est copié en ce moment.",
     ),
     (
         "why_link",
@@ -1237,7 +1240,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "why_node_modules",
-        "npm le refait à partir des fichiers du projet. Il est copié pour l’instant.",
+        "npm, yarn, pnpm ou bun le refait à partir des fichiers du projet. Il est copié pour l’instant.",
     ),
     (
         "why_python",
@@ -1255,7 +1258,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("protect_one", "Protéger cet endroit"),
     ("protect_many", "Protéger {n} endroits"),
     ("leave_out_one", "L’exclure"),
-    ("leave_out_many", "En exclure {n}"),
+    ("leave_out_many", "Exclure {n} dossiers"),
     (
         "now_copied_one",
         "C’est noté. La prochaine copie prend aussi cet endroit.",
@@ -1313,10 +1316,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "unread_other_many",
         "{n} fichiers qui n’ont pas pu être lus",
-    ),
-    (
-        "unread_not_allowed_todo",
-        "À un autre utilisateur ou au système. À exclure si vous n’en avez pas besoin.",
     ),
     ("unread_in_use_todo", "Fermez ce programme, puis réessayez."),
     (
@@ -1377,11 +1376,54 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("game_saves", "Copier les sauvegardes des jeux Steam"),
     (
         "game_saves_what",
-        "Une seule source, établie à nouveau à chaque copie\u{a0}: un nouveau jeu est donc pris aussi. Un jeu qui enregistre ailleurs n’est pas couvert.",
+        "La liste des jeux est refaite à chaque copie, un nouveau jeu est donc pris aussi. Un jeu qui enregistre ailleurs n’est pas couvert.",
     ),
     ("cache_kept", "Un cache, copié à votre demande"),
     ("next_if_plugged", "demain, s’il est encore branché"),
     ("size_at_least", "plus de {size}"),
     ("outside_new_card_one", "{n} nouveau"),
     ("outside_new_card_many", "{n} nouveaux"),
+    ("outside_before", "Retirés, ou copiés en partie"),
+    (
+        "outside_before_what",
+        "Des copies en ont une partie. La prochaine ne prend pas tout.",
+    ),
+    (
+        "why_removed",
+        "Retiré de la liste. Les copies faites jusqu’au {day} l’ont encore.",
+    ),
+    (
+        "why_partly_removed",
+        "Un dossier qu’il contient a été retiré de la liste. Les copies faites jusqu’au {day} ont encore ce dossier, et rien d’autre d’ici.",
+    ),
+    ("outside_more_one", "Afficher le dernier"),
+    ("outside_more_many", "Afficher la suite ({n} autres)"),
+    ("tick_all", "Tout choisir"),
+    ("untick_all", "Ne rien choisir"),
+    (
+        "unread_not_allowed_todo_one",
+        "Il appartient à un autre utilisateur ou au système. Excluez-le si vous n’en avez pas besoin.",
+    ),
+    (
+        "unread_not_allowed_todo_many",
+        "Ils appartiennent à un autre utilisateur ou au système. Excluez-les si vous n’en avez pas besoin.",
+    ),
+    ("system_says", "Le système dit\u{a0}: {said}."),
+    (
+        "disk_locked_what",
+        "Ce disque est chiffré et encore verrouillé. Ouvrez-le d’abord avec son propre mot de passe, dans votre gestionnaire de fichiers.",
+    ),
+    (
+        "notice_reading_todo",
+        "Providence lit encore ce disque, pour une liste ou une récupération. Ensuite, choisissez Copier et éjecter.",
+    ),
+    (
+        "cannot_exclude",
+        "Le nom de ces fichiers ne peut pas être écrit dans une règle.",
+    ),
+    (
+        "cannot_exclude_todo",
+        "Il contient des caractères qui ne sont pas du texte. Renommez-les, ou excluez le dossier où ils se trouvent.",
+    ),
+    ("card_in", "dans {name}"),
 ];

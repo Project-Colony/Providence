@@ -24,6 +24,7 @@ pub mod practice;
 pub mod presence;
 pub mod progress;
 pub mod reach;
+pub mod reading;
 pub mod rebuildable;
 pub mod repository;
 pub mod request;

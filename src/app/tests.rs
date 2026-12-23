@@ -5,8 +5,10 @@ use super::driver::{Driver, with_globals};
 use super::home::{Listing, Panel};
 use super::sample::{self, date, of_the_design};
 use super::*;
+use crate::engine::history::Task as Job;
 use crate::engine::history::{Copy, Outcome};
 use crate::engine::repository::NodeKind;
+use crate::engine::request::Request;
 use crate::engine::steam;
 use colony_ui::{FontSize, TextSize};
 use iced::keyboard::Modifiers;
@@ -426,6 +428,7 @@ fn saved(driver: &Driver) -> Settings {
     Settings::load(driver.app.places.as_ref().unwrap()).unwrap()
 }
 
+#[cfg(unix)]
 #[test]
 fn the_last_card_shows_what_is_not_copied_and_answers() {
     with_globals(|| {
@@ -469,6 +472,107 @@ fn the_last_card_shows_what_is_not_copied_and_answers() {
     });
 }
 
+/// A disk of projects has hundreds of them.
+#[cfg(unix)]
+#[test]
+fn everything_that_can_be_made_again_is_chosen_with_one_click() {
+    use crate::engine::outside::{Place, Subject};
+    with_globals(|| {
+        let folder = tempfile::tempdir().unwrap();
+        let mut app = with_settings(&folder);
+        let modules = app.around.outside.iter().find(|one| one.is_copied());
+        let modules = modules.unwrap().clone();
+        let place = |number: u32| Place {
+            subject: Subject::Folder(format!("/home/ada/{number}/node_modules").into()),
+            ..modules.clone()
+        };
+        app.around.outside = (0..120).map(place).collect();
+        app.home.panel = Panel::Outside;
+        let mut driver = Driver::new(app, Size::new(1160.0, 3000.0));
+        assert!(driver.find("in 49").is_some() && driver.find("in 50").is_none());
+        driver.click_on("Show more (70 left)");
+        assert!(driver.find("in 119").is_some());
+        driver.click_on("Choose all");
+        driver.click_on("Choose none");
+        assert!(driver.app.outside.chosen.is_empty());
+        driver.click_on("Choose all");
+        driver.click_on("Leave 120 folders out");
+        assert_eq!(saved(&driver).exclusions.len(), 120);
+    });
+}
+
+/// Someone may want the saves of a game that was removed a year ago.
+#[test]
+fn an_old_copy_knows_its_games_without_counting_them() {
+    with_globals(|| {
+        let mut app = with_games();
+        app.home.past.choose_first();
+        let roots = app.roots();
+        let games = roots.last().unwrap();
+        assert_eq!((games.path.as_str(), games.files), (steam::ALL, Some(6)));
+
+        let snapshot = crate::engine::messages::Snapshot {
+            id: "copy0".into(),
+            time: sample::night(date("2026-10-20")),
+            paths: vec![
+                "/home/ada/Photos".into(),
+                "/g/steamapps/compatdata/400/pfx/drive_c/users".into(),
+            ],
+            hostname: String::new(),
+            tags: Vec::new(),
+            original: None,
+            summary: None,
+        };
+        app.home.set_snapshots("games", vec![snapshot]);
+        let games = app.games();
+        assert_eq!((games.len(), games[0].name.as_str()), (1, "Portal"));
+        assert_eq!(games[0].files, None, "nobody asked the repository yet");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_whose_name_is_no_text_is_not_said_to_be_left_out() {
+    with_globals(|| {
+        let folder = tempfile::tempdir().unwrap();
+        let mut driver = Driver::new(with_settings(&folder), DESIGN);
+        let stand_in = "/home/ada/caf\u{fffd}".to_string();
+        driver.send(CopiesMessage::ExcludeFiles(vec![stand_in]));
+        let settings = saved(&driver);
+        assert!(settings.exclusions.is_empty() && settings.accepted_unread.is_empty());
+        assert!(driver.app.notice.is_some());
+        let space = "/home/ada/report ".to_string();
+        driver.send(CopiesMessage::ExcludeFiles(vec![space.clone()]));
+        assert_eq!(saved(&driver).exclusions[0].as_str(), space);
+    });
+}
+
+/// The button that answers must not end up under the answer.
+#[test]
+fn a_notice_hides_neither_the_folders_nor_the_date() {
+    with_globals(|| {
+        for (width, height) in [(1160.0, 560.0), (1920.0, 1080.0), (520.0, 760.0)] {
+            for first in [true, false] {
+                let mut app = of_the_design();
+                if first {
+                    app.home.past.choose_first();
+                }
+                app.notice = Some(Notice {
+                    todo: Some("Close what is open on it, then eject it.".into()),
+                    until: None,
+                    ..Notice::information("A long word about the disk")
+                });
+                let mut driver = Driver::new(app, Size::new(width, height));
+                let notice = driver.find("A long word").unwrap();
+                for words in ["Your folders", "Projets", "Not in the copy", "Restore"] {
+                    let other = driver.find(words).unwrap();
+                    assert!(!notice.intersects(&other), "{words} at {width}, {first}");
+                }
+            }
+        }
+    });
+}
+
 #[test]
 fn a_part_that_was_chosen_gives_way_to_the_whole() {
     with_globals(|| {
@@ -509,8 +613,8 @@ fn the_hidden_folders_open_and_close_with_the_keyboard() {
 
 /// The saves of two games in every copy.
 fn with_games() -> App {
-    let mut history = sample::history();
-    for entry in &mut history.entries {
+    let mut history = crate::engine::history::History::default();
+    for mut entry in sample::history().entries {
         if let Outcome::Copied(copy) = &mut entry.outcome {
             for (number, name) in [("400", "Portal"), ("620", "Portal 2")] {
                 let mut saves = copy.folders[3].clone();
@@ -519,6 +623,7 @@ fn with_games() -> App {
                 copy.folders.push(saves);
             }
         }
+        history.add(entry);
     }
     sample::app(sample::status(sample::settings(), history))
 }
@@ -845,7 +950,7 @@ fn a_disk_that_appears_is_copied_to_once_a_day() {
 fn a_ticked_folder_out_of_sight_is_counted() {
     with_globals(|| {
         let mut driver = Driver::new(of_the_design(), Size::new(520.0, 660.0));
-        assert!(driver.find("2 more folders, 1 ticked").is_some());
+        assert!(driver.find("3 more folders, 1 ticked").is_some());
     });
 }
 

@@ -185,3 +185,77 @@ fn an_automatic_copy_waits_for_the_end_of_a_game() {
     let heartbeat = Heartbeat::load(&world.places).unwrap();
     assert!(heartbeat.put_off.is_empty(), "nothing waits any more");
 }
+
+/// The folder without the exclusion is the one that loses its files.
+#[test]
+fn what_one_folder_leaves_out_hides_no_loss_in_another() {
+    let mut world = World::ready();
+    let photos = world.path("photos");
+    fs::create_dir(&photos).unwrap();
+    for number in 0..80 {
+        fs::write(photos.join(format!("{number}.jpg")), "photo").unwrap();
+        world.write(&format!("site/node_modules/{number}.js"), "made again");
+    }
+    world.settings.folders.push(photos.clone());
+    world.save();
+    world.copy();
+
+    let modules = world.files().join("site/node_modules");
+    let rule = Exclusion::of_path(&modules).unwrap();
+    world.settings.exclusions.push(rule);
+    world.save();
+    for number in 1..80 {
+        fs::remove_file(photos.join(format!("{number}.jpg"))).unwrap();
+    }
+    for _ in 0..2 {
+        let drops = copied(world.copy()).drops;
+        let drops: Vec<_> = drops.iter().map(|one| (one.before, one.after)).collect();
+        assert_eq!(drops, [(80, 1)]);
+        assert!(needs_attention(&world));
+    }
+}
+
+#[test]
+fn an_accepted_file_comes_back_when_its_disk_fails() {
+    let mut world = World::ready();
+    let name = world.files().join("report").display().to_string();
+    let fail = |world: &mut World, why: &str| {
+        let error = format!(
+            r#"{{"message_type":"error","error":{{"message":"read {name}: {why}"}},"during":"archival","item":"{name}"}}"#
+        );
+        world.wrap_restic(&format!(
+            "case \"$*\" in *backup*) \"$RESTIC\" \"$@\"; echo '{error}' >&2; exit 3;; esac\nexec \"$RESTIC\" \"$@\""
+        ));
+        copied(world.copy())
+    };
+    let copy = fail(&mut world, "permission denied");
+    let accepted = (copy.unread[0].path.clone(), jiff::Timestamp::now());
+    world.settings.accepted_unread.extend([accepted]);
+    world.save();
+    fail(&mut world, "permission denied");
+    assert!(!needs_attention(&world));
+    fail(&mut world, "input/output error");
+    assert!(needs_attention(&world));
+}
+
+/// restic gets the name as it is, and copies the other file.
+#[test]
+fn a_name_that_ends_with_a_space_is_left_out_alone() {
+    let mut world = World::ready();
+    world.write("report", "keep");
+    world.write("report ", "leave out");
+    let rule = Exclusion::of_path(&world.files().join("report ")).unwrap();
+    world.settings.exclusions.push(rule);
+    world.save();
+    let copy = copied(world.copy());
+    assert_eq!(copy.files, 7);
+    let mut paths = Vec::new();
+    let folder = world.files().display().to_string();
+    let keep = |node: repository::Node| paths.push(node.path);
+    let repository = world.repository();
+    repository
+        .walk(&copy.snapshot, &[folder], &Cancel::default(), keep)
+        .unwrap();
+    assert!(paths.iter().any(|path| path.ends_with("/report")));
+    assert!(!paths.iter().any(|path| path.ends_with("/report ")));
+}

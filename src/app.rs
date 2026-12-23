@@ -23,18 +23,17 @@ use crate::background;
 use crate::engine::caches::Scan;
 use crate::engine::disk::Space;
 use crate::engine::due;
-use crate::engine::history::Task as Job;
+use crate::engine::history::History;
 use crate::engine::outside::{Place, Sizes, Surroundings};
 use crate::engine::presence::Presence;
 use crate::engine::progress::{self, Activity};
 use crate::engine::repository;
-use crate::engine::request::Request;
 use crate::engine::restore::Unfinished;
 use crate::engine::schedule::Schedule;
 use crate::engine::settings::{Destination, Settings};
 use crate::engine::status::Status;
 use crate::engine::volume::{Devices, Standing, Volume};
-use crate::engine::{Failure, Places, disk, files, keyring, sources};
+use crate::engine::{Failure, Places, disk, files, keyring, request, sources};
 use crate::i18n::{self, t, t_with};
 use crate::preferences::{self, Language, Prefs};
 use crate::ui::focus;
@@ -126,14 +125,17 @@ pub struct Around {
 }
 
 impl Around {
-    fn read(places: &Places, settings: Option<&Settings>) -> Self {
+    fn read(places: &Places, status: Option<&Status>) -> Self {
+        let settings = status.map(|status| &status.settings);
         let scan = Scan::load(places).unwrap_or_else(|error| {
             tracing::warn!("cannot read the skipped caches: {error}");
             Scan::default()
         });
         let folders = settings.map_or(&[][..], |settings| &settings.folders);
         let destinations = settings.map_or(&[][..], |settings| &settings.destinations);
-        let surroundings = Surroundings::now();
+        let nothing = History::default();
+        let history = status.map_or(&nothing, |status| &status.history);
+        let surroundings = Surroundings::now(history);
         let is_here = |one: &Destination| repository::is_present(&one.path);
         let devices = Devices::default();
         let saves = &surroundings.steam.saves;
@@ -487,8 +489,8 @@ impl App {
         };
         background::once(move || {
             let status = Status::read(&places, &ZonedDateTime::now()).map(Box::new);
-            let settings = status.as_ref().ok().map(|status| &status.settings);
-            let around = Box::new(Around::read(&places, settings));
+            let read = status.as_ref().ok().map(Box::as_ref);
+            let around = Box::new(Around::read(&places, read));
             (status, around)
         })
         .map(|(status, around)| Message::Read(status, around))
@@ -533,8 +535,9 @@ impl App {
         Task::batch(tasks)
     }
 
-    /// Copies to a disk that was plugged in while the window is open. The timer
-    /// may be an hour away, and the disk gone before that.
+    /// Starts a pass for a disk that was plugged in while the window is open. The
+    /// timer may be an hour away, and the disk gone before that. The pass decides
+    /// what to do there: nobody asked for a copy, and a game may be running.
     fn welcome(&mut self, before: &Around) -> Task<Message> {
         // A copy the user has just asked for may not run yet.
         if matches!(self.page, Page::Setup(_)) || self.home.asked.is_some() {
@@ -546,10 +549,15 @@ impl App {
             let settings = self.settings();
             settings.is_some_and(|settings| !sources::expected(settings).is_empty())
         };
-        if ids.is_empty() || !has_files() {
+        let Some(places) = self
+            .places
+            .clone()
+            .filter(|_| !ids.is_empty() && has_files())
+        else {
             return Task::none();
-        }
-        self.ask(ids, Request::Do(Job::Copy))
+        };
+        background::once(move || request::wake(&places))
+            .map(|result| HomeMessage::Asked(result).into())
     }
 
     /// Writes down the file system of each disk the first time it is there, and

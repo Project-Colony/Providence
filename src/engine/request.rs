@@ -43,6 +43,36 @@ impl Asked {
         self.contains(destination, Request::CopyAndEject)
     }
 
+    /// Takes out what was asked for at one destination.
+    pub fn take_of(&mut self, destination: &str) -> Self {
+        let of_it = self.requests.extract_if(.., |(one, _)| one == destination);
+        Self {
+            requests: of_it.collect(),
+            again: false,
+        }
+    }
+
+    pub fn add(&mut self, other: Self) {
+        self.requests.extend(other.requests);
+        self.again |= other.again;
+    }
+
+    /// Without the copies, and without those that end with an eject if `eject`.
+    pub fn without_copy(mut self, eject: bool) -> Self {
+        self.requests.retain(|(_, request)| match request {
+            Request::Do(task) => *task != Task::Copy,
+            Request::CopyAndEject => !eject,
+        });
+        self
+    }
+
+    /// A pass begins, which looks at everything that is due, and serves these
+    /// destinations.
+    pub fn begin(&mut self, is_served: impl Fn(&str) -> bool) {
+        self.again = false;
+        self.requests.retain(|(one, _)| is_served(one));
+    }
+
     fn contains(&self, destination: &str, request: Request) -> bool {
         let mut all = self.requests.iter();
         all.any(|(other, asked)| other == destination && *asked == request)
@@ -72,7 +102,16 @@ fn leave(places: &Places, name: &str) -> io::Result<()> {
 /// stop that pass.
 pub fn start(places: &Places, destination: &str, request: Request) -> Result<(), Failure> {
     ask(places, destination, request)?;
+    start_pass()
+}
 
+/// Has a pass look at what is due, as the timer does every hour.
+pub fn wake(places: &Places) -> Result<(), Failure> {
+    ask_again(places)?;
+    start_pass()
+}
+
+fn start_pass() -> Result<(), Failure> {
     let schedule = Schedule::of_user()?;
     if schedule.start_now() {
         return Ok(());
@@ -157,7 +196,16 @@ mod tests {
         assert!(take(&places).unwrap().is_empty());
 
         ask_again(&places).unwrap();
-        let asked = take(&places).unwrap();
+        let mut asked = take(&places).unwrap();
         assert!(!asked.is_empty() && !asked.has("ab12", Task::Copy));
+
+        for id in ["ab12", "cd34", "gone"] {
+            ask(&places, id, Request::Do(Task::Copy)).unwrap();
+        }
+        asked.add(take(&places).unwrap());
+        assert!(asked.take_of("ab12").has("ab12", Task::Copy));
+        assert!(!asked.has("ab12", Task::Copy) && asked.has("cd34", Task::Copy));
+        asked.begin(|id| id != "gone");
+        assert_eq!((asked.requests.len(), asked.again), (1, false));
     }
 }

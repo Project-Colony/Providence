@@ -26,8 +26,8 @@ pub fn why_absent(destination: &Destination) -> Failure {
 #[derive(Debug)]
 pub struct Reached {
     pub destination: Destination,
-    /// Mounted for this pass.
-    by_us: bool,
+    /// Mounted for this pass, or by one that never came to its end.
+    pub by_us: bool,
     /// Why the disk is out of reach.
     pub refusal: Option<Failure>,
 }
@@ -42,37 +42,46 @@ pub enum Left {
     Mounted,
     /// A program still uses it, so it could not be unmounted.
     Busy,
+    /// The window of Providence reads the copies.
+    Reading,
     /// It is not there any more.
     Gone,
 }
 
+impl Left {
+    /// It is still mounted, and should not be.
+    pub fn is_held(self) -> bool {
+        matches!(self, Self::Busy | Self::Reading)
+    }
+}
+
 impl Reached {
-    /// Mounts the disk if it is plugged in and nobody did.
     pub fn new(destination: &Destination) -> Self {
-        let mut reached = Self {
+        Self {
             destination: destination.clone(),
             by_us: false,
             refusal: None,
-        };
-        if repository::is_present(&destination.path) {
-            return reached;
         }
-        let Some(volume) = &destination.volume else {
-            return reached;
+    }
+
+    /// Mounts the disk if it is plugged in and nobody did.
+    pub fn mount(&mut self) {
+        let Some(volume) = self.destination.volume.clone() else {
+            return;
         };
-        match udisks::mount(volume, false) {
+        let name = &self.destination.name;
+        match udisks::mount(&volume, false) {
             Ok(mounted) => {
-                tracing::info!("{} is at {}", destination.name, mounted.point.display());
-                reached.destination.path = volume.at(&mounted.point);
-                reached.by_us = mounted.by_us;
+                tracing::info!("{name} is at {}", mounted.point.display());
+                self.destination.path = volume.at(&mounted.point);
+                self.by_us = mounted.by_us;
             }
             Err(Refusal::Absent) => {}
             Err(refusal) => {
-                tracing::info!("cannot mount {}: {refusal:?}", destination.name);
-                reached.refusal = Some(refusal.into());
+                tracing::info!("cannot mount {name}: {refusal:?}");
+                self.refusal = Some(refusal.into());
             }
         }
-        reached
     }
 
     pub fn is_there(&self) -> bool {
@@ -88,9 +97,14 @@ impl Reached {
         };
         match udisks::unmount(volume) {
             Ok(()) => {
-                if eject && let Err(refusal) = udisks::power_off(volume) {
+                if eject {
                     // It is unmounted all the same.
-                    tracing::info!("the drive stays on: {refusal:?}");
+                    if let Err(refusal) = udisks::lock(volume) {
+                        tracing::warn!("the disk stays unlocked: {refusal:?}");
+                    }
+                    if let Err(refusal) = udisks::power_off(volume) {
+                        tracing::info!("the drive stays on: {refusal:?}");
+                    }
                 }
                 Left::Free
             }

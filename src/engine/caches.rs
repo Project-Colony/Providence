@@ -9,6 +9,7 @@ use super::exclusion::Exclusion;
 use super::files;
 use super::places::Places;
 use super::rebuildable::{Known, Tool};
+use super::repository::path_in_copy;
 use super::restic::Cancel;
 use super::settings::Settings;
 use super::sources::{Source, Sources};
@@ -77,6 +78,7 @@ pub struct Amount {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkippedCache {
+    #[serde(serialize_with = "files::readable")]
     pub path: PathBuf,
     pub files: u64,
     pub bytes: u64,
@@ -87,17 +89,24 @@ pub struct ByRule {
     pub rule: Exclusion,
     pub files: u64,
     pub bytes: u64,
+    /// The files of each source it leaves something out of, by path inside a
+    /// copy.
+    #[serde(default)]
+    pub by_source: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link {
+    #[serde(serialize_with = "files::readable")]
     pub path: PathBuf,
     /// Its real address.
+    #[serde(serialize_with = "files::readable")]
     pub target: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rebuildable {
+    #[serde(serialize_with = "files::readable")]
     pub path: PathBuf,
     pub tool: Tool,
     pub files: u64,
@@ -115,17 +124,27 @@ impl Scan {
     }
 
     /// How many files stay out of the copies because of what the user asked since
-    /// `before`. They are no loss.
-    pub fn newly_left_out(&self, before: &Wishes) -> u64 {
+    /// `before`, for each of the `sources`, by path inside a copy. They are no
+    /// loss there, and explain nothing anywhere else.
+    pub fn newly_left_out(&self, before: &Wishes, sources: &[PathBuf]) -> BTreeMap<String, u64> {
+        let mut left_out: BTreeMap<String, u64> = BTreeMap::new();
         let rules = self.rules.iter();
-        let by_rule = rules.filter(|one| !before.exclusions.contains(&one.rule));
+        for one in rules.filter(|one| !before.exclusions.contains(&one.rule)) {
+            for (source, files) in &one.by_source {
+                *left_out.entry(source.clone()).or_default() += files;
+            }
+        }
         let was_kept = |cache: &&SkippedCache| {
             let mut kept = before.kept_caches.iter();
             !before.skip_caches || kept.any(|one| cache.path.starts_with(one))
         };
-        let caches = self.caches.iter().filter(was_kept);
-        let files = by_rule.map(|one| one.files);
-        files.chain(caches.map(|one| one.files)).sum()
+        for cache in self.caches.iter().filter(was_kept) {
+            let around = sources.iter().filter(|one| cache.path.starts_with(one));
+            for source in around {
+                *left_out.entry(path_in_copy(source)).or_default() += cache.files;
+            }
+        }
+        left_out
     }
 
     /// The skipped caches the user has not been told about yet.
@@ -133,6 +152,26 @@ impl Scan {
         self.caches
             .iter()
             .filter(|cache| !settings.seen_caches.contains(&cache.path))
+    }
+}
+
+impl ByRule {
+    fn new(rule: &Exclusion) -> Self {
+        Self {
+            rule: rule.clone(),
+            files: 0,
+            bytes: 0,
+            by_source: BTreeMap::new(),
+        }
+    }
+
+    fn add(&mut self, source: &Source, amount: Amount) {
+        self.files += amount.files;
+        self.bytes += amount.bytes;
+        *self
+            .by_source
+            .entry(path_in_copy(&source.path))
+            .or_default() += amount.files;
     }
 }
 
@@ -159,16 +198,14 @@ fn scan_with(
 ) -> Option<Scan> {
     let left_out = LeftOut::new(settings, &sources.present);
     let mut scan = Scan::default();
-    let mut rules = vec![Amount::default(); settings.exclusions.len()];
+    let mut rules: Vec<ByRule> = settings.exclusions.iter().map(ByRule::new).collect();
     let mut links: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
-    // Links in the prefix of a game lead to the home folder, by the dozen.
-    let roots = sources.present.iter();
     let is_root = |folder: &PathBuf| sources.present.iter().any(|one| one.path == *folder);
-    let mut folders: Vec<(PathBuf, bool)> = roots
-        .map(|one| (one.path.clone(), one.game.is_some()))
-        .collect();
+    // Each folder with the source it is in.
+    let roots = sources.present.iter();
+    let mut folders: Vec<(PathBuf, &Source)> = roots.map(|one| (one.path.clone(), one)).collect();
 
-    while let Some((folder, is_game)) = folders.pop() {
+    while let Some((folder, source)) = folders.pop() {
         if cancel.is_stopped() {
             return None;
         }
@@ -184,9 +221,12 @@ fn scan_with(
             continue;
         }
         let entries: Vec<_> = entries(&folder).collect();
-        let names = entries.iter().filter_map(|(path, _)| path.file_name());
+        let names: Vec<_> = entries
+            .iter()
+            .filter_map(|(path, _)| path.file_name())
+            .collect();
         // What the user chose by hand is not to be left out.
-        if let Some(tool) = known.tool(&folder, names).filter(|_| !is_root(&folder)) {
+        if let Some(tool) = known.tool(&folder, &names).filter(|_| !is_root(&folder)) {
             // The few things in it that are left out count too: they are no
             // reason to walk through it twice.
             let amount = measure(&folder, cancel)?;
@@ -209,17 +249,19 @@ fn scan_with(
                     amount_of(&metadata)
                 };
                 match why {
-                    Why::Rule(index) => rules[index].add(amount),
+                    Why::Rule(index) => rules[index].add(source, amount),
                     Why::Game => scan.games.add(amount),
                     Why::Own => {}
                 }
             } else if metadata.is_dir() {
-                folders.push((path, is_game));
+                folders.push((path, source));
             } else if metadata.is_file() {
                 scan.files += 1;
                 scan.bytes += metadata.len();
             } else if metadata.is_symlink()
-                && !is_game
+                // Links in the prefix of a game lead to the home folder, by the
+                // dozen.
+                && source.game.is_none()
                 && links.len() < LINKS
                 && let Some(target) = left_out.leads_out(&path)
             {
@@ -237,14 +279,7 @@ fn scan_with(
     // Two chosen folders, one inside the other, find the same cache twice.
     scan.caches.dedup();
     scan.rebuildable.dedup();
-    let rules = settings.exclusions.iter().zip(rules);
-    scan.rules = rules
-        .map(|(rule, amount)| ByRule {
-            rule: rule.clone(),
-            files: amount.files,
-            bytes: amount.bytes,
-        })
-        .collect();
+    scan.rules = rules;
     let links = links.into_iter();
     scan.links = links.map(|(target, path)| Link { path, target }).collect();
     Some(scan)
@@ -339,14 +374,14 @@ impl<'a> LeftOut<'a> {
 
 /// The files of the system belong to someone else.
 #[cfg(unix)]
-fn is_mine(path: &Path) -> bool {
+pub fn is_mine(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let user = rustix::process::getuid().as_raw();
     fs::metadata(path).is_ok_and(|found| found.uid() == user)
 }
 
 #[cfg(not(unix))]
-fn is_mine(path: &Path) -> bool {
+pub fn is_mine(path: &Path) -> bool {
     dirs::home_dir().is_some_and(|home| path.starts_with(home))
 }
 
@@ -378,15 +413,16 @@ fn amount_of(metadata: &fs::Metadata) -> Amount {
 
 /// Everything in a folder.
 fn measure(folder: &Path, cancel: &Cancel) -> Option<Amount> {
-    measure_without(folder, &HashSet::new(), cancel)
+    measure_without(folder, &HashSet::new(), cancel, |_| {})
 }
 
 /// Everything in a folder, but the folders in `without`. Links are not followed.
-/// `None` when cancelled.
+/// `on_files` hears how many files there are so far. `None` when cancelled.
 pub fn measure_without(
     folder: &Path,
     without: &HashSet<PathBuf>,
     cancel: &Cancel,
+    mut on_files: impl FnMut(u64),
 ) -> Option<Amount> {
     let mut amount = Amount::default();
     let mut folders = vec![folder.to_path_buf()];
@@ -401,6 +437,7 @@ pub fn measure_without(
                 folders.push(path);
             }
         }
+        on_files(amount.files);
     }
     Some(amount)
 }
@@ -561,10 +598,10 @@ mod tests {
     #[test]
     fn what_the_user_has_just_left_out_is_counted() {
         let rule = |text: &str| Exclusion::parse(text).unwrap();
-        let by_rule = |text: &str, files| ByRule {
-            rule: rule(text),
+        let by_rule = |text: &str, source: &str, files| ByRule {
             files,
-            bytes: 0,
+            by_source: [(source.to_string(), files)].into(),
+            ..ByRule::new(&rule(text))
         };
         let cache = |path: &str, files| SkippedCache {
             path: path.into(),
@@ -572,7 +609,7 @@ mod tests {
             bytes: 0,
         };
         let scan = Scan {
-            rules: vec![by_rule("*.iso", 1), by_rule("node_modules", 10)],
+            rules: vec![by_rule("*.iso", "/a", 1), by_rule("node_modules", "/b", 10)],
             caches: vec![cache("/a/target", 100), cache("/a/tools", 1000)],
             ..Scan::default()
         };
@@ -581,9 +618,12 @@ mod tests {
             skip_caches: true,
             kept_caches: vec!["/a/tools".into()],
         };
-        assert_eq!(scan.newly_left_out(&before), 1010);
+        let sources = ["/a".into(), "/b".into(), "/c".into()];
+        let left_out = |before: &Wishes| scan.newly_left_out(before, &sources);
+        let of = |a, b| [("/a".to_string(), a), ("/b".to_string(), b)].into();
+        assert_eq!(left_out(&before), of(1000, 10));
         before.skip_caches = false;
-        assert_eq!(scan.newly_left_out(&before), 1110);
+        assert_eq!(left_out(&before), of(1100, 10));
     }
 
     #[test]

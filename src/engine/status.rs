@@ -13,6 +13,7 @@ use super::run::{Departure, Heartbeat};
 use super::schedule::{Schedule, TimerState};
 use super::settings::{Destination, Settings};
 use super::sources;
+use super::unread;
 use super::uptime::Awake;
 use super::volume::Devices;
 use jiff::civil::Date;
@@ -119,10 +120,7 @@ impl DestinationStatus {
                     .retain(|drop| !drop.is_accepted(&settings.accepted_drops));
                 copy.upheavals
                     .retain(|one| !one.is_accepted(&settings.accepted_upheavals));
-                let named = copy.unread.len();
-                copy.unread
-                    .retain(|one| !one.is_accepted(&settings.accepted_unread));
-                copy.unread_count -= (named - copy.unread.len()) as u64;
+                unread::settle(&mut copy, settings);
                 (at, copy)
             }),
             had_copies: history.last_copy(id).is_some(),

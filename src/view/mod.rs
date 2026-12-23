@@ -16,10 +16,11 @@ mod sheet;
 pub(crate) use preferences::COPIES;
 
 use crate::app::home::{HomeMessage, Panel};
-use crate::app::{App, Message, Page};
+use crate::app::{App, Message, Notice, Page};
 use crate::ui::Look;
 use crate::ui::still::Still;
 use crate::ui::unfold::Unfold;
+use iced::alignment::Vertical;
 use iced::widget::{column, container, mouse_area, responsive, scrollable, space, stack};
 use iced::{Element, Length, Padding, Size, Theme};
 
@@ -28,12 +29,11 @@ pub fn window(app: &App) -> Element<'_, Message> {
         // Read once per frame: the theme, both text-size preferences, and
         // OpenDyslexic while the dyslexia font is on.
         let look = Look::current(size);
-        let notice = app
-            .notice
-            .as_ref()
-            .map(|notice| pieces::notice(&look, notice));
-        // Under the banner, where it hides neither the timeline nor a button.
-        let body = stack![body(app, &look, size)].push(notice);
+        let is_main = !app.preferences_open
+            && !matches!(app.page, Page::Setup(_))
+            && app.home.panel == Panel::None;
+        let notice = app.notice.as_ref().filter(|_| !is_main);
+        let body = with_notice(&look, notice, size.width, body(app, &look, size));
         // In the colour of the banner, or a pale line shows where it goes on.
         let fill = banner::fill(app, &look);
         container(column![banner::view(app, &look, size), body])
@@ -41,6 +41,29 @@ pub fn window(app: &App) -> Element<'_, Message> {
             .into()
     })
     .into()
+}
+
+/// A page with a word to the user. What must be read pushes the page down and hides
+/// nothing. A confirmation, which leaves on its own, must not move what is under
+/// the pointer: it lies over the bottom for a few seconds.
+fn with_notice<'a>(
+    look: &Look,
+    notice: Option<&'a Notice>,
+    width: f32,
+    page: Element<'a, Message>,
+) -> Element<'a, Message> {
+    let bar = notice.map(|notice| {
+        let bar = pieces::notice(look, notice, width - look.gap(32.0));
+        container(bar)
+            .padding(look.gap(12.0))
+            .center_x(Length::Fill)
+    });
+    let stays = notice.is_some_and(|notice| notice.until.is_none());
+    // Always the same shape, or the page would forget how far it was scrolled.
+    let (above, over) = if stays { (bar, None) } else { (None, bar) };
+    let above = container(column![].push(above));
+    let over = over.map(|bar| bar.height(Length::Fill).align_y(Vertical::Bottom));
+    column![above, stack![page].push(over)].into()
 }
 
 fn body<'a>(app: &'a App, look: &Look, size: Size) -> Element<'a, Message> {
@@ -54,7 +77,7 @@ fn body<'a>(app: &'a App, look: &Look, size: Size) -> Element<'a, Message> {
     match app.home.panel {
         // The same shape as under the open banner, so that the timeline and the
         // cards stay as they are when it opens and closes.
-        Panel::None => stack![container(home(app, look))].into(),
+        Panel::None => stack![container(home(app, look, app.notice.as_ref()))].into(),
         // The banner grows over the rest, which stays in sight below it. A
         // click there closes it.
         Panel::Proof => {
@@ -63,7 +86,7 @@ fn body<'a>(app: &'a App, look: &Look, size: Size) -> Element<'a, Message> {
             let banner = Unfold::new(proof::view(app, look, size));
             // A point lower: where both begin, the pale one would show as a line
             // through the edge of the other.
-            let under = container(home(app, look)).padding(Padding::ZERO.top(1.0));
+            let under = container(home(app, look, None)).padding(Padding::ZERO.top(1.0));
             stack![Still::new(under), column![banner, below.on_press(close)]].into()
         }
         Panel::Practice => Unfold::new(practice::panel(app, look, side)).into(),
@@ -72,22 +95,48 @@ fn body<'a>(app: &'a App, look: &Look, size: Size) -> Element<'a, Message> {
     }
 }
 
-/// The folders over the timeline. When the window is too small for both, the
-/// two scroll together.
-fn home<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
+/// The folders over the timeline. A notice stands over the bars, where nothing is,
+/// or above everything when there is no room for it there.
+fn home<'a>(app: &'a App, look: &Look, notice: Option<&'a Notice>) -> Element<'a, Message> {
     let look = *look;
     responsive(move |size| {
-        let least = folders::least(app, &look, size);
-        let strip = past::height(&look);
-        // The labels leave some room below them, which a banner of two lines
-        // may take before anything has to scroll.
-        let missing = (least + strip - size.height).clamp(0.0, look.gap(24.0));
-        let strip = strip - missing;
-        if least + strip > size.height + 0.5 {
+        let side = folders::side(&look, size);
+        let spot = notice.and_then(|notice| {
+            let room = past::room_for_notice(app, &look, side, size.width, notice);
+            room.filter(|_| height_of_days(app, &look, size).is_some())
+        });
+        let above = notice.filter(|_| spot.is_none());
+        let main = folders_and_days(app, &look, notice.zip(spot));
+        with_notice(&look, above, size.width, main)
+    })
+    .into()
+}
+
+/// The height of the timeline under one row of folders. `None` when the window is
+/// too small for both.
+fn height_of_days(app: &App, look: &Look, size: Size) -> Option<f32> {
+    let least = folders::least(app, look, size);
+    let strip = past::height(look);
+    // The labels leave some room below them, which a banner of two lines may take
+    // before anything has to scroll.
+    let missing = (least + strip - size.height).max(0.0);
+    (missing <= look.gap(24.0) + 0.5).then_some(strip - missing)
+}
+
+/// When the window is too small for both, the two scroll together.
+fn folders_and_days<'a>(
+    app: &'a App,
+    look: &Look,
+    notice: Option<(&'a Notice, (f32, f32))>,
+) -> Element<'a, Message> {
+    let look = *look;
+    responsive(move |size| {
+        let Some(strip) = height_of_days(app, &look, size) else {
+            let strip = past::height(&look) - look.gap(24.0);
             let (plan, _) = folders::plan(app, &look, size, None);
             let content = column![
                 folders::view(app, &look, size, plan),
-                container(past::view(app, &look, plan.side(), 0.0)).height(strip),
+                container(past::view(app, &look, plan.side(), 0.0, None)).height(strip),
             ];
             let scrolled = scrollable(content)
                 .height(Length::Fill)
@@ -97,7 +146,7 @@ fn home<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
                 .height(Length::Fill)
                 .style(move |_theme: &Theme| container::background(look.surface))
                 .into();
-        }
+        };
 
         // Rows of folders are worth more than tall bars, and tall bars more
         // than an empty floor.
@@ -109,7 +158,7 @@ fn home<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
         // show through.
         container(column![
             container(folders::view(app, &look, size, plan)).height(Length::Fill),
-            container(past::view(app, &look, plan.side(), extra)).height(strip + extra),
+            container(past::view(app, &look, plan.side(), extra, notice)).height(strip + extra),
         ])
         .style(move |_theme: &Theme| container::background(look.surface))
         .into()

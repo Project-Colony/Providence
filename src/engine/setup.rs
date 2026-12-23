@@ -112,18 +112,24 @@ pub fn folder_to_copy(folder: &Path, settings: &Settings) -> Result<PathBuf, Ref
     Ok(folder)
 }
 
-/// Checks something to leave out, and gives back the rule to keep.
+/// Checks something typed to be left out, and gives back the rule to keep.
 pub fn rule_to_leave_out(text: &str, settings: &Settings) -> Result<Exclusion, Refusal> {
     let path = Path::new(text.trim());
+    if path.is_absolute() {
+        return path_to_leave_out(path, settings);
+    }
+    Exclusion::parse(text).ok_or(Refusal::NotARule)
+}
+
+/// [`rule_to_leave_out`] for a file or a folder that was picked.
+pub fn path_to_leave_out(path: &Path, settings: &Settings) -> Result<Exclusion, Refusal> {
     // The folders are kept under their real address, so this one must be too.
     // Not further than its parent: a link is left out, not what it leads to.
-    let real = path
-        .parent()
-        .filter(|_| path.is_absolute())
-        .and_then(|parent| files::real_path(parent).ok())
-        .zip(path.file_name())
-        .map(|(parent, name)| parent.join(name).to_string_lossy().into_owned());
-    let rule = Exclusion::parse(real.as_deref().unwrap_or(text)).ok_or(Refusal::NotARule)?;
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(Refusal::NotARule);
+    };
+    let parent = files::real_path(parent).unwrap_or_else(|_| parent.to_path_buf());
+    let rule = Exclusion::of_path(&parent.join(name)).ok_or(Refusal::UnreadableName)?;
     if settings.folders.iter().any(|folder| rule.holds(folder)) {
         return Err(Refusal::HoldsAChosenFolder);
     }

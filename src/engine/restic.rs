@@ -5,6 +5,7 @@ use super::failure::Failure;
 use super::messages::ErrorLine;
 use super::password::Password;
 use super::unread::{Reason, Unread};
+use std::collections::BTreeMap;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -162,8 +163,8 @@ const KEPT_LINES: usize = 20;
 pub struct Errors {
     /// The files it could not read or write, the first [`NAMED_FILES`].
     pub files: Vec<Unread>,
-    /// How many there were in all.
-    pub file_count: u64,
+    /// How many there were in all, for each reason.
+    pub by_reason: BTreeMap<Reason, u64>,
     /// Everything else, one line each, the last [`KEPT_LINES`].
     lines: Vec<String>,
 }
@@ -204,10 +205,11 @@ impl Errors {
         let text = match serde_json::from_str(line) {
             Ok(ErrorLine::Error { during, .. }) if during == "scan" => return,
             Ok(ErrorLine::Error { error, item, .. }) if !item.is_empty() => {
-                self.file_count += 1;
+                let reason = Reason::of(&item, &error.message);
+                self.count(reason.clone());
                 if self.files.len() < NAMED_FILES {
                     self.files.push(Unread {
-                        reason: Reason::of(&item, &error.message),
+                        reason,
                         path: item,
                         since: None,
                     });
@@ -222,6 +224,19 @@ impl Errors {
             self.lines.remove(0);
         }
         self.lines.push(text.trim().to_string());
+    }
+
+    /// The words of an unknown error may hold a number that is never the same.
+    fn count(&mut self, reason: Reason) {
+        const REASONS: usize = 20;
+        let is_new = !self.by_reason.contains_key(&reason);
+        let reason = match reason {
+            Reason::Other(_) if is_new && self.by_reason.len() >= REASONS => {
+                Reason::Other(String::new())
+            }
+            reason => reason,
+        };
+        *self.by_reason.entry(reason).or_default() += 1;
     }
 
     fn mention(&self, needle: &str) -> bool {
@@ -320,6 +335,16 @@ impl Cancel {
     pub fn interrupt(&self) {
         if let Some(child) = self.child().as_mut() {
             interrupt(child);
+        }
+    }
+
+    /// Ends the current command at once, when the disk it writes to is gone: it
+    /// would try again for a quarter of an hour.
+    pub fn abandon(&self) {
+        if let Some(child) = self.child().as_mut()
+            && let Err(error) = child.kill()
+        {
+            tracing::warn!("cannot end restic: {error}");
         }
     }
 
@@ -582,7 +607,8 @@ mod tests {
         errors.add("a truncated {\"line");
 
         assert_eq!(errors.files.len(), NAMED_FILES);
-        assert_eq!(errors.file_count, NAMED_FILES as u64 + 5);
+        let count: u64 = errors.by_reason.values().sum();
+        assert_eq!(count, NAMED_FILES as u64 + 5);
         assert_eq!(errors.lines.len(), KEPT_LINES);
         assert_eq!(errors.lines.last().unwrap(), "a truncated {\"line");
     }

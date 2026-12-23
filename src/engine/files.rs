@@ -3,7 +3,7 @@
 use super::failure::Failure;
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -60,6 +60,21 @@ fn write<T: Serialize>(path: &Path, value: &T, sync: bool) -> io::Result<()> {
         let _ = fs::remove_file(&temporary);
     }
     written
+}
+
+/// Writes a path for the eyes only. One name that is not text would otherwise
+/// keep the whole file from being written.
+pub fn readable<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&path.to_string_lossy())
+}
+
+/// Can this path be written in the settings and found again there?
+pub fn has_plain_name(path: &Path) -> bool {
+    path.to_str().is_some_and(|text| {
+        // What stands for bytes that are no text leads nowhere.
+        let is_a_stand_in = text.contains(char::REPLACEMENT_CHARACTER);
+        !text.contains('\n') && (!is_a_stand_in || path.symlink_metadata().is_ok())
+    })
 }
 
 /// These files name the user's own, so other users cannot read them.

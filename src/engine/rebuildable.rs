@@ -7,6 +7,7 @@
 //! Cargo are not here: they carry the tag of a cache.
 
 use serde::{Deserialize, Serialize};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 /// What makes the folder again.
@@ -23,6 +24,25 @@ pub enum Tool {
 
 /// The file that says that a folder is a Python environment.
 const PYTHON: &str = "pyvenv.cfg";
+/// Everything `venv`, `virtualenv` and `uv` put in one. `python -m venv .` puts
+/// it beside the work itself, and a folder with anything else in it is no
+/// environment.
+const OF_PYTHON: [&str; 14] = [
+    PYTHON,
+    "bin",
+    "lib",
+    "lib64",
+    "include",
+    "share",
+    "etc",
+    "man",
+    "Scripts",
+    "Lib",
+    "Include",
+    ".gitignore",
+    "CACHEDIR.TAG",
+    ".lock",
+];
 
 /// The folders with one place each, for this user.
 #[derive(Debug, Clone, Default)]
@@ -63,11 +83,7 @@ impl Known {
 
     /// What makes `folder` again, if it is on the list. `names` are the names of
     /// what it holds.
-    pub fn tool<'a>(
-        &self,
-        folder: &Path,
-        mut names: impl Iterator<Item = &'a std::ffi::OsStr>,
-    ) -> Option<Tool> {
+    pub fn tool(&self, folder: &Path, names: &[&OsStr]) -> Option<Tool> {
         if let Some((_, tool)) = self.0.iter().find(|(known, _)| known == folder) {
             return Some(*tool);
         }
@@ -78,8 +94,8 @@ impl Known {
         if name == "shadercache" {
             return is_steam_shaders(folder).then_some(Tool::Work);
         }
-        names
-            .any(|name| name == PYTHON)
+        let is_of_python = |name: &&OsStr| OF_PYTHON.iter().any(|one| name == one);
+        (names.contains(&OsStr::new(PYTHON)) && names.iter().all(is_of_python))
             .then_some(Tool::PythonEnvironment)
     }
 }
@@ -115,7 +131,6 @@ fn is_steam_shaders(folder: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsStr;
     use std::fs;
 
     #[test]
@@ -137,7 +152,7 @@ mod tests {
         write("photos/node_modules/a.jpg");
         let tool = |path: &str, names: &[&str]| {
             let names: Vec<_> = names.iter().map(OsStr::new).collect();
-            known.tool(&root.join(path), names.into_iter())
+            known.tool(&root.join(path), &names)
         };
         assert_eq!(tool("app/node_modules", &["a"]), None, "no lock file yet");
         write("app/yarn.lock");
@@ -152,6 +167,10 @@ mod tests {
             Some(Tool::PythonEnvironment)
         );
         assert_eq!(tool("lab/venv", &["bin"]), None);
+        // `python -m venv .` in the folder of a project.
+        for mine in ["analysis.py", "data", ".git", "src"] {
+            assert_eq!(tool("thesis", &["bin", "lib", PYTHON, mine]), None);
+        }
         assert_eq!(tool(".cache/uv", &[]), Some(Tool::Download));
         assert_eq!(tool("backup/.cache/uv", &[]), None);
         assert_eq!(tool("steamapps/shadercache", &[]), None);

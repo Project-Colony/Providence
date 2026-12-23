@@ -88,6 +88,13 @@ impl Places {
         self.data.join("run.lock")
     }
 
+    /// Held by the window while it reads the copies of a destination.
+    pub fn reading(&self, destination: &str) -> PathBuf {
+        self.data
+            .join("reading")
+            .join(format!("{destination}.lock"))
+    }
+
     /// Held by the one window.
     pub fn window_lock(&self) -> PathBuf {
         self.data.join("window.lock")

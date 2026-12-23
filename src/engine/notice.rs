@@ -146,6 +146,7 @@ pub fn for_end(destination: &Destination, outcome: &Outcome, how: Left) -> Optio
         (Outcome::Copied(_), Left::Free) => notice("notice_free", "notice_free_what"),
         (Outcome::Copied(_), Left::Mounted) => notice("notice_done", "notice_done_todo"),
         (Outcome::Copied(_), Left::Busy) => notice("notice_busy", "notice_busy_todo"),
+        (Outcome::Copied(_), Left::Reading) => notice("notice_busy", "notice_reading_todo"),
         _ => None,
     }
 }

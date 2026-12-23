@@ -61,6 +61,8 @@ pub struct Strip<'a, Message> {
 
 /// The height the design gives to the timeline.
 pub const HEIGHT: f32 = 230.0;
+/// The room above the tallest bar.
+pub const ABOVE: f32 = 82.0;
 const BAR: f32 = 10.0;
 const PITCH: f32 = 16.4;
 const SLIDE: Duration = Duration::from_millis(220);
@@ -102,6 +104,38 @@ impl<'a, Message> Strip<'a, Message> {
         self
     }
 
+    /// The larger empty space beside the date on the handle, over the bars: where
+    /// it starts and how wide it is, in a timeline of this `width` that shows its
+    /// last days. The bars begin [`ABOVE`] lower than the timeline.
+    pub fn beside_handle(&self, width: f32) -> (f32, f32) {
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(width, HEIGHT));
+        let places = self.places(bounds, 0);
+        let Some(day) = self.chosen else {
+            return (0.0, width);
+        };
+        let (left, pill) = self.pill(&places, places.center(day as f32));
+        let gap = self.look.gap(16.0);
+        let (before, after) = (left - gap, width - left - pill - gap);
+        if before >= after {
+            (0.0, before)
+        } else {
+            (width - after, after)
+        }
+    }
+
+    /// Where the date on the handle starts, and how wide it is.
+    fn pill(&self, places: &Places, center: f32) -> (f32, f32) {
+        let look = &self.look;
+        let size = look.typo.sz(13);
+        let text = measure(&self.words.chosen(), look.typo.bold, size, f32::INFINITY);
+        let width = text.width + look.px(38.0);
+        let left = (center - width / 2.0).clamp(
+            places.left - self.margin,
+            (places.right + self.margin - width).max(places.left - self.margin),
+        );
+        (left, width)
+    }
+
     fn places(&self, bounds: Rectangle, scroll: usize) -> Places {
         let look = &self.look;
         let (bar, pitch) = (BAR * look.zoom(), PITCH * look.zoom());
@@ -109,7 +143,7 @@ impl<'a, Message> Strip<'a, Message> {
         let hidden = self.days.len().saturating_sub(shown);
         let pill = 30.0;
         let top = bounds.y + look.gap(14.0) + self.extra * 0.1;
-        let bars_top = top + look.px(pill) + look.gap(38.0);
+        let bars_top = top + look.px(pill) + look.gap(ABOVE - 44.0);
         let bars_bottom = bars_top + look.gap(58.0) + self.extra * 0.7;
         Places {
             left: bounds.x,
@@ -653,11 +687,7 @@ impl<Message> Strip<'_, Message> {
         let size = look.typo.sz(13);
         let words = self.words.chosen();
         let text = measure(&words, look.typo.bold, size, f32::INFINITY);
-        let width = text.width + look.px(38.0);
-        let left = (center - width / 2.0).clamp(
-            places.left - self.margin,
-            (places.right + self.margin - width).max(places.left - self.margin),
-        );
+        let (left, width) = self.pill(places, center);
         let stem = 2.0 * look.zoom();
         let radius = 11.0 * look.zoom();
         let disc = |radius: f32| {

@@ -23,7 +23,7 @@ use crate::engine::files::Stamp;
 use crate::engine::history::{
     Copy, Different, Drop, FolderCount, History, Outcome, RestoreTest, Task,
 };
-use crate::engine::outside::Why;
+use crate::engine::outside::{Place, Subject, Why};
 use crate::engine::presence::{Gone, Presence};
 use crate::engine::progress::{Activity, Amount, Running};
 use crate::engine::reach::Left;
@@ -34,7 +34,7 @@ use crate::engine::settings::{DiskKind, Settings};
 use crate::engine::setup::Spot;
 use crate::engine::steam;
 use crate::engine::udisks;
-use crate::engine::unread::{Reason, Unread};
+use crate::engine::unread::{Group, Reason, Unread};
 use crate::engine::upheaval::Upheaval;
 use crate::engine::volume::{Standing, Volume};
 use crate::i18n::{Locale, set_locale};
@@ -545,6 +545,17 @@ fn what_is_outside(shots: &Shots) {
     });
     shots.of("72e-outside-link", page(&[7]));
     shots.sized("72f-outside-rebuildable", page(&[11, 12]), 1160.0, 900.0);
+    shots.of("72p-outside-removed", page(&[13]));
+    // A disk of projects.
+    let mut many = page(&[]);
+    let modules = many.around.outside[11].clone();
+    many.around.outside.retain(|one| !one.is_copied());
+    many.around.outside.extend((0..340).map(|number| Place {
+        subject: Subject::Folder(format!("/home/ada/Projets/{number}/node_modules").into()),
+        ..modules.clone()
+    }));
+    many.outside.chosen = many.rebuildable();
+    shots.sized("72q-outside-many", many, 1160.0, 2000.0);
     let mut hidden = page(&[]);
     hidden.outside.in_group = true;
     shots.of("72g-outside-hidden", hidden);
@@ -561,7 +572,7 @@ fn what_is_outside(shots: &Shots) {
             place.size = None;
         }
     }
-    counting.outside.counting = Some(outside::Counting::made_up(4, 23));
+    counting.outside.counting = Some(outside::Counting::made_up(4, 23, 81_204));
     shots.of("72i-outside-counting", counting);
     let mut empty = page(&[]);
     empty.around.outside.clear();
@@ -700,6 +711,20 @@ fn disks_that_come_and_go(shots: &Shots) {
     let mut busy = with(None, Panel::None);
     busy.notice = Some(may_leave("Disque bleu", Left::Busy));
     shots.of("80e-busy", busy);
+    let mut busy = with(None, Panel::None);
+    busy.notice = Some(may_leave("Disque bleu", Left::Reading));
+    let bar = busy.home.past.bar_of(sample::date("2026-10-25")).unwrap();
+    busy.home.past.choose_bar(bar);
+    shots.of("80g-busy-early-date", busy);
+    let mut busy = with(None, Panel::None);
+    busy.notice = Some(may_leave("Disque bleu", Left::Busy));
+    shots.sized("80h-busy-520", busy, 520.0, 760.0);
+    let mut busy = with(None, Panel::Proof);
+    busy.notice = Some(may_leave("Disque bleu", Left::Busy));
+    shots.of("80i-busy-facts", busy);
+    let mut told = with(None, Panel::Outside);
+    told.notice = Some(Notice::information(crate::i18n::t("now_copied_one")));
+    shots.of("80j-told-outside", told);
     let mut pulled = with(Some(Standing::Away), Panel::None);
     let status = pulled
         .status
@@ -758,6 +783,20 @@ fn answers(shots: &Shots) {
     shots.of("47b-upheaval", app(Panel::None));
     shots.sized("47c-answers", app(Panel::Proof), 1160.0, 900.0);
     shots.sized("47d-answers-520", app(Panel::Proof), 520.0, 900.0);
+    // More of them than a copy names.
+    let mut many = copy.clone();
+    many.upheavals.clear();
+    let group = |reason, files| Group {
+        reason,
+        files,
+        since: Some(now),
+    };
+    many.unread_groups = vec![group(Reason::NotAllowed, 48_210), group(Reason::InUse, 140)];
+    many.unread.truncate(141);
+    many.unread_count = 48_350;
+    let mut app = after(settings(), [Outcome::Copied(many)]);
+    app.home.panel = Panel::Proof;
+    shots.sized("47e-answers-without-names", app, 1160.0, 900.0);
 }
 
 /// What the repositories themselves have to say.

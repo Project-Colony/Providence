@@ -12,9 +12,9 @@ use super::failure::Failure;
 use std::path::PathBuf;
 
 #[cfg(target_os = "linux")]
-pub use service::{mount, not_mounted, power_off, unmount};
+pub use service::{lock, mount, not_mounted, power_off, unmount};
 #[cfg(not(target_os = "linux"))]
-pub use without::{mount, not_mounted, power_off, unmount};
+pub use without::{lock, mount, not_mounted, power_off, unmount};
 
 /// A file system that can be mounted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +78,10 @@ mod without {
     }
 
     pub fn unmount(_volume: &Volume) -> Result<(), Refusal> {
+        Err(Refusal::NoService)
+    }
+
+    pub fn lock(_volume: &Volume) -> Result<(), Refusal> {
         Err(Refusal::NoService)
     }
 

@@ -16,7 +16,7 @@ use crate::engine::request::Request;
 use crate::engine::schedule::TimerState;
 use crate::engine::settings::DiskKind;
 use crate::engine::status::{DestinationStatus, Status};
-use crate::engine::unread::{Reason, Unread, by_reason};
+use crate::engine::unread::{ByReason, Reason, by_reason};
 use crate::engine::upheaval::Upheaval;
 use crate::engine::volume::Standing;
 use crate::engine::{Failure, practice, room};
@@ -107,6 +107,7 @@ fn destination<'a>(
         .extend(upheavals(look, one, narrow))
         .extend(missing(app, look, one, narrow))
         .extend(not_copied(look, one, narrow))
+        .push(locked(app, look, one))
         .push(actions(app, look, status, one))
         .spacing(look.gap(14.0));
     pieces::paper(look, block).width(Length::Fill).into()
@@ -402,6 +403,16 @@ fn problem<'a>(
     Some(column![lines, buttons].spacing(look.gap(8.0)).into())
 }
 
+/// Why the buttons of an encrypted disk do nothing.
+fn locked<'a>(app: &App, look: &Look, one: &DestinationStatus) -> Option<Element<'a, Message>> {
+    let is_locked = app.around.standing.get(&one.destination.id) == Some(&Standing::Locked);
+    let is_told = one.verdict.reason == Some(Failure::DiskLocked);
+    (is_locked && !is_told).then(|| {
+        let color = look.text_in(look.heading, look.surface);
+        words(look, t("disk_locked_what"), 13, Weight::Plain, color).into()
+    })
+}
+
 /// The error on the screen with its date, its disk and its task. Waiting for a
 /// disk is no error.
 fn report(status: &Status, one: &DestinationStatus, failure: &Failure) -> Option<String> {
@@ -572,7 +583,6 @@ fn unread<'a>(
     one: &DestinationStatus,
     copy: &Copy,
 ) -> Element<'a, Message> {
-    let muted = look.text_in(look.muted, look.surface);
     let free = !matches!(app.activity, Activity::Running(_)) && app.home.asked.is_none();
     let again = HomeMessage::Ask(one.destination.id.clone(), Request::Do(Job::Copy));
     let again = (free && is_plugged_in(app, one)).then(|| again.into());
@@ -589,33 +599,31 @@ fn unread<'a>(
     ]
     .spacing(look.gap(10.0))
     .align_y(Vertical::Center);
-    let groups = by_reason(&copy.unread);
-    let groups = groups
-        .into_iter()
-        .map(|(reason, files)| unread_group(app, look, reason, &files));
-    let unnamed = copy.unread_count.saturating_sub(copy.unread.len() as u64);
-    let unnamed = (unnamed > 0).then(|| {
-        words(
-            look,
-            count("unread_unnamed", unnamed),
-            12,
-            Weight::Plain,
-            muted,
-        )
-    });
+    let groups = by_reason(copy);
+    let grouped = groups.iter().map(|group| group.files).sum();
+    // Version 0.1.0 did not say why.
+    let unknown = copy.unread_count.saturating_sub(grouped);
+    let groups = groups.iter().map(|group| unread_group(app, look, group));
     column![title]
         .extend(groups)
-        .push(unnamed)
+        .push(unnamed(look, unknown))
         .spacing(look.gap(10.0))
         .into()
 }
 
-fn unread_group<'a>(
-    app: &App,
-    look: &Look,
-    reason: &Reason,
-    files: &[&Unread],
-) -> Element<'a, Message> {
+/// How many files are not on the list.
+fn unnamed<'a>(look: &Look, files: u64) -> Option<Element<'a, Message>> {
+    let muted = look.text_in(look.muted, look.surface);
+    let what = || count("unread_unnamed", files);
+    (files > 0).then(|| words(look, what(), 12, Weight::Plain, muted).into())
+}
+
+fn unread_group<'a>(app: &App, look: &Look, group: &ByReason<'_>) -> Element<'a, Message> {
+    let ByReason {
+        reason,
+        named: files,
+        files: number,
+    } = group;
     let color = look.text_in(look.heading, look.surface);
     let muted = look.text_in(look.muted, look.surface);
     let key = match reason {
@@ -624,13 +632,16 @@ fn unread_group<'a>(
         Reason::Damaged => "unread_damaged",
         Reason::Vanished | Reason::Other(_) => "unread_other",
     };
-    let number = files.len() as u64;
-    let mut todo = t(&format!("{key}_todo")).to_string();
+    let mut todo = match reason {
+        Reason::NotAllowed => count("unread_not_allowed_todo", *number),
+        _ => t(&format!("{key}_todo")).to_string(),
+    };
     if let Reason::Other(said) = reason
         && !said.is_empty()
     {
-        todo = format!("{said}. {todo}");
+        todo = format!("{} {todo}", t_with("system_says", &[("said", said)]));
     }
+    let without_name = group.without_name();
     let paths: Vec<String> = files.iter().map(|one| one.path.clone()).collect();
     let button = |key: &str, message: CopiesMessage| {
         pieces::button_on(look, t(key), Some(message.into()), look.surface)
@@ -640,15 +651,22 @@ fn unread_group<'a>(
     } else {
         "exclude"
     };
+    // Nothing can leave out a file whose name is not known.
+    let exclude =
+        (without_name == 0).then(|| button(exclude, CopiesMessage::ExcludeFiles(paths.clone())));
+    let accept = CopiesMessage::AcceptUnread {
+        files: paths,
+        group: (without_name > 0).then(|| ((*reason).clone(), *number)),
+    };
     let head = row![
         column![
-            words(look, count(key, number), 13, Weight::Plain, color),
+            words(look, count(key, *number), 13, Weight::Plain, color),
             words(look, todo, 12, Weight::Plain, muted),
         ]
         .width(Length::Fill),
-        button(exclude, CopiesMessage::ExcludeFiles(paths.clone())),
-        button("normal", CopiesMessage::AcceptUnread(paths)),
     ]
+    .push(exclude)
+    .push(button("normal", accept))
     .spacing(look.gap(8.0))
     .align_y(Vertical::Center);
 
@@ -660,7 +678,7 @@ fn unread_group<'a>(
         let alone = CopiesMessage::ExcludeFiles(vec![one.path.clone()]);
         let link = pieces::link(look, t("exclude"), 12, muted, Some(alone.into()));
         row![path]
-            .push((files.len() > 1).then_some(link))
+            .push((*number > 1).then_some(link))
             .align_y(Vertical::Center)
             .into()
     });
@@ -673,6 +691,7 @@ fn unread_group<'a>(
         .push(head)
         .extend(names)
         .push(more)
+        .push(unnamed(look, without_name))
         .spacing(look.gap(2.0))
         .into()
 }

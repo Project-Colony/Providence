@@ -3,6 +3,7 @@
 
 use super::*;
 use providence::engine::reach::Left;
+use providence::engine::reading::Reading;
 use providence::engine::udisks::{self, Refusal};
 use providence::engine::volume::Volume;
 use std::collections::HashMap;
@@ -13,6 +14,8 @@ use zbus::{DBusError, OwnedObjectPath, OwnedVariant, Variant, interface};
 
 const ROOT: &str = "/org/freedesktop/UDisks2";
 const BLOCK: &str = "/org/freedesktop/UDisks2/block_devices/sdb1";
+/// The encrypted disk the file system is in.
+const OUTER: &str = "/org/freedesktop/UDisks2/block_devices/sdb";
 const DRIVE: &str = "/org/freedesktop/UDisks2/drives/Stick";
 const UUID: &str = "AB12-CD34";
 
@@ -68,6 +71,7 @@ struct Stick {
     is_mounted: bool,
     is_plugged: bool,
     is_locked: bool,
+    is_encrypted: bool,
     /// The error the next calls end with.
     refuses: Option<&'static str>,
     calls: Vec<String>,
@@ -124,6 +128,17 @@ impl Manager {
         if !stick.is_plugged {
             return objects;
         }
+        if stick.is_encrypted {
+            let outer = HashMap::from([
+                ("IdUUID".to_string(), value("outer".into())),
+                ("Drive".to_string(), value(path(DRIVE).into())),
+            ]);
+            let all = HashMap::from([
+                (name("org.freedesktop.UDisks2.Block"), outer),
+                (name("org.freedesktop.UDisks2.Encrypted"), HashMap::new()),
+            ]);
+            objects.insert(path(OUTER), all);
+        }
         let uuid = if stick.is_locked { "outer" } else { UUID };
         let block = HashMap::from([
             ("IdUUID".to_string(), value(uuid.into())),
@@ -171,6 +186,15 @@ impl FileSystem {
         fs::rename(&stick.point, &stick.away).map_err(gone)?;
         stick.is_mounted = false;
         Ok(())
+    }
+}
+
+struct Encrypted(Shared);
+
+#[interface(name = "org.freedesktop.UDisks2.Encrypted")]
+impl Encrypted {
+    fn lock(&self, options: HashMap<String, OwnedVariant>) -> Result<(), StickError> {
+        look(&self.0).called("lock", &options)
     }
 }
 
@@ -306,6 +330,9 @@ fn on_a_private_bus() {
         "the window said the rest"
     );
 
+    late_requests(&mut desk);
+    left_mounted(&mut desk);
+
     // Something still uses it.
     desk.ask(Request::CopyAndEject);
     let world = &mut desk.world;
@@ -325,15 +352,14 @@ fn on_a_private_bus() {
     assert_eq!(desk.left(), Left::Busy);
     assert!(look(&desk.stick).is_mounted);
 
+    // The next pass has nothing to copy, and does not forget it.
+    look(&desk.stick).refuses = None;
+    let (calls, told) = desk.pass();
+    assert_eq!(calls, ["unmount quietly"]);
+    assert_eq!(told, ["You can take Test disk away"], "the wait is over");
+
     // Only the administrator may mount it.
-    let put_away = |stick: &mut Stick| {
-        if stick.is_mounted {
-            fs::rename(&stick.point, &stick.away).unwrap();
-            stick.is_mounted = false;
-        }
-        stick.calls.clear();
-    };
-    put_away(&mut look(&desk.stick));
+    put_away(&desk.stick);
     look(&desk.stick).refuses = Some("password");
     desk.forget_today();
     let (calls, told) = desk.pass();
@@ -380,18 +406,131 @@ fn on_a_private_bus() {
     let (_, told) = desk.pass();
     assert_eq!(told, Vec::<String>::new(), "said once");
 
-    // Back again: the next pass goes on.
-    {
+    // Back again, and out again under a restic that never gives up.
+    let back = |desk: &Desk| {
         let mut stick = look(&desk.stick);
         fs::rename(format!("{disk}.pulled"), &stick.away).unwrap();
         stick.is_mounted = false;
         stick.is_plugged = true;
-    }
+    };
+    back(&desk);
+    let status = r#"{"message_type":"status","percent_done":0.5}"#;
+    let stubborn = format!(
+        "case \"$*\" in *backup*) mv '{disk}' '{disk}.pulled'; while :; do echo '{status}'; sleep 0.2; done;; esac\nexec \"$RESTIC\" \"$@\""
+    );
+    desk.world.wrap_restic(&stubborn);
+    let start = Instant::now();
+    desk.pass();
+    assert!(start.elapsed() < Duration::from_secs(20));
+    assert_eq!(desk.reason(), Some(Failure::Unplugged));
+
+    // The next pass goes on.
+    back(&desk);
     desk.world.settings.restic = None;
     desk.world.save();
     desk.pass();
     copied(desk.world.last(Task::Copy));
     drop(service);
+}
+
+/// Requests that come while the copy is made belong to the same visit: the user
+/// has just heard that the disk can go.
+fn late_requests(desk: &mut Desk) {
+    put_away(&desk.stick);
+    let (requests, id) = (
+        desk.world.places.requests(),
+        desk.world.destination().id.clone(),
+    );
+    let ask = |what: &str| {
+        let (folder, file) = (requests.display(), format!("{id}.{what}"));
+        format!("mkdir -p '{folder}'; touch '{folder}/{file}'")
+    };
+    let copies = |desk: &Desk| {
+        let entries = desk.world.history().entries;
+        entries.iter().filter(|one| one.task == Task::Copy).count()
+    };
+    let during = |script: String| {
+        format!("case \"$*\" in *backup*) {script};; esac\nexec \"$RESTIC\" \"$@\"")
+    };
+    let gone = "You can take Test disk away";
+
+    desk.world.wrap_restic(&during(ask("copy")));
+    desk.forget_today();
+    let (calls, told) = desk.pass();
+    assert_eq!(calls, ["mount quietly", "unmount quietly"]);
+    assert_eq!(told, ["Test disk: copy under way", gone]);
+    assert_eq!(copies(desk), 1, "it was the copy that was asked for");
+
+    let script = format!("{}; {}", ask("eject"), ask("read-check"));
+    desk.world.wrap_restic(&during(script));
+    look(&desk.stick).is_encrypted = true;
+    desk.forget_today();
+    let (calls, told) = desk.pass();
+    let visit = [
+        "mount quietly",
+        "unmount quietly",
+        "lock quietly",
+        "power off quietly",
+    ];
+    assert_eq!(calls, visit);
+    assert_eq!(told, ["Test disk: copy under way", gone]);
+    assert_eq!(copies(desk), 1);
+    let checks = desk.world.history().entries;
+    let checks = checks.iter().filter(|one| one.task == Task::ReadCheck);
+    assert_eq!(checks.count(), 1);
+    look(&desk.stick).is_encrypted = false;
+    desk.world.settings.restic = None;
+    desk.world.save();
+}
+
+/// A pass that was killed leaves the disk it mounted, and the window may read it.
+fn left_mounted(desk: &mut Desk) {
+    // What the pass wrote down before it mounted, seen from the middle of it.
+    let places = desk.world.places.clone();
+    let seen = desk.world.path("seen.json");
+    let script = format!("cp '{}' '{}'", places.heartbeat().display(), seen.display());
+    let script = format!("case \"$*\" in *backup*) {script};; esac\nexec \"$RESTIC\" \"$@\"");
+    desk.world.wrap_restic(&script);
+    desk.forget_today();
+    desk.pass();
+    let id = desk.world.destination().id.clone();
+    let of_the_dead: Heartbeat = serde_json::from_slice(&fs::read(&seen).unwrap()).unwrap();
+    assert_eq!(of_the_dead.mounted[&id].uuid, UUID);
+    assert!(Heartbeat::load(&places).unwrap().mounted.is_empty());
+
+    let killed = || {
+        fs::copy(&seen, places.heartbeat()).unwrap();
+        FileSystem(desk.stick.clone())
+            .mount(HashMap::new())
+            .unwrap();
+        look(&desk.stick).calls.clear();
+    };
+    killed();
+    let (calls, told) = desk.pass();
+    assert_eq!(calls, ["unmount quietly"], "nothing is due any more");
+    assert_eq!(told, Vec::<String>::new());
+
+    killed();
+    desk.forget_today();
+    let reading = Reading::start(&places, &id).unwrap();
+    let (calls, told) = desk.pass();
+    assert_eq!(calls, Vec::<String>::new(), "not under the window");
+    assert_eq!(told[1], "Test disk: copied, do not take it away yet");
+    assert_eq!(desk.left(), Left::Reading);
+    drop(reading);
+    let (calls, told) = desk.pass();
+    assert_eq!(calls, ["unmount quietly"]);
+    assert_eq!(told, ["You can take Test disk away"]);
+}
+
+/// Another program unmounted it, or nobody will.
+fn put_away(stick: &Shared) {
+    let mut stick = look(stick);
+    if stick.is_mounted {
+        fs::rename(&stick.point, &stick.away).unwrap();
+        stick.is_mounted = false;
+    }
+    stick.calls.clear();
 }
 
 /// Puts the false service on the bus.
@@ -400,6 +539,7 @@ fn serve(stick: &Shared) -> zbus::Connection {
         zbus::connection::Builder::system()
             .serve_at(ROOT, Manager(stick.clone()))
             .serve_at(BLOCK, FileSystem(stick.clone()))
+            .serve_at(OUTER, Encrypted(stick.clone()))
             .serve_at(DRIVE, Drive(stick.clone()))
             .name("org.freedesktop.UDisks2")
             .build()

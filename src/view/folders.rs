@@ -63,8 +63,9 @@ pub struct Plan {
     is_long: bool,
     /// One card more than fits at its full width.
     is_tight: bool,
-    /// The card of what is not in the copies has its place in the row.
-    has_outside: bool,
+    /// Where the card of what is not in the copies stands among the others: the
+    /// last place on the screen, and folders that do not fit come after it.
+    outside_at: Option<usize>,
 }
 
 /// The parts of [`Plan`] and the height they need.
@@ -93,10 +94,10 @@ impl Needs {
             let gap = look.card_gap();
             ((room + gap) / (look.card().width + gap)).max(1.0) as usize
         };
-        // The last card is about what is missing: it must not be alone below.
-        let is_tight = app.home.folder.is_none()
-            && cards == columns(look) + 1
-            && cards <= columns(&look.tight());
+        // The card about what is missing has a place of its own.
+        let is_tight = outside::has_card(app)
+            && cards > columns(look)
+            && columns(&look.tight()) > columns(look);
         let look = &if is_tight { look.tight() } else { *look };
         let gap = look.card_gap();
         // The title may take two lines.
@@ -145,15 +146,18 @@ pub fn plan(app: &App, look: &Look, size: Size, height: Option<f32>) -> (Plan, f
         None => app.home.rows,
     };
     let rows = rows.min(needs.rows());
+    let places = rows * needs.columns;
     let plan = Plan {
         narrow: is_narrow(look, size),
         side: side(look, size),
         rows,
-        hidden: needs.cards.saturating_sub(rows * needs.columns),
+        hidden: needs.cards.saturating_sub(places),
         spare: 0.0,
         is_long: height.is_none(),
         is_tight: needs.is_tight,
-        has_outside: outside::has_card(app) && rows * needs.columns >= needs.cards,
+        // Alone, it would hide that there are folders.
+        outside_at: (outside::has_card(app) && places > 1)
+            .then(|| places.min(needs.cards).saturating_sub(1)),
     };
     (plan, needs.height(rows))
 }
@@ -178,8 +182,8 @@ fn count_of_cards(app: &App) -> usize {
 }
 
 /// How many of the cards that do not fit have something ticked.
-fn hidden_ticks(app: &App, hidden: usize) -> usize {
-    let shown = count_of_cards(app) - hidden;
+fn hidden_ticks(app: &App, plan: &Plan) -> usize {
+    let shown = count_of_cards(app) - plan.hidden - usize::from(plan.outside_at.is_some());
     let is_ticked = |path: &str| app.home.ticks.of(path) != Tick::Off;
     if app.home.folder.as_deref() == Some(steam::ALL) {
         let below = app.games().into_iter().skip(shown);
@@ -234,7 +238,7 @@ pub fn view<'a>(app: &'a App, look: &Look, size: Size, plan: Plan) -> Element<'a
     };
     let row = look.card().height + of_cards.card_gap();
     let shown = plan.rows as f32 * row - of_cards.card_gap();
-    let grid = container(cards(app, of_cards))
+    let grid = container(cards(app, of_cards, plan.outside_at))
         .width(Length::Fill)
         .padding(Padding::ZERO.right(SCROLLBAR));
     let grid: Element<'a, Message> = if plan.is_long {
@@ -256,8 +260,8 @@ pub fn view<'a>(app: &'a App, look: &Look, size: Size, plan: Plan) -> Element<'a
             .style(pieces::scroll_style(look))
             .into()
     };
-    // The last card has a line of its own when it is out of sight.
-    let is_outside_below = outside::has_card(app) && !plan.has_outside && !app.home.at_end;
+    // It has a line of its own when it is out of sight.
+    let is_outside_below = outside::has_card(app) && plan.outside_at.is_none() && !app.home.at_end;
     let hidden = plan.hidden - usize::from(is_outside_below);
     let more = (hidden > 0 && !app.home.at_end).then(|| {
         let key = if app.home.folder.is_some() {
@@ -267,7 +271,7 @@ pub fn view<'a>(app: &'a App, look: &Look, size: Size, plan: Plan) -> Element<'a
         };
         let mut label = count(key, hidden as u64);
         // The button counts them, so they must not be a surprise.
-        let ticked = hidden_ticks(app, plan.hidden);
+        let ticked = hidden_ticks(app, &plan);
         if ticked > 0 {
             label = format!("{label}, {}", count("ticked", ticked as u64));
         }
@@ -398,7 +402,7 @@ fn heading<'a>(app: &'a App, look: &Look, room: f32) -> Element<'a, Message> {
     container(line).width(Length::Fill).clip(true).into()
 }
 
-fn cards<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
+fn cards<'a>(app: &'a App, look: &Look, outside_at: Option<usize>) -> Element<'a, Message> {
     if app.home.folder.is_some() {
         return inside(app, look);
     }
@@ -453,7 +457,10 @@ fn cards<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
             cards.push(card.show(look, None, |press| press));
         }
     }
-    cards.extend(outside::has_card(app).then(|| outside::card(app, look)));
+    if outside::has_card(app) {
+        let at = outside_at.unwrap_or(cards.len()).min(cards.len());
+        cards.insert(at, outside::card(app, look));
+    }
     grid(look, cards)
 }
 

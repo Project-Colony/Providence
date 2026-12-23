@@ -17,6 +17,7 @@ use crate::wording::date;
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{column, container, row, scrollable};
 use iced::{Element, Length, Padding, Size};
+use jiff::Timestamp;
 
 /// Is there a card at the end of the folders?
 pub fn has_card(app: &App) -> bool {
@@ -160,7 +161,10 @@ fn heading<'a>(app: &App, look: &Look) -> Element<'a, Message> {
     }
     let counting = app.outside.counting.as_ref().map(|counting| {
         let (done, total) = (counting.done.to_string(), counting.total.to_string());
-        let what = t_with("outside_counts", &[("done", &done), ("total", &total)]);
+        let files = count("files", counting.files);
+        let vars = [("done", done), ("total", total), ("files", files)];
+        let vars = vars.each_ref().map(|(name, value)| (*name, value.as_str()));
+        let what = t_with("outside_counts", &vars);
         let stop = OutsideMessage::StopCounting.into();
         row![
             pieces::dots(look, look.safe, app.now.second()),
@@ -180,37 +184,53 @@ fn heading<'a>(app: &App, look: &Look) -> Element<'a, Message> {
 
 /// The places by reason, those that may be a mistake first.
 fn sections<'a>(app: &App, look: &Look, places: &[Place]) -> Vec<Element<'a, Message>> {
-    const KEYS: [&str; 5] = [
+    const KEYS: [&str; 6] = [
         "outside_never",
+        "outside_before",
         "outside_elsewhere",
         "outside_rules",
         "outside_caches",
         "outside_rebuildable",
     ];
     let of = |place: &Place| match &place.why {
-        Why::NeverChosen | Why::PartlyChosen | Why::Group | Why::NotAFolder => KEYS[0],
-        Why::OtherDisk | Why::PartOfDisk | Why::Linked(_) | Why::LinkedFile(_) => KEYS[1],
-        Why::ByRule => KEYS[2],
-        Why::Cache => KEYS[3],
-        Why::Rebuildable(_) => KEYS[4],
+        // The copies have nothing of these.
+        Why::NeverChosen | Why::NotAFolder => KEYS[0],
+        Why::Group if place.inside.iter().all(|one| one.why == Why::NeverChosen) => KEYS[0],
+        Why::Group | Why::PartlyChosen | Why::Removed(_) | Why::PartlyRemoved(_) => KEYS[1],
+        Why::OtherDisk | Why::PartOfDisk | Why::Linked(_) | Why::LinkedFile(_) => KEYS[2],
+        Why::ByRule => KEYS[3],
+        Why::Cache => KEYS[4],
+        Why::Rebuildable(_) => KEYS[5],
     };
+    // Inside the group, the title of the page is enough for folders that no copy
+    // has.
+    let has_titles = !app.outside.in_group || places.iter().any(|one| of(one) != KEYS[0]);
     let mut first = true;
     KEYS.into_iter()
         .filter_map(|key| {
-            let cards: Vec<_> = places
-                .iter()
-                .filter(|place| of(place) == key)
-                .map(|place| place_card(app, look, place, std::mem::take(&mut first)))
-                .collect();
-            if cards.is_empty() {
+            let all: Vec<_> = places.iter().filter(|place| of(place) == key).collect();
+            if all.is_empty() {
                 return None;
             }
-            // Inside the group the title says it all.
-            let title = (!app.outside.in_group).then(|| section(look, key));
+            let shown = all.iter().take(app.outside.limit);
+            let cards = shown.map(|one| place_card(app, look, one, std::mem::take(&mut first)));
+            let cards = grid(look, cards.collect());
+            let title = has_titles.then(|| {
+                let can_have_all = key == KEYS[5] && all.len() > 1;
+                section(look, key, can_have_all.then(|| tick_all(app, look)))
+            });
+            let more = all.len().saturating_sub(app.outside.limit) as u64;
+            let more = (more > 0).then(|| {
+                let label = count("outside_more", more);
+                let color = look.text_in(look.heading, look.ground);
+                pieces::link(look, label, 12, color, Some(OutsideMessage::More.into()))
+                    .padding(folders::FLUSH)
+            });
             Some(
                 column![]
                     .push(title)
-                    .push(grid(look, cards))
+                    .push(cards)
+                    .push(more)
                     .spacing(look.gap(10.0))
                     .into(),
             )
@@ -218,11 +238,28 @@ fn sections<'a>(app: &App, look: &Look, places: &[Place]) -> Vec<Element<'a, Mes
         .collect()
 }
 
-fn section<'a>(look: &Look, key: &str) -> Element<'a, Message> {
+/// Chooses the whole section at once, or lets go of it.
+fn tick_all<'a>(app: &App, look: &Look) -> Element<'a, Message> {
+    let has_all = app.outside.chosen == app.rebuildable();
+    let key = if has_all { "untick_all" } else { "tick_all" };
+    let color = look.text_in(look.heading, look.ground);
+    let message = OutsideMessage::TickRebuildable.into();
+    pieces::link_with_line(look, t(key), 12, color, Some(message), 0.6).into()
+}
+
+fn section<'a>(
+    look: &Look,
+    key: &str,
+    action: Option<Element<'a, Message>>,
+) -> Element<'a, Message> {
     let color = look.text_in(look.heading, look.ground);
     let muted = look.text_in(look.muted, look.ground);
+    let title = row![words(look, t(key), 14, Weight::Bold, color)]
+        .push(action)
+        .spacing(look.gap(10.0))
+        .align_y(Vertical::Center);
     column![
-        words(look, t(key), 14, Weight::Bold, color),
+        title,
         words(look, t(&format!("{key}_what")), 12, Weight::Plain, muted),
     ]
     .spacing(look.gap(1.0))
@@ -245,10 +282,14 @@ fn place_card<'a>(app: &App, look: &Look, place: &Place, first: bool) -> Element
             Card::Apart
         },
         name: name_of(&place.subject),
-        below: match place.size {
-            Some(size) => size_of(size.bytes),
-            None if app.outside.counting.is_some() => "…".to_string(),
-            None => t("card_unknown_size").to_string(),
+        below: {
+            let size = match place.size {
+                Some(size) => size_of(size.bytes),
+                None if app.outside.counting.is_some() => "…".to_string(),
+                None => t("card_unknown_size").to_string(),
+            };
+            // Projects have folders of the same name by the dozen.
+            around(place).map_or(size.clone(), |around| format!("{around}\n{size}"))
         },
         below_color: None,
     };
@@ -272,6 +313,16 @@ fn place_card<'a>(app: &App, look: &Look, place: &Place, first: bool) -> Element
     })
 }
 
+/// The folder around a cache or a folder that a tool makes again.
+fn around(place: &Place) -> Option<String> {
+    let Subject::Folder(path) = &place.subject else {
+        return None;
+    };
+    let name = path.parent()?.file_name()?.to_string_lossy();
+    matches!(place.why, Why::Cache | Why::Rebuildable(_))
+        .then(|| t_with("card_in", &[("name", &name)]))
+}
+
 /// Where it is, or the rule as it was written.
 fn address(subject: &Subject) -> Option<String> {
     match subject {
@@ -286,9 +337,7 @@ fn answer<'a>(app: &App, look: &Look, narrow: bool) -> Element<'a, Message> {
     let muted = look.text_in(look.muted, look.ground);
     let chosen = app.chosen_outside();
     let number = chosen.len() as u64;
-    let can = chosen
-        .first()
-        .is_some_and(|one| one.is_copied() || one.can_be_protected());
+    let can = chosen.first().is_some_and(|one| one.has_answer());
     let label = match chosen.first() {
         Some(one) if one.is_copied() => count("leave_out", number),
         Some(one) if one.can_be_protected() => count("protect", number),
@@ -368,6 +417,10 @@ fn reason<'a>(app: &App, look: &Look, place: &Place) -> Element<'a, Message> {
         }
         None => t("size_unknown").to_string(),
     };
+    let unwritable = (!place.has_plain_name()).then(|| {
+        let color = look.text_in(look.warning, look.ground);
+        words(look, t("refusal_name"), 12, Weight::Plain, color)
+    });
     let show = match &place.subject {
         Subject::Folder(path) => {
             let message = Message::ShowFile(path.clone());
@@ -379,7 +432,8 @@ fn reason<'a>(app: &App, look: &Look, place: &Place) -> Element<'a, Message> {
     let bytes = place.size.map_or(0, |size| size.bytes);
     column![]
         .push(address)
-        .push(words(look, why(place), 12, Weight::Plain, color))
+        .push(words(look, why(app, place), 12, Weight::Plain, color))
+        .push(unwritable)
         .push(beside)
         .push(words(look, numbers, 12, Weight::Plain, muted))
         .push(too_large(app, look, place, bytes))
@@ -401,8 +455,17 @@ fn too_large<'a>(
     })
 }
 
-fn why(place: &Place) -> String {
+fn why(app: &App, place: &Place) -> String {
+    let until = |key: &str, at: Timestamp| {
+        let day = at.to_zoned_datetime(app.now.time_zone().clone()).date();
+        t_with(key, &[("day", &date::day(day, app.now.date()))])
+    };
     let key = match &place.why {
+        Why::Removed(at) if place.subject == Subject::Games => {
+            return format!("{} {}", until("why_removed", *at), t("why_games"));
+        }
+        Why::Removed(at) => return until("why_removed", *at),
+        Why::PartlyRemoved(at) => return until("why_partly_removed", *at),
         Why::NeverChosen if place.subject == Subject::Games => "why_games",
         Why::NeverChosen | Why::Group => "why_never",
         Why::PartlyChosen => "why_partly",

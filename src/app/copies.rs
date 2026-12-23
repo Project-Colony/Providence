@@ -8,9 +8,11 @@ use crate::engine::repository::path_on_disk;
 use crate::engine::restic::Restic;
 use crate::engine::schedule::TimerState;
 use crate::engine::settings::{DiskKind, Settings};
+use crate::engine::unread::{AcceptedGroup, Reason};
 use crate::engine::{Failure, setup};
 use crate::i18n::t;
 use crate::wording;
+use crate::wording::state::Mood;
 use iced::Task;
 use jiff::Timestamp;
 use std::path::{Path, PathBuf};
@@ -48,8 +50,12 @@ pub enum CopiesMessage {
     AcceptChange(String),
     /// The files of this folder changed all at once for a reason the user knows.
     AcceptUpheaval(String),
-    /// These files cannot be read, and the user knows it.
-    AcceptUnread(Vec<String>),
+    /// These files cannot be read, and the user knows it. With the `group` when it
+    /// holds more files than there are names.
+    AcceptUnread {
+        files: Vec<String>,
+        group: Option<(Reason, u64)>,
+    },
     /// These files are not to be copied, by path inside a copy.
     ExcludeFiles(Vec<String>),
     GameSaves(bool),
@@ -97,13 +103,18 @@ impl App {
             }
             CopiesMessage::AddExclusion => {
                 let typed = pick::typed(&self.copies.exclusion);
-                self.exclude(&typed.to_string_lossy())
+                let typed = typed.to_string_lossy();
+                let settings = self.settings();
+                let rule = settings.map(|settings| setup::rule_to_leave_out(&typed, settings));
+                rule.map_or_else(Task::none, |rule| self.exclude(rule))
             }
             CopiesMessage::PickExclusion => pick::folder(t("pick_exclusion"))
                 .map(|path| CopiesMessage::ExcludeFolder(path).into()),
-            CopiesMessage::ExcludeFolder(folder) => {
-                folder.map_or_else(Task::none, |folder| self.exclude(&folder.to_string_lossy()))
-            }
+            CopiesMessage::ExcludeFolder(folder) => folder.map_or_else(Task::none, |folder| {
+                let settings = self.settings();
+                let rule = settings.map(|settings| setup::path_to_leave_out(&folder, settings));
+                rule.map_or_else(Task::none, |rule| self.exclude(rule))
+            }),
             CopiesMessage::RemoveExclusion(rule) => {
                 self.change(move |settings| settings.exclusions.retain(|one| *one != rule))
             }
@@ -131,26 +142,23 @@ impl App {
                     settings.accepted_upheavals.insert(folder.clone(), now);
                 })
             }
-            CopiesMessage::AcceptUnread(files) => {
-                let now = self.now.timestamp();
+            CopiesMessage::AcceptUnread { files, group } => {
+                let at = self.now.timestamp();
                 self.change(move |settings| {
-                    let files = files.iter().map(|file| (file.clone(), now));
+                    let files = files.iter().map(|file| (file.clone(), at));
                     settings.accepted_unread.extend(files);
+                    if let Some((reason, files)) = &group {
+                        let groups = &mut settings.accepted_unread_groups;
+                        groups.retain(|one| one.reason != *reason);
+                        groups.push(AcceptedGroup {
+                            reason: reason.clone(),
+                            files: *files,
+                            at,
+                        });
+                    }
                 })
             }
-            CopiesMessage::ExcludeFiles(files) => self.change(move |settings| {
-                for file in &files {
-                    let path = path_on_disk(file).to_string_lossy().into_owned();
-                    let rule = Exclusion::parse(&path);
-                    let rule = rule.filter(|rule| !settings.exclusions.contains(rule));
-                    settings.exclusions.extend(rule);
-                }
-                // The next copy is made without them. Until then they are no
-                // question any more.
-                let now = Timestamp::now();
-                let files = files.iter().map(|file| (file.clone(), now));
-                settings.accepted_unread.extend(files);
-            }),
+            CopiesMessage::ExcludeFiles(files) => self.exclude_files(files),
             CopiesMessage::GameSaves(wanted) => {
                 self.change(move |settings| settings.game_saves = wanted)
             }
@@ -237,11 +245,37 @@ impl App {
         }
     }
 
-    fn exclude(&mut self, text: &str) -> Task<Message> {
-        let Some(settings) = self.settings() else {
+    /// Leaves these files out of the copies, by path inside a copy.
+    fn exclude_files(&mut self, files: Vec<String>) -> Task<Message> {
+        let rules: Vec<_> = files
+            .into_iter()
+            .filter_map(|file| Some((Exclusion::of_path(&path_on_disk(&file))?, file)))
+            .collect();
+        if rules.is_empty() {
+            self.notice = Some(Notice {
+                mood: Mood::Warning,
+                what: t("cannot_exclude").to_string(),
+                todo: Some(t("cannot_exclude_todo").to_string()),
+                detail: None,
+                until: None,
+            });
             return Task::none();
-        };
-        let rule = match setup::rule_to_leave_out(text, settings) {
+        }
+        self.change(move |settings| {
+            // The next copy is made without them. Until then they are no question
+            // any more.
+            let now = Timestamp::now();
+            for (rule, file) in &rules {
+                if !settings.exclusions.contains(rule) {
+                    settings.exclusions.push(rule.clone());
+                }
+                settings.accepted_unread.insert(file.clone(), now);
+            }
+        })
+    }
+
+    fn exclude(&mut self, rule: Result<Exclusion, setup::Refusal>) -> Task<Message> {
+        let rule = match rule {
             Ok(rule) => rule,
             Err(refusal) => {
                 self.copies.refusal = Some(wording::refusal(&refusal));

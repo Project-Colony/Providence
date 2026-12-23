@@ -29,6 +29,11 @@ impl Awake {
         None
     }
 
+    /// Was the computer started again since `then`?
+    pub fn is_same_start(&self, then: &Self) -> bool {
+        self.boot == then.boot
+    }
+
     /// Seconds awake between `then` and this moment, at least: nobody knows how
     /// long the computer stayed on before it was started again.
     pub fn since(&self, then: Option<&Self>) -> u64 {

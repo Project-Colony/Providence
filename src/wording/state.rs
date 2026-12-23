@@ -87,14 +87,14 @@ pub fn sentence(
 }
 
 /// A copy that waits for the end of a game explains itself. The first thing to
-/// know stays first.
+/// know stays first. A line of its own keeps it whole at the size of the design.
 fn with_game(sentence: Sentence, status: &Status) -> Sentence {
     if status.put_off.is_empty() {
         return sentence;
     }
     let second = match sentence.mood {
-        Mood::Waiting => format!("{} {}", t("state_game"), sentence.second),
-        _ => format!("{} {}", sentence.second, t("state_game")),
+        Mood::Waiting => format!("{}\n{}", t("state_game"), sentence.second),
+        _ => format!("{}\n{}", sentence.second, t("state_game")),
     };
     Sentence {
         second: second.trim().to_string(),

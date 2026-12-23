@@ -296,6 +296,12 @@ pub fn outside() -> Vec<Place> {
             9_800,
             640_000_000,
         ),
+        place(
+            folder("/home/ada/Archives"),
+            Why::Removed(night(date("2026-12-03"))),
+            2_040,
+            5_300_000_000,
+        ),
     ]
 }
 

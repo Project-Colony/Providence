@@ -233,8 +233,26 @@ pub fn mood_color(look: &Look, mood: Mood) -> Color {
     }
 }
 
-/// A word at the top of a page, with its way out.
-pub fn notice<'a>(look: &Look, notice: &'a Notice) -> Element<'a, Message> {
+/// How high a [`notice`] is, in this much room.
+pub fn notice_height(look: &Look, notice: &Notice, room: f32) -> f32 {
+    let width = |key: &str| {
+        let text = measure(t(key), look.typo.regular, look.typo.sz(12), f32::INFINITY);
+        text.width + LINK.left + LINK.right + look.gap(14.0)
+    };
+    let copy = notice
+        .detail
+        .as_ref()
+        .map_or(0.0, |_| width("copy_details"));
+    let room = room - look.gap(36.0) - copy - width("close");
+    let what = measure(&notice.what, look.typo.bold, look.typo.sz(13), room);
+    let todo = notice.todo.as_ref().map_or(0.0, |todo| {
+        look.gap(3.0) + measure(todo, look.typo.regular, look.typo.sz(12), room).height
+    });
+    look.gap(24.0) + what.height + todo
+}
+
+/// A word to the user with its way out, in this much room.
+pub fn notice<'a>(look: &Look, notice: &'a Notice, room: f32) -> Element<'a, Message> {
     let fill = match notice.mood {
         // A confirmation is not an alarm: the ink, not the green of a banner.
         Mood::Safe => look.ink,
@@ -269,7 +287,7 @@ pub fn notice<'a>(look: &Look, notice: &'a Notice) -> Element<'a, Message> {
     } else {
         Length::Shrink
     };
-    let bar = container(
+    container(
         row![container(lines).width(width)]
             .push(copy)
             .push(close)
@@ -277,7 +295,7 @@ pub fn notice<'a>(look: &Look, notice: &'a Notice) -> Element<'a, Message> {
             .align_y(Vertical::Center),
     )
     .padding(Padding::from([look.gap(12.0), look.gap(18.0)]))
-    .max_width(look.px(760.0))
+    .max_width(room.min(look.px(900.0)))
     .style(move |_theme: &Theme| container::Style {
         background: Some(fill.into()),
         border: border::rounded(12.0 * zoom),
@@ -290,11 +308,8 @@ pub fn notice<'a>(look: &Look, notice: &'a Notice) -> Element<'a, Message> {
             blur_radius: 14.0,
         },
         ..container::Style::default()
-    });
-    container(bar)
-        .padding(look.gap(16.0))
-        .center_x(Length::Fill)
-        .into()
+    })
+    .into()
 }
 
 pub fn scroll_style(

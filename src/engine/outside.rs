@@ -11,8 +11,10 @@ use super::disk::{self, Space};
 use super::due::days_since;
 use super::exclusion::Exclusion;
 use super::files;
+use super::history::{History, Outcome};
 use super::places::Places;
 use super::rebuildable::Tool;
+use super::repository::path_on_disk;
 use super::restic::Cancel;
 use super::settings::Settings;
 use super::sources::Sources;
@@ -57,6 +59,11 @@ pub enum Why {
     NeverChosen,
     /// A folder inside it was chosen, and not the rest.
     PartlyChosen,
+    /// It was chosen, or was in a folder that was. This is the last copy that has
+    /// it.
+    Removed(Timestamp),
+    /// The same for a folder inside it.
+    PartlyRemoved(Timestamp),
     /// A group, see [`Place::inside`].
     Group,
     /// Providence copies folders, not files alone.
@@ -105,15 +112,28 @@ impl Place {
         matches!(self.why, Why::Rebuildable(_))
     }
 
+    /// Can its name be written down in the settings?
+    pub fn has_plain_name(&self) -> bool {
+        match &self.subject {
+            Subject::Folder(path) => files::has_plain_name(path),
+            _ => true,
+        }
+    }
+
     /// Can a click bring it into the copies?
     pub fn can_be_protected(&self) -> bool {
-        let can = match &self.subject {
-            Subject::Hidden | Subject::Loose | Subject::GameCaches => false,
-            // Such a name cannot be written down in the settings.
-            Subject::Folder(path) => path.to_str().is_some_and(|text| !text.contains('\n')),
-            Subject::Rule(_) | Subject::Games => true,
-        };
-        can && !matches!(self.why, Why::Rebuildable(_) | Why::LinkedFile(_))
+        let is_a_group = matches!(
+            self.subject,
+            Subject::Hidden | Subject::Loose | Subject::GameCaches
+        );
+        !is_a_group
+            && !matches!(self.why, Why::Rebuildable(_) | Why::LinkedFile(_))
+            && self.has_plain_name()
+    }
+
+    /// Can a click bring it in, or leave it out?
+    pub fn has_answer(&self) -> bool {
+        self.can_be_protected() || (self.is_copied() && self.has_plain_name())
     }
 }
 
@@ -173,7 +193,10 @@ impl Sizes {
     }
 
     pub fn set(&mut self, folder: PathBuf, size: Size) {
-        self.0.insert(folder, size);
+        // Another name would keep the file from being written.
+        if folder.to_str().is_some() {
+            self.0.insert(folder, size);
+        }
     }
 
     /// Forgets the folders that are on no list any more.
@@ -189,10 +212,35 @@ pub struct Surroundings {
     /// The other disks that are mounted.
     pub disks: Vec<(PathBuf, Space)>,
     pub steam: Steam,
+    /// The folders of the copies made so far, with the last copy that has files in
+    /// each. The saves of games are under [`steam::ALL`].
+    pub held: BTreeMap<PathBuf, Timestamp>,
+}
+
+/// See [`Surroundings::held`].
+fn held(history: &History) -> BTreeMap<PathBuf, Timestamp> {
+    let mut held = BTreeMap::new();
+    for entry in &history.entries {
+        let Outcome::Copied(copy) = &entry.outcome else {
+            continue;
+        };
+        for folder in copy.folders.iter().filter(|one| one.files > 0) {
+            let is_game = folder.game.is_some() || folder.path == steam::ALL;
+            let path = if is_game {
+                steam::ALL.into()
+            } else {
+                path_on_disk(&folder.path)
+            };
+            let last = held.entry(path).or_insert(entry.started);
+            *last = entry.started.max(*last);
+        }
+    }
+    held
 }
 
 impl Surroundings {
-    pub fn now() -> Self {
+    /// `history` without the copies that are gone.
+    pub fn now(history: &History) -> Self {
         let disks = disk::mounted().into_iter();
         Self {
             home: dirs::home_dir().and_then(|home| files::real_path(&home).ok()),
@@ -200,6 +248,7 @@ impl Surroundings {
                 .filter_map(|disk| Some((disk.clone(), disk::space(&disk)?)))
                 .collect(),
             steam: Steam::of_user(),
+            held: held(history),
         }
     }
 }
@@ -222,13 +271,16 @@ pub fn list(
     let view = View {
         chosen: &chosen,
         own: &own,
+        held: &around.held,
         sizes,
     };
 
     let mut places = Vec::new();
     if !settings.game_saves && !around.steam.saves.is_empty() {
         let size = sizes.of(Path::new(steam::ALL));
-        places.push(Place::new(Subject::Games, Why::NeverChosen, size));
+        let why = around.held.get(Path::new(steam::ALL));
+        let why = why.map_or(Why::NeverChosen, |at| Why::Removed(*at));
+        places.push(Place::new(Subject::Games, why, size));
     }
     if let Some(home) = &around.home {
         places.extend(view.of_home(home, now));
@@ -241,6 +293,7 @@ pub fn list(
 struct View<'a> {
     chosen: &'a [PathBuf],
     own: &'a [PathBuf],
+    held: &'a BTreeMap<PathBuf, Timestamp>,
     sizes: &'a Sizes,
 }
 
@@ -249,7 +302,17 @@ impl View<'_> {
         self.chosen.iter().any(|folder| path.starts_with(folder))
     }
 
-    /// A folder that is in no copy, or only in part.
+    /// The last copy that has `path`, or something in it.
+    fn last_copy(&self, path: &Path) -> Option<Why> {
+        let last = |is_it: &dyn Fn(&Path) -> bool| {
+            let held = self.held.iter().filter(|(folder, _)| is_it(folder));
+            held.map(|(_, at)| *at).max()
+        };
+        let whole = last(&|folder| path.starts_with(folder)).map(Why::Removed);
+        whole.or_else(|| last(&|folder| folder.starts_with(path)).map(Why::PartlyRemoved))
+    }
+
+    /// A folder that the next copy does not take, or only in part.
     fn folder(&self, path: PathBuf) -> Option<Place> {
         if self.is_chosen(&path) || self.own.iter().any(|own| path.starts_with(own)) {
             return None;
@@ -257,7 +320,7 @@ impl View<'_> {
         let why = if self.chosen.iter().any(|folder| folder.starts_with(&path)) {
             Why::PartlyChosen
         } else {
-            Why::NeverChosen
+            self.last_copy(&path).unwrap_or(Why::NeverChosen)
         };
         let size = self.sizes.of(&path);
         Some(Place::new(Subject::Folder(path), why, size))
@@ -284,7 +347,14 @@ impl View<'_> {
             // A link to a folder is one as far as the user can see.
             let real = if metadata.is_symlink() {
                 match files::real_path(&entry.path()) {
-                    Ok(real) if !real.starts_with(home) => real,
+                    // One to the whole computer would bring all of it in.
+                    Ok(real)
+                        if !real.starts_with(home)
+                            && !home.starts_with(&real)
+                            && caches::is_mine(&real) =>
+                    {
+                        real
+                    }
                     _ => continue,
                 }
             } else {
@@ -355,6 +425,8 @@ impl View<'_> {
             let size = known.and_then(|one| size(one.files, one.bytes));
             Place::new(Subject::Rule(rule.clone()), Why::ByRule, size)
         });
+        let mut rules: Vec<_> = rules.collect();
+        rules.sort_by_key(|rule| std::cmp::Reverse(rule.size.map(|size| size.bytes)));
         let is_kept = |path: &Path| {
             let mut kept = settings.kept_caches.iter();
             !settings.skip_caches || kept.any(|one| path.starts_with(one))
@@ -471,8 +543,14 @@ pub fn set_size(places: &mut [Place], folder: &Path, size: Size) {
 }
 
 /// Counts one of the folders of [`to_count`], without what is copied in it, the
-/// copies themselves and other disks. `None` when cancelled.
-pub fn count(folder: &Path, settings: &Settings, cancel: &Cancel) -> Option<Size> {
+/// copies themselves and other disks. `on_files` hears how many files there are
+/// so far. `None` when cancelled.
+pub fn count(
+    folder: &Path,
+    settings: &Settings,
+    cancel: &Cancel,
+    mut on_files: impl FnMut(u64),
+) -> Option<Size> {
     let amount = if folder == Path::new(steam::ALL) {
         let wanted = Settings {
             game_saves: true,
@@ -482,14 +560,16 @@ pub fn count(folder: &Path, settings: &Settings, cancel: &Cancel) -> Option<Size
         let without: HashSet<PathBuf> = caches::remade(&sources.present).into_iter().collect();
         let mut all = caches::Amount::default();
         for one in &sources.present {
-            all.add(measure_without(&one.path, &without, cancel)?);
+            let before = all.files;
+            let on_files = |files| on_files(before + files);
+            all.add(measure_without(&one.path, &without, cancel, on_files)?);
         }
         all
     } else {
         let mut without = disk::mount_points();
         without.extend(caches::own_folders(settings));
         without.extend(settings.folders.iter().cloned());
-        measure_without(folder, &without, cancel)?
+        measure_without(folder, &without, cancel, on_files)?
     };
     Some(Size {
         files: amount.files,
@@ -502,6 +582,8 @@ pub fn count(folder: &Path, settings: &Settings, cancel: &Cancel) -> Option<Size
 mod tests {
     use super::*;
     use crate::engine::caches::{ByRule, Link, Rebuildable, SkippedCache};
+    use crate::engine::history::Task;
+    use crate::engine::history::tests::{copy_of, entry};
     use crate::engine::settings::DiskKind;
     use crate::engine::setup;
     use std::os::unix::fs::symlink;
@@ -538,6 +620,9 @@ mod tests {
         symlink(real.join("music"), path.join("Music")).unwrap();
         symlink(path.join("Photos"), path.join("Pictures")).unwrap();
         symlink(real.join("nowhere"), path.join("broken")).unwrap();
+        symlink("/", path.join("computer")).unwrap();
+        symlink("/usr", path.join("system")).unwrap();
+        symlink(&real, path.join("above")).unwrap();
         let space = Space {
             free: 20,
             total: 100,
@@ -547,7 +632,7 @@ mod tests {
             around: Surroundings {
                 home: Some(path.clone()),
                 disks: vec![(real.join("disk"), space)],
-                steam: Steam::default(),
+                ..Surroundings::default()
             },
             path,
         }
@@ -604,7 +689,10 @@ mod tests {
         let all = to_count(&places, &sizes, &zoned);
         assert_eq!(all.len(), 5);
         for folder in all {
-            let mut size = count(&folder, &settings, &Cancel::default()).unwrap();
+            let mut files = 0;
+            let on_files = |so_far| files = so_far;
+            let mut size = count(&folder, &settings, &Cancel::default(), on_files).unwrap();
+            assert_eq!(size.files, files);
             size.at = now;
             sizes.set(folder, size);
         }
@@ -631,7 +719,42 @@ mod tests {
         assert_eq!(names(&list(&settings, &sizes)), ["disk"]);
         let cancel = Cancel::default();
         cancel.stop();
-        assert_eq!(count(&home.path, &settings, &cancel), None);
+        assert_eq!(count(&home.path, &settings, &cancel, |_| {}), None);
+    }
+
+    /// Someone who lost a folder must not read that no copy has it.
+    #[test]
+    fn a_folder_removed_from_the_list_is_still_in_the_older_copies() {
+        let mut home = home();
+        let settings = settings(&home);
+        let path = |path: &str| home.path.join(path).display().to_string();
+        let (music, documents) = (path("Downloads"), path(".config/app"));
+        let mut history = History::default();
+        for (day, files) in [("01", 5), ("03", 5), ("04", 0)] {
+            let mut copy = copy_of(&[(&music, files), (&documents, files), ("/g", files)]);
+            copy.folders[2].game = Some("Portal".into());
+            let made = format!("2026-12-{day}T12:00:00Z");
+            history.add(entry(&made, Task::Copy, Outcome::Copied(copy)));
+        }
+        home.around.held = held(&history);
+        steam::tests::install(&home.path, &home.path.join("Games"));
+        home.around.steam = Steam::below(&home.path);
+        let now = at("2026-12-20T08:00:00Z");
+        let (scan, sizes) = (Scan::default(), Sizes::default());
+        let places = list(&settings, &home.around, &scan, &sizes, now);
+        let why = |places: &[Place], name: &str| {
+            let index = names(places).iter().position(|one| one == name);
+            places[index.unwrap()].why.clone()
+        };
+        let last = at("2026-12-03T12:00:00Z");
+        assert_eq!(why(&places, "Downloads"), Why::Removed(last));
+        assert_eq!(why(&places, "Games"), Why::Removed(last));
+        assert_eq!(why(&places, "music"), Why::NeverChosen);
+        assert_eq!(why(&places, "Documents"), Why::PartlyChosen);
+        let hidden = places.iter().find(|one| one.subject == Subject::Hidden);
+        let hidden = &hidden.unwrap().inside;
+        assert_eq!(why(hidden, ".config"), Why::PartlyRemoved(last));
+        assert_eq!(why(hidden, ".ssh"), Why::NeverChosen);
     }
 
     #[test]
@@ -647,6 +770,7 @@ mod tests {
                 rule: iso,
                 files: 2,
                 bytes: 30,
+                by_source: BTreeMap::new(),
             }],
             caches: vec![
                 SkippedCache {

@@ -16,6 +16,7 @@ use super::places::Places;
 use super::presence::{self, Presence};
 use super::progress::{self, Reporter};
 use super::reach::{self, Left, Reached};
+use super::reading;
 use super::repository::{self, Extras, Repository};
 use super::request::{self, Asked};
 use super::restic::{Cancel, Restic};
@@ -26,7 +27,7 @@ use super::sources::{self, Sources};
 use super::status::DestinationStatus;
 use super::upheaval::{self, Differences};
 use super::uptime::Awake;
-use super::volume::{Devices, Standing};
+use super::volume::{Devices, Standing, Volume};
 use jiff::{Timestamp, ZonedDateTime};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -56,6 +57,26 @@ pub struct Heartbeat {
     pub put_off: BTreeMap<String, Timestamp>,
     /// How each disk was left after its last copy.
     pub left: BTreeMap<String, Departure>,
+    /// The disks Providence mounted and has not unmounted yet. Written before the
+    /// mount: a pass that is killed leaves one behind, and the next lets it go.
+    pub mounted: BTreeMap<String, OurMount>,
+}
+
+/// A file system that Providence mounted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OurMount {
+    pub uuid: String,
+    /// Nothing stays mounted when the computer starts again.
+    pub at: Option<Awake>,
+}
+
+impl OurMount {
+    fn is_of(&self, destination: &Destination) -> bool {
+        let is_it = |volume: &Volume| volume.uuid == self.uuid;
+        let is_same_start = |(then, now): (&Awake, Awake)| now.is_same_start(then);
+        destination.volume.as_ref().is_some_and(is_it)
+            && self.at.as_ref().zip(Awake::now()).is_none_or(is_same_start)
+    }
 }
 
 /// The end of the work on a disk.
@@ -208,6 +229,12 @@ fn passes(
             tracing::warn!("cannot read the heartbeat, starting a new one: {error}");
             Heartbeat::default()
         });
+        // What was unmounted since is nobody's.
+        heartbeat.mounted.retain(|id, mount| {
+            let destination = settings.destination(id);
+            destination.is_some_and(|one| mount.is_of(one) && repository::is_present(&one.path))
+        });
+        asked.begin(|id| settings.destination(id).is_some_and(Destination::is_ready));
         let mut pass = OnePass {
             places,
             settings: &settings,
@@ -216,11 +243,12 @@ fn passes(
             cancel,
             session,
             heartbeat: &mut heartbeat,
+            asked: &mut asked,
             scan: None,
         };
         for destination in settings.destinations.iter().filter(|d| d.is_ready()) {
             if !cancel.is_stopped() {
-                pass.serve(destination, &asked);
+                pass.serve(destination);
             }
         }
 
@@ -228,7 +256,7 @@ fn passes(
             *unsaved = finish(places, &settings, history, &mut heartbeat, session.notify).err();
         }
         let failed = has_failed(&settings, history);
-        asked = request::take(places).map_err(of_this_computer)?;
+        asked.add(request::take(places).map_err(of_this_computer)?);
         if asked.is_empty() || cancel.is_stopped() {
             if let Some(failure) = unsaved.take() {
                 return Err(failure);
@@ -277,13 +305,15 @@ struct OnePass<'a> {
     cancel: &'a Cancel,
     session: Session<'a>,
     heartbeat: &'a mut Heartbeat,
+    /// What the user asked for, and is not done yet.
+    asked: &'a mut Asked,
     /// What the chosen folders held during this pass.
     scan: Option<Scan>,
 }
 
 impl OnePass<'_> {
     /// Does what is due, or was asked for, at one destination.
-    fn serve(&mut self, destination: &Destination, asked: &Asked) {
+    fn serve(&mut self, destination: &Destination) {
         const CHECKS: [Task; 2] = [Task::RestoreTest, Task::ReadCheck];
         let now = ZonedDateTime::now();
         let id = &destination.id;
@@ -294,19 +324,22 @@ impl OnePass<'_> {
             |pass: &Self, task| pass.can_check(&known, id) && pass.check_is_due(task, id, &now);
         let is_due = copy_is_due || CHECKS.iter().any(|task| check_is_due(self, *task));
         let waits = self.waits_for_game(destination, &known, is_due, &now);
+        let mut asked = self.asked.take_of(id);
 
         let must_copy = asked.has(id, Task::Copy) || (copy_is_due && !waits);
         let must_check = CHECKS
             .iter()
             .any(|task| asked.has(id, *task) || (!waits && check_is_due(self, *task)));
         if !must_copy && !must_check {
+            self.let_go(destination);
             return;
         }
 
-        let reached = Reached::new(destination);
+        let reached = self.reach(destination, must_copy);
         // Opened once, and only if there is something to do: it needs the
         // password.
         let mut repository = None;
+        let mut done = Vec::new();
         if must_copy {
             // Someone who has just plugged in a disk waits for a word. Someone
             // who pressed a button sees the window.
@@ -316,6 +349,7 @@ impl OnePass<'_> {
                 self.tell(&notice::for_start(destination));
             }
             self.attempt(&reached, Task::Copy, &mut repository);
+            done.push(Task::Copy);
         }
         for task in CHECKS {
             let due = !waits
@@ -324,12 +358,124 @@ impl OnePass<'_> {
                 && self.check_is_due(task, id, &now);
             if (asked.has(id, task) || due) && !self.cancel.is_stopped() {
                 self.attempt(&reached, task, &mut repository);
+                done.push(task);
             }
         }
 
-        let how = reached.leave(asked.must_eject(id));
-        if must_copy {
+        // What was asked for meanwhile is for this visit too. The disk must not be
+        // mounted again once the user heard that it can be taken away.
+        while !self.cancel.is_stopped() {
+            self.listen();
+            let late = self.asked.take_of(id);
+            if late.is_empty() {
+                break;
+            }
+            for task in [Task::Copy].into_iter().chain(CHECKS) {
+                if late.has(id, task) && !done.contains(&task) {
+                    self.attempt(&reached, task, &mut repository);
+                    done.push(task);
+                }
+            }
+            asked.add(late);
+        }
+
+        let how = self.leave(reached, asked.must_eject(id));
+        if done.contains(&Task::Copy) {
+            self.answer_late_copies(id, how);
             self.say_goodbye(destination, how);
+        }
+    }
+
+    /// Takes the requests that came since the last time.
+    fn listen(&mut self) {
+        match request::take(self.places) {
+            Ok(new) => self.asked.add(new),
+            Err(error) => tracing::warn!("cannot read the requests: {error}"),
+        }
+    }
+
+    /// A copy asked for while the disk was being unmounted is the one that was
+    /// just made.
+    fn answer_late_copies(&mut self, destination: &str, how: Left) {
+        self.listen();
+        let late = self.asked.take_of(destination);
+        self.asked.add(late.without_copy(how == Left::Free));
+    }
+
+    /// Gets to the disk of a destination, and shows it in the window: mounting may
+    /// take a while.
+    fn reach(&mut self, destination: &Destination, for_copy: bool) -> Reached {
+        let mut reached = Reached::new(destination);
+        let id = &destination.id;
+        if reached.is_there() {
+            reached.by_us = self.heartbeat.mounted.contains_key(id);
+            return reached;
+        }
+        let Some(volume) = &destination.volume else {
+            return reached;
+        };
+        let task = if for_copy {
+            Task::Copy
+        } else {
+            Task::ReadCheck
+        };
+        let reporter = Reporter::start(self.places, id, task, Timestamp::now());
+        let ours = OurMount {
+            uuid: volume.uuid.clone(),
+            at: Awake::now(),
+        };
+        self.heartbeat.mounted.insert(id.clone(), ours);
+        self.save_heartbeat();
+        reached.mount();
+        if !reached.by_us {
+            self.forget_mount(id);
+        }
+        reporter.finish();
+        reached
+    }
+
+    /// Unmounts the disk if Providence mounted it, or if it must be ejected.
+    fn leave(&mut self, reached: Reached, eject: bool) -> Left {
+        // A list takes a second or two. A restore may take hours.
+        const PATIENCE: Duration = Duration::from_secs(20);
+        let id = reached.destination.id.clone();
+        let must_go = (reached.by_us || eject) && reached.is_there();
+        if must_go && !reading::is_over(self.places, &id, PATIENCE, self.cancel) {
+            return Left::Reading;
+        }
+        let how = reached.leave(eject);
+        if !how.is_held() {
+            self.forget_mount(&id);
+        }
+        how
+    }
+
+    /// Unmounts what a pass before this one mounted, and could not unmount or had
+    /// no time to.
+    fn let_go(&mut self, destination: &Destination) {
+        let id = &destination.id;
+        if !self.heartbeat.mounted.contains_key(id) {
+            return;
+        }
+        let before = self.heartbeat.left.get(id).map(|left| left.how);
+        let mut reached = Reached::new(destination);
+        reached.by_us = true;
+        let how = self.leave(reached, false);
+        // Whoever was told to wait hears that it is over.
+        if before.is_some_and(Left::is_held) && how == Left::Free {
+            self.say_goodbye(destination, how);
+        }
+    }
+
+    fn forget_mount(&mut self, destination: &str) {
+        if self.heartbeat.mounted.remove(destination).is_some() {
+            self.save_heartbeat();
+        }
+    }
+
+    fn save_heartbeat(&self) {
+        if let Err(error) = files::save(&self.places.heartbeat(), self.heartbeat) {
+            tracing::warn!("cannot save the heartbeat: {error}");
         }
     }
 
@@ -495,6 +641,11 @@ impl OnePass<'_> {
                 let sources = Sources::of(self.settings);
                 // Not to the last byte: the disk could no longer be cleaned.
                 let mut filled = None;
+                // The folder of a disk that was pulled out may still answer.
+                let is_plugged =
+                    |volume: &&Volume| Devices::default().standing(volume) != Standing::Away;
+                let volume = destination.volume.as_ref().filter(is_plugged);
+                let mut is_gone = false;
                 let copied =
                     repository.copy(self.settings, &sources, extras, self.cancel, |amount| {
                         reporter.report(amount);
@@ -505,8 +656,15 @@ impl OnePass<'_> {
                             filled = Some(space);
                             self.cancel.interrupt();
                         }
+                        let is_there = repository::is_present(&destination.path)
+                            && volume.as_ref().is_none_or(is_plugged);
+                        if !is_gone && !is_there {
+                            is_gone = true;
+                            self.cancel.abandon();
+                        }
                     });
                 let mut copy = match (copied, filled) {
+                    (Err(_), _) if is_gone => return Err(Failure::Unplugged),
                     (Err(Failure::Interrupted), Some(space)) => return Err(no_reserve(space)),
                     (Err(Failure::NothingToCopy), _) if self.is_new_here(repository) => {
                         return Err(Failure::FoldersNotBack);
@@ -547,15 +705,15 @@ impl OnePass<'_> {
         let wants_games = self.settings.game_saves;
         let before = self.history.last_copy(id).map(|(_, last)| last);
         let wishes = before.and_then(|last| last.wishes.as_deref());
+        let left_out = wishes.zip(self.scan.as_ref());
+        let left_out = left_out.map(|(wishes, scan)| scan.newly_left_out(wishes, &sources.paths()));
         let known = Known {
             libraries: wants_games.then_some(sources.missing_libraries.as_slice()),
-            left_out: wishes
-                .zip(self.scan.as_ref())
-                .map_or(0, |(wishes, scan)| scan.newly_left_out(wishes)),
+            left_out: left_out.as_ref(),
         };
         let accepted = &self.settings.accepted_drops;
         copy.drops = self.history.drops(id, copy, accepted, known, now);
-        self.history.date_unread(id, &mut copy.unread, now);
+        self.history.date_unread(id, copy, now);
 
         let known = self.still_there(id);
         let Some((made, last)) = known.last_copy(id) else {

@@ -15,7 +15,7 @@ use super::progress::Amount;
 use super::restic::{Cancel, Ending, Restic};
 use super::settings::Settings;
 use super::sources::Sources;
-use super::unread::Reason;
+use super::unread::{Group, Reason};
 use crate::NAME;
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
@@ -198,12 +198,14 @@ impl Repository {
         }
         // A file that was deleted while restic walked through its folder is not
         // missing from the copy.
-        let mut unread = ending.errors.files;
+        let (mut unread, mut by_reason) = (ending.errors.files, ending.errors.by_reason);
         let named = unread.len();
         unread.retain(|one| {
             one.reason != Reason::Vanished || path_on_disk(&one.path).symlink_metadata().is_ok()
         });
-        let deleted = (named - unread.len()) as u64;
+        if let Some(vanished) = by_reason.get_mut(&Reason::Vanished) {
+            *vanished -= (named - unread.len()) as u64;
+        }
         let nothing_from = folders
             .iter()
             .zip(&present)
@@ -228,7 +230,16 @@ impl Repository {
             packed_bytes: data_added_packed,
             // A folder that does not exist gives code 3 too, and is reported
             // on its own line below.
-            unread_count: ending.errors.file_count - deleted,
+            unread_count: by_reason.values().sum(),
+            unread_groups: by_reason
+                .into_iter()
+                .filter(|(_, files)| *files > 0)
+                .map(|(reason, files)| Group {
+                    reason,
+                    files,
+                    since: None,
+                })
+                .collect(),
             unread,
             missing: sources
                 .missing

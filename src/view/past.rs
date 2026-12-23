@@ -1,9 +1,9 @@
 //! The timeline of the main screen.
 
-use super::pieces::{Weight, words};
+use super::pieces::{self, Weight, words};
 use crate::app::home::HomeMessage;
 use crate::app::past::Past;
-use crate::app::{App, Message};
+use crate::app::{App, Message, Notice};
 use crate::engine::history::Task as Job;
 use crate::engine::progress::Activity;
 use crate::i18n::{t, t_with};
@@ -20,7 +20,72 @@ pub fn height(look: &Look) -> f32 {
     look.gap(strip::HEIGHT - 60.0) + look.px(60.0)
 }
 
-pub fn view<'a>(app: &'a App, look: &Look, side: f32, extra: f32) -> Element<'a, Message> {
+/// Where a notice hides nothing: over the bars, beside the date on the handle. The
+/// space on its left, and its width. `width` is the one of the window.
+pub fn room_for_notice(
+    app: &App,
+    look: &Look,
+    side: f32,
+    width: f32,
+    notice: &Notice,
+) -> Option<(f32, f32)> {
+    let width = width - side - end(look, side);
+    let (left, room) = strip(app, look, side, 0.0).beside_handle(width);
+    let room_above = look.gap(strip::ABOVE - 60.0) + look.px(60.0) - 2.0 * look.gap(MARGIN);
+    let fits = room >= look.px(420.0) && pieces::notice_height(look, notice, room) <= room_above;
+    fits.then_some((left, room))
+}
+
+/// The space above a notice.
+const MARGIN: f32 = 6.0;
+
+/// The design ends the axis a little further than the button above it.
+fn end(look: &Look, side: f32) -> f32 {
+    side - look.gap(8.0)
+}
+
+/// `notice` with its place, see [`room_for_notice`].
+pub fn view<'a>(
+    app: &'a App,
+    look: &Look,
+    side: f32,
+    extra: f32,
+    notice: Option<(&'a Notice, (f32, f32))>,
+) -> Element<'a, Message> {
+    let past = &app.home.past;
+    let surface = look.surface;
+    let nothing = past.bars.iter().all(|day| day.tone == strip::Tone::Nothing);
+    let empty = nothing && app.status().is_some();
+    let empty = empty.then(|| {
+        container(words(
+            look,
+            t("timeline_empty"),
+            13,
+            Weight::Plain,
+            look.text_in(look.muted, surface),
+        ))
+        .center(Length::Fill)
+    });
+    let notice = notice.map(|(notice, (left, room))| {
+        container(pieces::notice(look, notice, room))
+            .padding(Padding::ZERO.top(look.gap(MARGIN)).left(left))
+    });
+    container(
+        stack![strip(app, look, side, extra)]
+            .push(empty)
+            .push(notice),
+    )
+    .padding(Padding {
+        top: 0.0,
+        right: end(look, side),
+        bottom: 0.0,
+        left: side,
+    })
+    .style(move |_theme: &Theme| container::background(surface))
+    .into()
+}
+
+fn strip<'a>(app: &'a App, look: &Look, side: f32, extra: f32) -> Strip<'a, Message> {
     let past = &app.home.past;
     let growing = match &app.activity {
         Activity::Running(Some(running))
@@ -45,36 +110,13 @@ pub fn view<'a>(app: &'a App, look: &Look, side: f32, extra: f32) -> Element<'a,
             .and_then(|_| app.shown())
             .map(|one| one.name.as_str()),
     };
-    let strip = Strip::new(look, &past.bars, chosen, days, |day| {
+    Strip::new(look, &past.bars, chosen, days, |day| {
         HomeMessage::Day(day).into()
     })
     .growing(growing)
     .extra(extra)
     // The date on the handle keeps clear of the bar that scrolls the window.
-    .margin((side - look.gap(8.0) - 14.0).clamp(0.0, look.gap(20.0)));
-
-    let surface = look.surface;
-    let nothing = past.bars.iter().all(|day| day.tone == strip::Tone::Nothing);
-    let empty = nothing && app.status().is_some();
-    container(stack![strip].push(empty.then(|| {
-        container(words(
-            look,
-            t("timeline_empty"),
-            13,
-            Weight::Plain,
-            look.text_in(look.muted, surface),
-        ))
-        .center(Length::Fill)
-    })))
-    .padding(Padding {
-        top: 0.0,
-        // The design ends the axis a little further than the button above it.
-        right: side - look.gap(8.0),
-        bottom: 0.0,
-        left: side,
-    })
-    .style(move |_theme: &Theme| container::background(surface))
-    .into()
+    .margin((side - look.gap(8.0) - 14.0).clamp(0.0, look.gap(20.0)))
 }
 
 struct Days<'a> {

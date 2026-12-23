@@ -108,7 +108,7 @@ fn not_copied(destination: &Destination, history: &History, folders: &[String]) 
     };
     let is_new = |folder: &&String| {
         !copy.folders.iter().any(|known| match folder.as_str() {
-            steam::ALL => known.game.is_some(),
+            steam::ALL => known.game.is_some() || known.path == steam::ALL,
             folder => known.path == folder,
         })
     };

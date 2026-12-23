@@ -1,5 +1,6 @@
 //! What the user leaves out of the copies.
 
+use super::files::has_plain_name;
 use serde::{Deserialize, Serialize};
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
@@ -21,6 +22,13 @@ impl Exclusion {
 
         (!text.is_empty() && !covers_everything && (is_path || !has_separator))
             .then(|| Self(text.to_string()))
+    }
+
+    /// The rule that leaves out exactly this file or folder, whose name may begin
+    /// or end with a space. `None` for a name that cannot be written down.
+    pub fn of_path(path: &Path) -> Option<Self> {
+        let is_one = path.is_absolute() && path.parent().is_some() && has_plain_name(path);
+        is_one.then(|| Self(path.to_string_lossy().into_owned()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -144,6 +152,30 @@ mod tests {
             assert_eq!(Exclusion::parse(text), None, "{text:?}");
         }
         assert_eq!(Exclusion::parse(" *.iso ").unwrap().as_str(), "*.iso");
+    }
+
+    /// `report ` is not `report`, and another file must not leave the copies in
+    /// its place.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_is_taken_as_it_is() {
+        use std::os::unix::ffi::OsStrExt;
+        let rule = Exclusion::of_path(Path::new("/a/report ")).unwrap();
+        assert!(rule.covers(Path::new("/a/report ")));
+        assert!(!rule.covers(Path::new("/a/report")));
+        assert_eq!(rule.patterns(&["/a".into()]), ["/a/report "]);
+
+        let not_text = Path::new(std::ffi::OsStr::from_bytes(b"/a/caf\xe9"));
+        // restic and the lists of Providence write such a name like this.
+        let stand_in = not_text.to_string_lossy().into_owned();
+        for path in [
+            not_text,
+            Path::new(&stand_in),
+            Path::new("/"),
+            Path::new("a"),
+        ] {
+            assert_eq!(Exclusion::of_path(path), None, "{path:?}");
+        }
     }
 
     #[cfg(unix)]

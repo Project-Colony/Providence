@@ -1074,9 +1074,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "outside_choose",
         "click a card to see why, and what can be done",
     ),
-    ("outside_counts", "Counting sizes, {done} of {total}"),
+    (
+        "outside_counts",
+        "Counting sizes, {done} of {total}, {files}",
+    ),
     ("outside_all_in", "Everything is in the copies."),
-    ("outside_never", "Never chosen"),
+    ("outside_never", "Never copied"),
     ("outside_never_what", "In your home folder, and in no copy."),
     ("outside_elsewhere", "Elsewhere"),
     (
@@ -1100,7 +1103,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("outside_game_caches", "Game caches"),
     (
         "why_never",
-        "You never chose this folder, and no copy holds it.",
+        "You never chose this folder, and no copy has it.",
     ),
     (
         "why_partly",
@@ -1116,7 +1119,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "why_games_beside",
-        "The games and the copies of {name} are on the same disk: if it fails, both are gone.",
+        "The games and the copies of “{name}” are on the same disk: if it fails, both are lost.",
     ),
     (
         "why_loose",
@@ -1124,7 +1127,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "why_disk",
-        "Another disk of this computer. Nothing on it is copied.",
+        "Another disk of this computer. Nothing on it is copied at the moment.",
     ),
     (
         "why_link",
@@ -1148,7 +1151,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "why_node_modules",
-        "npm makes it again from the files of the project. It is copied for now.",
+        "npm, yarn, pnpm or bun makes it again from the files of the project. It is copied for now.",
     ),
     (
         "why_python",
@@ -1166,7 +1169,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("protect_one", "Protect this place"),
     ("protect_many", "Protect {n} places"),
     ("leave_out_one", "Leave this one out"),
-    ("leave_out_many", "Leave {n} out"),
+    ("leave_out_many", "Leave {n} folders out"),
     (
         "now_copied_one",
         "Done. The next copy takes this place too.",
@@ -1213,10 +1216,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("unread_other_one", "{n} file that could not be read"),
     ("unread_other_many", "{n} files that could not be read"),
-    (
-        "unread_not_allowed_todo",
-        "Owned by another user or by the system. Leave out what you do not need.",
-    ),
     ("unread_in_use_todo", "Close that program, then try again."),
     (
         "unread_damaged_todo",
@@ -1270,11 +1269,54 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("game_saves", "Copy the saves of Steam games"),
     (
         "game_saves_what",
-        "One source that is worked out again at each copy, so a new game is taken too. A game that saves anywhere else is not covered.",
+        "The list of games is made again at each copy, so a new game is taken too. A game that saves anywhere else is not covered.",
     ),
     ("cache_kept", "A cache, copied because you asked"),
     ("next_if_plugged", "tomorrow, if it is still plugged in"),
     ("size_at_least", "over {size}"),
     ("outside_new_card_one", "{n} new"),
     ("outside_new_card_many", "{n} new"),
+    ("outside_before", "Removed, or copied in part"),
+    (
+        "outside_before_what",
+        "Some copies have a part of it. The next one does not take all of it.",
+    ),
+    (
+        "why_removed",
+        "Removed from the list. The copies made until {day} still have it.",
+    ),
+    (
+        "why_partly_removed",
+        "A folder inside it was removed from the list. The copies made until {day} still have that folder, and nothing else from here.",
+    ),
+    ("outside_more_one", "Show the last one"),
+    ("outside_more_many", "Show more ({n} left)"),
+    ("tick_all", "Choose all"),
+    ("untick_all", "Choose none"),
+    (
+        "unread_not_allowed_todo_one",
+        "It belongs to another user or to the system. Leave it out if you do not need it.",
+    ),
+    (
+        "unread_not_allowed_todo_many",
+        "They belong to another user or to the system. Leave them out if you do not need them.",
+    ),
+    ("system_says", "The system says: {said}."),
+    (
+        "disk_locked_what",
+        "This disk is encrypted and still locked. Open it first with its own password, in your file manager.",
+    ),
+    (
+        "notice_reading_todo",
+        "Providence is still reading this disk, to list copies or to restore files. After that, choose Copy and eject.",
+    ),
+    (
+        "cannot_exclude",
+        "The names of these files cannot be written in a rule.",
+    ),
+    (
+        "cannot_exclude_todo",
+        "They hold characters that are not text. Rename them, or leave out the folder they are in.",
+    ),
+    ("card_in", "in {name}"),
 ];

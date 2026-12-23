@@ -9,6 +9,7 @@ use crate::engine::messages::Snapshot;
 use crate::engine::presence::Presence;
 use crate::engine::progress::{Activity, Amount};
 use crate::engine::reach::Left;
+use crate::engine::reading::Reading;
 use crate::engine::repository::{self, Node, NodeKind, Repository, is_inside, parent};
 use crate::engine::request::Request;
 use crate::engine::restic::Cancel;
@@ -285,6 +286,11 @@ impl Home {
     }
 
     #[cfg(test)]
+    pub(super) fn set_snapshots(&mut self, destination: &str, snapshots: Vec<Snapshot>) {
+        self.snapshots.insert(destination.into(), snapshots);
+    }
+
+    #[cfg(test)]
     pub(super) fn set_listing(&mut self, folder: &str, listing: Listing) {
         let snapshot = self.snapshot().unwrap().to_string();
         self.folder = Some(folder.to_string());
@@ -313,18 +319,24 @@ impl App {
             return Vec::new();
         };
         let report = past::report(&status.history, copy);
+        let counted = self.home.counts.get(&copy.snapshot);
+        let counted = counted.map_or(&[][..], Vec::as_slice);
         let counts: &[FolderCount] = match report {
             Some(report) if !report.folders.is_empty() => &report.folders,
-            _ => self
-                .home
-                .counts
-                .get(&copy.snapshot)
-                .map_or(&[], Vec::as_slice),
+            _ => counted,
         };
+        let count_of =
+            |path: &str| past::folder_count(counts, path).or(past::folder_count(counted, path));
+        // An old copy has one number for its games. The repository knows which.
+        let folded = past::folder_count(counts, steam::ALL);
         let listed = self.home.snapshots.get(&copy.destination);
         let snapshot = listed.and_then(|all| all.iter().find(|one| one.id == copy.snapshot));
-        let paths: Vec<String> = match (counts.is_empty(), snapshot) {
-            (false, _) => counts.iter().map(|count| count.path.clone()).collect(),
+        let mut paths: Vec<String> = match (counts.is_empty(), snapshot) {
+            (false, _) => counts
+                .iter()
+                .map(|count| count.path.clone())
+                .filter(|path| path != steam::ALL)
+                .collect(),
             (true, Some(snapshot)) => snapshot
                 .paths
                 .iter()
@@ -338,6 +350,14 @@ impl App {
                 .map(|folder| repository::path_in_copy(folder))
                 .collect(),
         };
+        if folded.is_some() {
+            let listed = snapshot.iter().flat_map(|one| &one.paths);
+            let games = listed
+                .map(|path| repository::path_in_copy(path.as_ref()))
+                .filter(|path| steam::of_path(path).is_some() && !paths.contains(path));
+            let games: Vec<_> = games.collect();
+            paths.extend(games);
+        }
         let missing = report.map_or(&[][..], |report| &report.missing);
 
         let counting = self.home.counting.as_ref() == Some(&copy.snapshot);
@@ -345,16 +365,22 @@ impl App {
             .into_iter()
             .partition(|path| steam::of_path(path).is_some());
         let there = folders.into_iter().map(|path| Root {
-            files: past::folder_count(counts, &path).map(|count| count.files),
+            files: count_of(&path).map(|count| count.files),
             path,
             counting,
             missing: false,
             games: Vec::new(),
         });
-        let games = self.games_of(counts, saves);
-        let games = (!games.is_empty()).then(|| Root {
+        let games = self.games_of(&count_of, saves);
+        let games = (!games.is_empty() || folded.is_some()).then(|| Root {
             path: steam::ALL.to_string(),
-            files: games.iter().map(|game| game.files).sum(),
+            files: match folded {
+                Some(others) => {
+                    let named = counts.iter().filter(|one| one.game.is_some());
+                    Some(others.files + named.map(|one| one.files).sum::<u64>())
+                }
+                None => games.iter().map(|game| game.files).sum(),
+            },
             counting,
             missing: false,
             games,
@@ -371,12 +397,19 @@ impl App {
     }
 
     /// The games of a copy, by name, without those that saved nothing.
-    fn games_of(&self, counts: &[FolderCount], paths: Vec<String>) -> Vec<Game> {
+    fn games_of<'a>(
+        &self,
+        count_of: &impl Fn(&str) -> Option<&'a FolderCount>,
+        paths: Vec<String>,
+    ) -> Vec<Game> {
         let of = |path: String| {
-            let count = past::folder_count(counts, &path);
-            let known = count.and_then(|count| count.game.as_ref());
+            let count = count_of(&path);
+            let known = count.and_then(|count| count.game.as_deref());
             let number = || steam::of_path(&path).flatten().map(str::to_string);
-            let name = known.or_else(|| self.around.games.get(&path)).cloned();
+            let name = known
+                .or_else(|| self.around.games.get(&path).map(String::as_str))
+                .or_else(|| self.status()?.history.name_of_game(&path))
+                .map(str::to_string);
             Game {
                 name: name.or_else(number).unwrap_or_else(|| "Steam".into()),
                 files: count.map(|count| count.files),
@@ -723,15 +756,13 @@ impl App {
 
     /// Counts the files of the chosen copy, when this computer did not make it.
     fn count_files(&mut self) -> Task<Message> {
-        let unknown: Vec<_> = self
-            .roots()
-            .into_iter()
-            .filter(|root| !root.missing)
-            .collect();
-        if unknown
-            .iter()
-            .all(|root| root.files.is_some() || root.counting)
-        {
+        let is_unknown = |root: &Root| {
+            let mut games = root.games.iter();
+            !root.missing && (root.files.is_none() || games.any(|game| game.files.is_none()))
+        };
+        let mut unknown = self.roots();
+        unknown.retain(is_unknown);
+        if unknown.iter().all(|root| root.counting) {
             return Task::none();
         }
         let (Some(snapshot), Some(access)) = (
@@ -754,6 +785,7 @@ impl App {
         let of = snapshot.clone();
         background::once(move || {
             let cancel = Cancel::default();
+            let _reading = access.reading();
             access.open(&cancel)?.count(&of, &paths, &cancel)
         })
         .map(move |result| HomeMessage::Counted(snapshot.clone(), result).into())
@@ -839,6 +871,7 @@ impl App {
         let (of, inside) = (snapshot.clone(), folder.clone());
         background::once(move || {
             let cancel = Cancel::default();
+            let _reading = access.reading();
             let repository = access.open(&cancel)?;
             let nodes = repository.list(&of, &inside, &cancel)?;
             Ok((repository, nodes))
@@ -884,8 +917,7 @@ impl App {
         self.sheet = None;
         self.practice = None;
         self.home.more_unread = 0;
-        self.outside.chosen.clear();
-        self.outside.in_group = false;
+        self.outside.start_over(false);
         if self.home.panel == Panel::Outside {
             self.see_caches();
             return self.count_sizes();
@@ -969,6 +1001,7 @@ impl App {
         self.home.rescue = Rescue::Counting(cancel.clone());
         self.notice = None;
         background::run(move |progress| {
+            let _reading = access.reading();
             let repository = access.open(&cancel)?;
             restore::restore(&repository, &order, &cancel, |amount| progress.send(amount))
         })
@@ -1182,10 +1215,17 @@ pub(super) fn may_leave(name: &str, how: Left) -> Notice {
             ..Notice::information(&t_with("notice_free", &vars))
         },
         Left::Gone => Notice::information(&t_with("disk_left", &vars)),
-        Left::Busy | Left::Mounted => Notice {
+        Left::Busy | Left::Mounted | Left::Reading => Notice {
             mood: Mood::Warning,
             what: t_with("notice_busy", &vars),
-            todo: Some(t("notice_busy_todo").to_string()),
+            todo: Some(
+                t(if how == Left::Reading {
+                    "notice_reading_todo"
+                } else {
+                    "notice_busy_todo"
+                })
+                .to_string(),
+            ),
             detail: None,
             until: None,
         },
@@ -1213,6 +1253,11 @@ struct Access {
 }
 
 impl Access {
+    /// Keeps the disk mounted until it is dropped.
+    fn reading(&self) -> Option<Reading> {
+        Reading::start(&self.places, &self.destination.id)
+    }
+
     /// The repository opened before, if its disk is still there.
     fn open(self, cancel: &Cancel) -> Result<Repository, Failure> {
         match self.repository {
@@ -1229,6 +1274,7 @@ impl Access {
         let history: History = files::read(&places.history())?;
         let before = Presence::load(&places, &id);
         let cancel = Cancel::default();
+        let _reading = self.reading();
         let repository = self.open(&cancel)?;
         let snapshots = repository.snapshots(&cancel)?;
         let now = Timestamp::now();
