@@ -77,7 +77,8 @@ impl Repository {
             return Ok(Kept::Nothing);
         };
         // `find` names everything a folder holds, once for each copy. A folder that is
-        // still there needs no such list.
+        // still there needs no such list. shortcut: the names of a deleted one are all held
+        // in memory, look copy by copy if folders with 100 000 files ask for it.
         let around = self.list(&newest.id, parent(path).unwrap_or("/"), cancel)?;
         let is_it = |one: &Node| one.path == path && one.kind == NodeKind::Folder;
         if around.iter().any(is_it) {

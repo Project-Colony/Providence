@@ -1467,17 +1467,17 @@ fn past_answers(shots: &Shots) {
     shots.of("102i-versions-load", app);
 
     let search = |text: &str| sample::searched(text);
+    let gap = |name: &str, until: Option<&str>| search::Gap {
+        id: "games".into(),
+        name: name.into(),
+        until: until.map(|day| format!("{day}T03:00:00Z").parse().unwrap()),
+    };
     shots.of("103-search", search("rapport"));
     let mut driver = Driver::new(search("rapport"), DESIGN);
     driver.click_on("rapport final.odt");
     shots.save("103b-search-chosen", &mut driver);
     shots.of("103c-search-none", search("zzz"));
     shots.of("103d-search-empty", search(""));
-    let gap = |name: &str, until: Option<&str>| search::Gap {
-        id: "games".into(),
-        name: name.into(),
-        until: until.map(|day| format!("{day}T03:00:00Z").parse().unwrap()),
-    };
     let behind = |text: &str, gaps: Vec<search::Gap>, away: bool| {
         let mut app = search(text);
         if let Some(Ok(status)) = &app.status {
@@ -1513,6 +1513,7 @@ fn past_answers(shots: &Shots) {
     if let Some(search) = &mut app.home.search {
         search.answer = Some(search::Answer {
             is_empty_handed: true,
+            gaps: vec![gap("Jeux", None)],
             ..search::Answer::default()
         });
     }
