@@ -30,8 +30,10 @@ them.
 > the same computer. Not tried yet: a server elsewhere on the network, the
 > hourly timer in a live systemd session, clearing the clipboard, a printer,
 > the bin of a real desktop, a real USB disk plugged in or pulled out by hand,
-> very large folders. On Windows and macOS the program builds and its own
-> tests pass, but nothing there starts the copies on its own.
+> a home folder with millions of files. On Windows the program builds and its
+> own tests pass. On macOS the tests passed for the first version, and the later
+> functions were only checked by the compiler. Nothing starts the copies on its
+> own on either of them.
 
 ## Why Providence
 
