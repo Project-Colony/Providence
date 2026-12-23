@@ -721,8 +721,9 @@ struct NameOnCard {
 }
 
 /// The largest size at which no word is cut: `Téléchargements` is one of the
-/// most common names there are. A name of two lines is smaller.
-fn name_on_card(look: &Look, name: &str) -> NameOnCard {
+/// most common names there are. A name of two lines is smaller, and so is one over
+/// two other lines (`is_high`): it stands beside the tick.
+fn name_on_card(look: &Look, name: &str, is_high: bool) -> NameOnCard {
     let room = look.card_room();
     let bold = look.typo.bold;
     let width =
@@ -731,7 +732,9 @@ fn name_on_card(look: &Look, name: &str) -> NameOnCard {
         name.split_whitespace()
             .all(|word| width(word, *size) <= room)
     };
-    let size = [13, 12, 11, 10].into_iter().find(whole).unwrap_or(11);
+    let sizes = [13, 12, 11, 10].into_iter();
+    let mut sizes = sizes.filter(|size| !is_high || *size <= 11);
+    let size = sizes.find(whole).unwrap_or(11);
     if width(name, size) <= room {
         return NameOnCard {
             name: name.to_string(),
@@ -779,8 +782,9 @@ impl CardFace {
             )
         };
         let room = look.card_room();
-        let text = name_on_card(&look, &self.name);
-        let crowded = text.lines > 1;
+        let is_high = self.below.lines().count() > 1;
+        let text = name_on_card(&look, &self.name, is_high);
+        let crowded = text.lines > 1 || is_high;
         let lines = self.below.lines();
         let fitted = lines.map(|line| fit(line, look.typo.regular, look.typo.sz(11), room, 1));
         let below = fitted.collect::<Vec<_>>().join("\n");

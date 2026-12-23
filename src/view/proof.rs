@@ -632,7 +632,9 @@ fn unread_group<'a>(app: &App, look: &Look, group: &ByReason<'_>) -> Element<'a,
         Reason::Damaged => "unread_damaged",
         Reason::Vanished | Reason::Other(_) => "unread_other",
     };
+    let without_name = group.without_name();
     let mut todo = match reason {
+        Reason::NotAllowed if without_name > 0 => t("unread_not_allowed_todo_folder").to_string(),
         Reason::NotAllowed => count("unread_not_allowed_todo", *number),
         _ => t(&format!("{key}_todo")).to_string(),
     };
@@ -641,7 +643,6 @@ fn unread_group<'a>(app: &App, look: &Look, group: &ByReason<'_>) -> Element<'a,
     {
         todo = format!("{} {todo}", t_with("system_says", &[("said", said)]));
     }
-    let without_name = group.without_name();
     let paths: Vec<String> = files.iter().map(|one| one.path.clone()).collect();
     let button = |key: &str, message: CopiesMessage| {
         pieces::button_on(look, t(key), Some(message.into()), look.surface)

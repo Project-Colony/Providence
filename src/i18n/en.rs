@@ -1301,6 +1301,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "unread_not_allowed_todo_many",
         "They belong to another user or to the system. Leave them out if you do not need them.",
     ),
+    (
+        "unread_not_allowed_todo_folder",
+        "They belong to another user or to the system. If you do not need them, leave out the folder they are in, in Preferences.",
+    ),
     ("system_says", "The system says: {said}."),
     (
         "disk_locked_what",

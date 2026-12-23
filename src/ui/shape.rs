@@ -160,8 +160,8 @@ pub enum Kind {
 }
 
 /// The background of a card, with the tick of a chosen one in its right corner.
-/// `crowded` when the name takes two lines: the tick is then smaller, above
-/// them.
+/// `crowded` when the words take more than two lines: the tick is then smaller,
+/// above them.
 pub fn card(frame: &mut Frame, look: &Look, kind: Kind, card: Card, crowded: bool, status: Status) {
     let scale = look.typo.scale;
     let size = Size::new(frame.width() / scale, frame.height() / scale);
