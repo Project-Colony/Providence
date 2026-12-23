@@ -594,7 +594,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "failure_busy_todo",
         "Nothing to do. The next try is within the hour.",
     ),
-    ("here_busy", "Wait for it to end, then try again."),
+    ("here_busy", "Wait until it is done, then try again."),
     ("failure_stopped", "You stopped it."),
     (
         "failure_stopped_todo",
@@ -649,7 +649,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("failure_full", "The disk is full."),
     (
         "failure_full_todo",
-        "Make room on it, or choose a larger disk. The copies already made are intact.",
+        "Make room from the dates and checks of this disk, or choose a larger one. The copies already made are intact.",
     ),
     ("here_full", "Make room on it, or choose another place."),
     ("failure_home_full", "The disk of this computer is full."),
@@ -796,7 +796,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("gone_between", "made between {from} and {to}"),
     (
         "gone_todo",
-        "Providence removes no copy. If you did not remove them yourself, another program has touched this disk: make a copy somewhere else.",
+        "Providence did not remove these. If you did not either, another program has touched this disk: make a copy elsewhere.",
     ),
     ("gone_accept", "That was on purpose"),
     (
@@ -895,7 +895,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("notice_no_room", "{name}: no room left for the copies"),
     (
         "notice_room_todo",
-        "Plan for a larger disk or a second one. The copies made so far stay.",
+        "Open Providence to remove old copies, or plan for a larger disk or a second one.",
     ),
     (
         "failure_no_reserve",
@@ -903,7 +903,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "failure_no_reserve_todo",
-        "Providence keeps {reserve} free, or the disk would be too full to be cleaned. Make room, or add a disk.",
+        "Providence leaves {reserve} free, or the disk would be too full to be cleaned. Make room from the dates and checks of this disk, or add another one.",
     ),
     ("state_none_left", "None is left."),
     (
@@ -1607,4 +1607,149 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_versions", "the versions of the file that is chosen"),
     ("keys_day", "on the handle: what that copy changed"),
     ("keys_undo", "take back the last files put in place"),
+    // Making room
+    ("make_room", "Make room"),
+    (
+        "make_room_what",
+        "Shows which old copies could go. Nothing is removed before you say so.",
+    ),
+    (
+        "make_room_already",
+        "You have already agreed to remove some. The banner says when.",
+    ),
+    ("cleaning_title", "Room on {name}"),
+    ("cleaning_reads", "Looking for the copies that could go"),
+    (
+        "cleaning_goes_one",
+        "The hollow bar is the copy that would go, from {day}.",
+    ),
+    (
+        "cleaning_goes_many",
+        "The hollow bars are the copies that would go, from {from} to {to}.",
+    ),
+    ("cleaning_nothing_goes", "No copy would go."),
+    (
+        "cleaning_rule",
+        "Every copy of the last 30 days stays. Before that, one a week stays for a year, then one a month for ever.",
+    ),
+    (
+        "cleaning_rule_keeps",
+        "The oldest copy always stays, and so do the last one with no file missing, the last one of a folder you no longer copy, and the days you keep.",
+    ),
+    ("cleaning_go_one", "Remove {n} copy"),
+    ("cleaning_go_many", "Remove {n} copies"),
+    ("cleaning_leftovers", "Free the room"),
+    ("cleaning_weighs", "working out the room"),
+    ("cleaning_gives", "{size} more room"),
+    ("cleaning_no_room", "there is nothing to remove"),
+    ("cleaning_later", "in seven days"),
+    ("cleaning_at_once", "right now"),
+    ("cleaning_never", "Remove nothing"),
+    (
+        "cleaning_hint",
+        "Click a hollow bar to keep that day for ever.",
+    ),
+    (
+        "cleaning_hint_none",
+        "The days with a dot are the ones you keep for ever.",
+    ),
+    ("cleaning_withdrawn", "No copy will be removed."),
+    (
+        "cleaning_agreed",
+        "{copies} to be removed {when}, {size} more room",
+    ),
+    (
+        "cleaning_soon",
+        "{copies} to be removed at the next pass, {size} more room",
+    ),
+    (
+        "cleaning_held",
+        "{copies} to be removed, once the dates and checks are settled",
+    ),
+    (
+        "cleaning_goes_on",
+        "the old copies are gone, and the next pass finishes making room",
+    ),
+    ("cleaning_hurry", "Do it now"),
+    ("copies_one", "{n} copy"),
+    ("copies_many", "{n} copies"),
+    ("cleaned_one", "{n} copy removed"),
+    ("cleaned_many", "{n} copies removed"),
+    ("room_made", "{size} freed {when}"),
+    ("word_cleaning", "Making room"),
+    ("running_cleaning", "Making room"),
+    (
+        "running_cleaning_what",
+        "The disk gets back the room of the copies you remove.",
+    ),
+    ("day_keep", "Keep for ever"),
+    ("day_keep_not", "No longer keep for ever"),
+    (
+        "day_keep_what",
+        "The copies of this day stay when old ones are removed to make room.",
+    ),
+    ("day_kept", "kept for ever"),
+    (
+        "obstacle_gone",
+        "Copies have disappeared from this disk. Open the dates and checks, and answer that first.",
+    ),
+    (
+        "obstacle_drop",
+        "A folder has lost most of its files, and the old copies may be all that is left of them. Answer that first.",
+    ),
+    (
+        "obstacle_upheaval",
+        "The files of a folder were changed all at once, and the good ones may be in the old copies. Answer that first.",
+    ),
+    (
+        "obstacle_different",
+        "A file has changed without its date changing, and the good one may be in the old copies. Answer that first.",
+    ),
+    ("obstacle_no_copy", "There is no copy on this disk yet."),
+    (
+        "obstacle_copy",
+        "The last copy failed. A good one is needed first.",
+    ),
+    (
+        "obstacle_test",
+        "The last restore test failed. A good one is needed first.",
+    ),
+    (
+        "obstacle_check",
+        "The last check found a problem on this disk. Nothing goes from a disk that may be failing.",
+    ),
+    (
+        "obstacle_old_check",
+        "The copies have not been checked for two weeks. Choose Check now, then come back.",
+    ),
+    (
+        "obstacle_clock",
+        "A date is in the future: the clock of this computer was wrong, or still is. The age of the copies cannot be trusted.",
+    ),
+    (
+        "failure_would_empty",
+        "Providence stopped before removing the last copies.",
+    ),
+    (
+        "failure_would_empty_todo",
+        "Nothing was removed. Another program may have changed this disk.",
+    ),
+    (
+        "notice_not_cleaned",
+        "{name}: the old copies could not be removed",
+    ),
+    ("make_room_mount", "Mount this disk first."),
+    (
+        "cleaning_later_what",
+        "Until then the banner says so, and you can change your mind.",
+    ),
+    (
+        "cleaning_at_once_what",
+        "For a disk that is nearly full. Removed copies do not come back.",
+    ),
+    ("cleaning_why", "See why"),
+    (
+        "cleaning_needs",
+        "restic {found} cannot say how much room old copies take. It takes version {version} or a newer one.",
+    ),
 ];

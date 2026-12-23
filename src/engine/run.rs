@@ -6,12 +6,14 @@
 
 use super::caches::{self, Scan};
 use super::catalogue::{self, Catalogue};
+use super::cleaning::{self, Agreed, Facts, Leaving, Obstacle};
 use super::disk::{self, Space};
 use super::due::{self, State};
 use super::failure::Failure;
 use super::files;
 use super::history::{Copy, Entry, History, Known, Outcome, Task};
 use super::keyring;
+use super::messages::Snapshot;
 use super::notice::{self, Notice};
 use super::places::Places;
 use super::presence::{self, Presence};
@@ -30,6 +32,7 @@ use super::status::DestinationStatus;
 use super::upheaval::{self, Differences};
 use super::uptime::Awake;
 use super::volume::{Devices, Standing, Volume};
+use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -335,6 +338,8 @@ impl OnePass<'_> {
         let check_is_due =
             |pass: &Self, task| pass.can_check(&known, id) && pass.check_is_due(task, id, &now);
         let is_due = copy_is_due || CHECKS.iter().any(|task| check_is_due(self, *task));
+        let must_clean = |pass: &Self| pass.must_clean(id, &now);
+        let is_due = is_due || must_clean(self);
         let waits = self.waits_for_game(destination, &known, is_due, &now);
         let mut asked = self.asked.take_of(id);
 
@@ -342,7 +347,8 @@ impl OnePass<'_> {
         let must_check = CHECKS
             .iter()
             .any(|task| asked.has(id, *task) || (!waits && check_is_due(self, *task)));
-        if !must_copy && !must_check {
+        let must_clean = asked.has(id, Task::Cleaning) || (!waits && must_clean(self));
+        if !must_copy && !must_check && !must_clean {
             // A search that is not ready is no reason to mount a disk.
             if !waits && repository::is_present(&destination.path) {
                 self.list_names(destination, &mut None);
@@ -378,6 +384,11 @@ impl OnePass<'_> {
             }
         }
 
+        if must_clean && reached.is_there() && !self.cancel.is_stopped() {
+            self.make_room(&reached, &mut repository);
+            done.push(Task::Cleaning);
+        }
+
         // The copy is safe, and the rest of the visit is for the search.
         if reached.is_there() {
             self.list_names(&reached.destination, &mut repository);
@@ -397,6 +408,10 @@ impl OnePass<'_> {
                     done.push(task);
                 }
             }
+            if late.has(id, Task::Cleaning) && !done.contains(&Task::Cleaning) {
+                self.make_room(&reached, &mut repository);
+                done.push(Task::Cleaning);
+            }
             asked.add(late);
         }
 
@@ -404,6 +419,66 @@ impl OnePass<'_> {
         if done.contains(&Task::Copy) {
             self.answer_late_copies(id, how);
             self.say_goodbye(destination, how);
+        }
+    }
+
+    /// Did the user agree to let copies go, and is it time?
+    fn must_clean(&self, destination: &str, now: &ZonedDateTime) -> bool {
+        Agreed::load(self.places, destination).is_some_and(|agreed| {
+            agreed.is_due(destination, self.history, now)
+                && matches!(
+                    self.obstacle(destination, &[]),
+                    None | Some(Obstacle::CheckIsOld)
+                )
+        })
+    }
+
+    fn obstacle(&self, destination: &str, listed: &[Snapshot]) -> Option<Obstacle> {
+        let now = ZonedDateTime::now();
+        let looks = presence::of_all(self.places, self.settings);
+        let known = self.still_there(destination);
+        let all = DestinationStatus::all(self.settings, self.history, &looks, &now);
+        let one = all.iter().find(|one| one.destination.id == destination)?;
+        cleaning::obstacle(one, &known, listed, self.heartbeat.last_pass, &now)
+    }
+
+    /// Removes the copies the user agreed to, between two checks. The first one says
+    /// that the copies that stay are good, the second that they still are.
+    fn make_room(&mut self, reached: &Reached, repository: &mut Option<Repository>) {
+        let id = &reached.destination.id;
+        // It may have been answered or withdrawn during the copy.
+        if !self.must_clean(id, &ZonedDateTime::now()) {
+            return;
+        }
+        let is_done = |pass: &Self, task| {
+            let last = pass.history.last(id, task);
+            last.is_some_and(|last| last.outcome.is_success())
+        };
+        self.attempt(reached, Task::ReadCheck, repository);
+        if !is_done(self, Task::ReadCheck) {
+            return;
+        }
+        self.attempt(reached, Task::Cleaning, repository);
+        if !is_done(self, Task::Cleaning) {
+            let last = self.history.last(id, Task::Cleaning);
+            let notice = last
+                .and_then(|last| notice::for_room_not_made(&reached.destination, &last.outcome));
+            if let Some(notice) = notice {
+                self.tell(&notice);
+            }
+            return;
+        }
+        self.attempt(reached, Task::ReadCheck, repository);
+        // There may be room now for the copy that had none.
+        let last = self.history.last(id, Task::Copy);
+        let had_no_room = last.is_some_and(|last| {
+            matches!(
+                last.outcome,
+                Outcome::Failed(Failure::DiskFull | Failure::NoReserve { .. })
+            )
+        });
+        if had_no_room {
+            self.attempt(reached, Task::Copy, repository);
         }
     }
 
@@ -753,7 +828,82 @@ impl OnePass<'_> {
                 repository.check(part, self.cancel)?;
                 Ok(Outcome::Checked { part })
             }
+            Task::Cleaning => {
+                let cleaned = self.clean(destination, started, repository);
+                // Whatever happened, the list is another one now.
+                self.look(destination, repository);
+                cleaned
+            }
         }
+    }
+
+    /// Removes the copies the user agreed to that may still go, and frees their room. A
+    /// pass that was cut short is taken up again where it was.
+    fn clean(
+        &mut self,
+        destination: &Destination,
+        started: Timestamp,
+        repository: &Repository,
+    ) -> Result<Outcome, Failure> {
+        const PATIENCE: Duration = Duration::from_secs(20);
+        let id = &destination.id;
+        // The window reads without a lock, and what it reads may be about to go.
+        let alone = reading::alone(self.places, id, PATIENCE, self.cancel);
+        let _alone = alone.ok_or(Failure::RepositoryBusy)?;
+
+        // All of it as late as possible: the user may have kept a day, or changed their
+        // mind. Another program may have removed copies.
+        let kept = Settings::load(self.places)?.kept_days;
+        let listed = repository.snapshots(self.cancel)?;
+        let known = self.still_there(id);
+        let zone = TimeZone::system();
+        let facts = Facts {
+            history: &known,
+            destination: id,
+            kept: &kept,
+            zone: &zone,
+        };
+        if let Some(obstacle) = self.obstacle(id, &listed) {
+            tracing::warn!("no copy may go: {obstacle:?}");
+            return Err(Failure::Stopped);
+        }
+        let thinned = match cleaning::host(&listed, &facts) {
+            Some(host) => repository.thin(host, self.cancel)?,
+            None => return Err(Failure::NothingToCopy),
+        };
+        let mut agreed = Agreed::load(self.places, id).ok_or(Failure::Stopped)?;
+        let going = agreed.among(cleaning::going(&listed, &thinned, &facts));
+        // restic has no such net for copies that are named one by one.
+        let (_, newest) = known.last_copy(id).ok_or(Failure::NothingWouldStay)?;
+        let mut staying = listed.iter().filter(|one| !going.contains(&one.id));
+        if !staying.any(|one| one.is(&newest.snapshot)) {
+            return Err(Failure::NothingWouldStay);
+        }
+
+        agreed.started = Some(started);
+        agreed.save(self.places, id).map_err(of_this_computer)?;
+        let leaving = listed.iter().filter(|one| going.contains(&one.id));
+        self.history.mark_removed(id, leaving, true);
+        self.history.save(self.places).map_err(of_this_computer)?;
+
+        let is_tight = repository.space().is_some_and(|space| space.usable() == 0);
+        let freed = repository
+            .forget(&going, self.cancel)
+            .and_then(|()| repository.prune(is_tight, self.cancel));
+        // A copy that is still there was not removed, and must be missed if it disappears
+        // later.
+        let left = repository.snapshots(&Cancel::default());
+        if let Ok(left) = &left {
+            self.history.mark_removed(id, left, false);
+        }
+        let (bytes, left) = (freed?, left?);
+        Agreed::remove(self.places, id).map_err(of_this_computer)?;
+        let is_left = |one: &&Leaving| left.iter().any(|copy| copy.is(&one.snapshot));
+        let still_there = agreed.copies.iter().filter(is_left).count();
+        Ok(Outcome::Cleaned {
+            copies: (agreed.copies.len() - still_there) as u64,
+            bytes,
+        })
     }
 
     /// What a new copy lacks or changed next to the one before it.

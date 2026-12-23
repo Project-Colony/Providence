@@ -31,6 +31,9 @@ pub struct Gone {
     pub made: Timestamp,
     /// The look that missed it first.
     pub noticed: Timestamp,
+    /// Providence removed it, to make room.
+    #[serde(default)]
+    pub by_us: bool,
 }
 
 impl Presence {
@@ -47,11 +50,7 @@ impl Presence {
     ) -> Self {
         // `restic tag` gives a copy another number and keeps the first one
         // beside it.
-        let there: HashSet<&str> = snapshots
-            .iter()
-            .flat_map(|one| [Some(one.id.as_str()), one.original.as_deref()])
-            .flatten()
-            .collect();
+        let there: HashSet<&str> = snapshots.iter().flat_map(Snapshot::numbers).collect();
         let known: HashMap<&str, Timestamp> = before
             .iter()
             .flat_map(|before| &before.gone)
@@ -60,12 +59,14 @@ impl Presence {
         let mut gone: Vec<Gone> = history
             .of(destination)
             .filter_map(|entry| match &entry.outcome {
-                Outcome::Copied(copy) => Some((copy.snapshot.as_str(), entry.started)),
+                Outcome::Copied(copy) => Some((copy, entry.started)),
                 _ => None,
             })
-            .filter(|(snapshot, _)| !there.contains(snapshot))
-            .map(|(snapshot, made)| Gone {
+            .map(|(copy, made)| (copy.snapshot.as_str(), copy.removed, made))
+            .filter(|(snapshot, ..)| !there.contains(snapshot))
+            .map(|(snapshot, by_us, made)| Gone {
                 snapshot: snapshot.to_string(),
+                by_us,
                 made,
                 noticed: known.get(snapshot).copied().unwrap_or(now),
             })
@@ -95,7 +96,7 @@ impl Presence {
     pub fn news(&self, settings: &Settings) -> Vec<Gone> {
         self.gone
             .iter()
-            .filter(|one| !settings.known_gone.contains(&one.snapshot))
+            .filter(|one| !one.by_us && !settings.known_gone.contains(&one.snapshot))
             .cloned()
             .collect()
     }

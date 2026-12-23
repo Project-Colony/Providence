@@ -1,7 +1,7 @@
 //! The banner: are the files safe, the program's name, and "copy now".
 
-use super::disks;
 use super::pieces::{self, LINK, Weight, words};
+use super::{cleaning, disks};
 use crate::NAME;
 use crate::app::copies::CopiesMessage;
 use crate::app::home::{HomeMessage, Panel};
@@ -126,29 +126,16 @@ pub fn view<'a>(app: &'a App, look: &Look, size: Size) -> Element<'a, Message> {
 /// How far the corner on the right may reach under the shield.
 const LOWER: f32 = 8.0;
 
-/// Asks from time to time for the password on the paper. A quiet line: nothing
-/// waits for the answer.
+/// A quiet line at the foot of the banner: copies that are about to go, or, from time to
+/// time, the password on the paper. Nothing waits for the answer.
 fn question<'a>(app: &App, look: &Look, fill: Color, mood: Mood) -> Option<Element<'a, Message>> {
-    let is_free = matches!(app.page, Page::Home)
-        && matches!(mood, Mood::Safe | Mood::Warning)
-        && app.home.panel == Panel::None
-        && !app.preferences_open;
-    let destination = app.sheet_to_ask().filter(|_| is_free)?;
+    let is_free = matches!(app.page, Page::Home) && !app.preferences_open && !is_running(app);
     let shade = mix(fill, look.ink, 0.22);
     let ink = look.on(shade);
-    let ask = t_with("practice_ask", &[("name", &destination.name)]);
-    let link = |key: &str, message: PracticeMessage| {
-        pieces::link_with_line(look, t(key), 13, ink, Some(message.into()), 0.6)
+    let line = match app.status().filter(|_| is_free)?.agreed().next() {
+        Some((destination, agreed)) => cleaning::agreed(app, look, destination, agreed, ink),
+        None => practice(app, look, mood, ink)?,
     };
-    let id = &destination.id;
-    let line = row![
-        words(look, ask, 13, Weight::Plain, ink),
-        link("practice_answer", PracticeMessage::Ask(id.clone())),
-        link("later", PracticeMessage::Later(id.clone())),
-    ]
-    .spacing(look.gap(10.0))
-    .align_y(Vertical::Center)
-    .wrap();
     Some(
         container(line)
             .width(Length::Fill)
@@ -161,6 +148,23 @@ fn question<'a>(app: &App, look: &Look, fill: Color, mood: Mood) -> Option<Eleme
             .style(move |_theme: &Theme| container::background(shade))
             .into(),
     )
+}
+
+fn practice<'a>(app: &App, look: &Look, mood: Mood, ink: Color) -> Option<Element<'a, Message>> {
+    let is_free = matches!(mood, Mood::Safe | Mood::Warning) && app.home.panel == Panel::None;
+    let destination = app.sheet_to_ask().filter(|_| is_free)?;
+    let ask = t_with("practice_ask", &[("name", &destination.name)]);
+    let link = |key: &str, message: PracticeMessage| {
+        pieces::link_with_line(look, t(key), 13, ink, Some(message.into()), 0.6)
+    };
+    let id = &destination.id;
+    let line = row![
+        words(look, ask, 13, Weight::Plain, ink),
+        link("practice_answer", PracticeMessage::Ask(id.clone())),
+        link("later", PracticeMessage::Later(id.clone())),
+    ];
+    let line = line.spacing(look.gap(10.0)).align_y(Vertical::Center);
+    Some(line.wrap().into())
 }
 
 /// The sentence for whatever the window is about.

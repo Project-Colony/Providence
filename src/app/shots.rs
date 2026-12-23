@@ -7,6 +7,7 @@
 //! With `PROVIDENCE_RENDERER=wgpu`, the graphics card draws them. With
 //! `PROVIDENCE_ONLY=72,80b`, only those whose name starts like this.
 
+use super::cleaning::{Cleaning, Found, Room};
 use super::day::{Answer, DayMessage, Weight};
 use super::driver::{Driver, with_globals};
 use super::home::{HomeMessage, Listing, Panel, may_leave};
@@ -20,6 +21,7 @@ use super::trace::{Look, Seen, SeenContent, Versions};
 use super::{App, Message, Notice, Page, outside, search};
 use crate::engine::Failure;
 use crate::engine::caches::{Scan, SkippedCache};
+use crate::engine::cleaning::Agreed;
 use crate::engine::difference::Change;
 use crate::engine::disk::Space;
 use crate::engine::due::State;
@@ -28,6 +30,7 @@ use crate::engine::files::Stamp;
 use crate::engine::history::{
     Copy, Different, Drop, FolderCount, History, Outcome, RestoreTest, Task,
 };
+use crate::engine::messages::Snapshot;
 use crate::engine::outside::{Place, Subject, Why};
 use crate::engine::presence::{Gone, Presence};
 use crate::engine::progress::{Activity, Amount, Running};
@@ -36,7 +39,7 @@ use crate::engine::reach::Left;
 use crate::engine::repository::NodeKind;
 use crate::engine::restore::Restored;
 use crate::engine::schedule::TimerState;
-use crate::engine::settings::{DiskKind, Settings};
+use crate::engine::settings::{DiskKind, KeptDay, Settings};
 use crate::engine::setup::Spot;
 use crate::engine::steam;
 use crate::engine::udisks;
@@ -97,6 +100,7 @@ fn draw_every_screen() {
         states(&shots);
         panels(&shots);
         past_answers(&shots);
+        making_room(&shots);
         first_run(&shots);
         preferences(&shots);
     });
@@ -854,6 +858,7 @@ fn proof(shots: &Shots) {
             seen: sample::now().timestamp(),
             gone: lost
                 .map(|index| Gone {
+                    by_us: false,
                     snapshot: format!("copy{index}"),
                     made: sample::history().entries[index].started,
                     noticed: sample::now().timestamp(),
@@ -1559,4 +1564,125 @@ fn past_answers(shots: &Shots) {
             );
         });
     }
+}
+
+/// Old copies that could go from a disk.
+fn making_room(shots: &Shots) {
+    let known = || sample::old_copies(Room::Known(41_300_000_000));
+    shots.of("110-room", known());
+    let mut driver = Driver::new(known(), DESIGN);
+    driver.send(HomeMessage::Month(false));
+    shots.save("110b-room-back", &mut driver);
+    shots.of("110c-room-weighs", sample::old_copies(Room::Asking));
+    let old = Failure::ResticTooOld {
+        found: "0.18.1".into(),
+    };
+    shots.of("110d-room-unknown", sample::old_copies(Room::Unknown(old)));
+    shots.sized("110e-room-520", known(), 520.0, 760.0);
+    shots.sized("110f-room-1920", known(), 1920.0, 1080.0);
+    let mut app = known();
+    app.home.cleaning = Some(Cleaning::sample("games", None, Room::Asking));
+    shots.of("110g-room-reads", app);
+    let nothing = |bytes| {
+        let mut app = of_the_design();
+        let found = Found {
+            listed: Vec::new(),
+            thinned: Default::default(),
+        };
+        app.home.cleaning = Some(Cleaning::sample("games", Some(found), Room::Known(bytes)));
+        app
+    };
+    shots.of("110h-room-nothing", nothing(0));
+    shots.of("110i-room-leftovers", nothing(3_100_000_000));
+
+    // Days that are kept for ever.
+    let keep = |app: &mut App| {
+        if let Some(Ok(status)) = &mut app.status {
+            let zone = sample::now().time_zone().clone();
+            let days = ["2026-10-09", "2026-10-21", "2026-11-05"];
+            let days = days.map(|day| KeptDay::new(sample::date(day), &zone));
+            status.settings.kept_days = days.into();
+        }
+        let _ = app.work_out();
+    };
+    let mut app = known();
+    keep(&mut app);
+    shots.of("111-room-kept", app);
+    let mut app = of_the_design();
+    keep(&mut app);
+    app.home.ticks.clear();
+    sample::know_the_day(&mut app);
+    let mut driver = Driver::new(app, DESIGN);
+    shots.save("111b-keep-this-day", &mut driver);
+
+    // What was agreed, until it is done.
+    let agreed = |due: &str, change: &dyn Fn(&mut Agreed)| {
+        let mut app = known();
+        let going: Vec<Snapshot> = app.home.cleaning.take().unwrap().going.clone();
+        let going: Vec<&Snapshot> = going.iter().collect();
+        let mut agreed = Agreed::new(&going, 41_300_000_000, false, &sample::now());
+        agreed.due = due.parse().unwrap();
+        change(&mut agreed);
+        if let Some(Ok(status)) = &mut app.status {
+            status.cleaning.insert("games".into(), agreed);
+        }
+        app
+    };
+    let later = "2026-12-29T08:10:00Z";
+    shots.of("112-room-agreed", agreed(later, &|_| {}));
+    shots.sized("112b-room-agreed-520", agreed(later, &|_| {}), 520.0, 760.0);
+    let mut app = agreed(later, &|_| {});
+    app.home.panel = Panel::Proof;
+    shots.of("112c-room-agreed-facts", app);
+    let started = |one: &mut Agreed| one.started = Some(one.at);
+    shots.of(
+        "112d-room-goes-on",
+        agreed("2026-12-20T08:10:00Z", &started),
+    );
+    let mut app = agreed("2026-12-20T08:10:00Z", &|_| {});
+    let lost = Copy {
+        drops: vec![Drop {
+            path: "/home/ada/Photos".into(),
+            before: 8911,
+            after: 12,
+            since: sample::now().timestamp(),
+            game: None,
+        }],
+        ..Copy::default()
+    };
+    if let Some(Ok(status)) = &mut app.status {
+        let at = sample::now().timestamp();
+        let mut history = status.history.clone();
+        history.add(entry("games", Task::Copy, at, Outcome::Copied(lost)));
+        let cleaning = std::mem::take(&mut status.cleaning);
+        **status = sample::status(settings(), history);
+        status.cleaning = cleaning;
+    }
+    shots.of("112e-room-held", app);
+    let mut app = of_the_design();
+    app.activity = running(Task::Cleaning, 0.0);
+    shots.of("113-room-runs", app);
+
+    let theme = |family, variant| ThemeChange::Theme { family, variant };
+    let largest = [
+        ThemeChange::FontSize(FontSize::Large),
+        ThemeChange::TextSize(TextSize::XLarge),
+        ThemeChange::DyslexiaFont(true),
+    ];
+    for (name, change) in [
+        ("tokyonight", vec![theme("tokyonight", "night")]),
+        ("high-contrast", vec![ThemeChange::HighContrast(true)]),
+        ("largest", largest.into()),
+    ] {
+        with(&change, || {
+            let mut app = known();
+            keep(&mut app);
+            shots.of(&format!("114-room-{name}"), app);
+            shots.of(&format!("114b-agreed-{name}"), agreed(later, &|_| {}));
+        });
+    }
+    set_locale(Locale::En);
+    shots.of("115-english-room", known());
+    shots.of("115b-english-agreed", agreed(later, &|_| {}));
+    set_locale(Locale::Fr);
 }

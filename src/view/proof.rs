@@ -4,6 +4,7 @@
 use super::folders::FLUSH;
 use super::pieces::{self, Weight, words};
 use super::{disks, folders};
+use crate::app::cleaning::CleaningMessage;
 use crate::app::copies::CopiesMessage;
 use crate::app::home::{HomeMessage, Panel};
 use crate::app::sheet::SheetMessage;
@@ -26,7 +27,7 @@ use crate::ui::shape::{self, Sign};
 use crate::ui::{Look, Press};
 use crate::wording::amount::{count, size as size_of};
 use crate::wording::state::{self, folder_name};
-use crate::wording::{date, explain, timer};
+use crate::wording::{date, explain, obstacle, timer};
 use iced::alignment::Vertical;
 use iced::widget::{Column, column, container, row, scrollable, space};
 use iced::{Color, Element, Length, Padding, Size, Theme};
@@ -276,6 +277,23 @@ fn room_left(app: &App, status: &Status, one: &DestinationStatus) -> Fact {
         return Fact::new("fact_free", t("free_unknown"));
     };
     let fact = Fact::new("fact_free", size_of(space.free));
+    // The room that was made is worth a word for a while.
+    let made = status.history.last_success(id, Job::Cleaning);
+    let made = made.filter(|made| due::days_since(made.ended, &app.now) <= 14);
+    if let Some((
+        made,
+        Outcome::Cleaned {
+            bytes: Some(bytes), ..
+        },
+    )) = made.map(|made| (made, &made.outcome))
+    {
+        let vars = [
+            ("size", size_of(*bytes)),
+            ("when", date::ago(made.ended, &app.now)),
+        ];
+        let vars = vars.each_ref().map(|(name, value)| (*name, value.as_str()));
+        return fact.note(t_with("room_made", &vars));
+    }
     if !app.is_here(id) {
         return fact.note(t("free_seen"));
     }
@@ -747,11 +765,41 @@ fn actions<'a>(
         .push(ask("copy_now", Request::Do(Job::Copy), true))
         .push(eject)
         .extend(checks)
+        .push(make_room(app, look, status, one))
         .push(details)
         .spacing(look.gap(8.0))
         .wrap()
         .vertical_spacing(look.gap(8.0))
         .into()
+}
+
+/// The way to remove old copies, or why there is none now.
+fn make_room<'a>(
+    app: &App,
+    look: &Look,
+    status: &Status,
+    one: &DestinationStatus,
+) -> Element<'a, Message> {
+    let id = &one.destination.id;
+    let held = app.obstacle(id);
+    let is_free = !matches!(app.activity, Activity::Running(_)) && app.home.asked.is_none();
+    let too_old = app.restic_too_old(id);
+    let what = match held {
+        _ if status.cleaning.contains_key(id) => Err(t("make_room_already")),
+        _ if !app.is_here(id) => Err(t(if is_plugged_in(app, one) {
+            "make_room_mount"
+        } else {
+            "disk_first"
+        })),
+        _ if too_old.is_some() => Err(too_old.as_deref().unwrap_or_default()),
+        Some(held) => Err(obstacle(held)),
+        None => Ok(t("make_room_what")),
+    };
+    let is_possible = is_free && what.is_ok();
+    let message = is_possible.then(|| CleaningMessage::Look(id.clone()).into());
+    let button = pieces::button_on(look, t("make_room"), message, look.surface);
+    let (Ok(what) | Err(what)) = what;
+    pieces::with_tip(look, button, what.to_string())
 }
 
 /// The timer that starts everything. Nobody hears of a dead one otherwise.

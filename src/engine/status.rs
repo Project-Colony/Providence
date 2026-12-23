@@ -3,6 +3,7 @@
 //! It is worked out from the history at the moment of asking, so a timer that
 //! died still ends in "late" here, where no notification can come from it.
 
+use super::cleaning::Agreed;
 use super::due::{self, State, Verdict};
 use super::failure::Failure;
 use super::history::{Copy, Different, History, Task};
@@ -38,6 +39,8 @@ pub struct Status {
     pub put_off: BTreeMap<String, Timestamp>,
     /// How each disk was left after its last copy.
     pub left: BTreeMap<String, Departure>,
+    /// The copies the user agreed to remove, by destination.
+    pub cleaning: BTreeMap<String, Agreed>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -100,10 +103,15 @@ impl DestinationStatus {
         let id = &destination.id;
         let last = |task| history.last_success(id, task).map(|entry| entry.ended);
         // Each task opened the repository. Version 0.1.0 wrote nothing else.
-        let worked = [Task::Copy, Task::RestoreTest, Task::ReadCheck]
-            .into_iter()
-            .filter_map(last)
-            .max();
+        let worked = [
+            Task::Copy,
+            Task::RestoreTest,
+            Task::ReadCheck,
+            Task::Cleaning,
+        ]
+        .into_iter()
+        .filter_map(last)
+        .max();
         Self {
             last_seen: look.map(|look| look.seen).max(worked),
             gone: look.map_or_else(Vec::new, |look| look.news(settings)),
@@ -184,6 +192,11 @@ impl Status {
             silent: !matches!(activity, Activity::Running(_))
                 && heartbeat.is_silent(now.timestamp(), Awake::now().as_ref()),
             last_pass: heartbeat.last_pass,
+            cleaning: settings
+                .destinations
+                .iter()
+                .filter_map(|one| Some((one.id.clone(), Agreed::load(places, &one.id)?)))
+                .collect(),
             put_off: heartbeat.put_off,
             left: heartbeat.left,
             history: presence::still_there(&history, &looks),
@@ -203,6 +216,12 @@ impl Status {
             .iter()
             .map(|status| status.verdict.state)
             .max()
+    }
+
+    /// What the user agreed to remove, disk by disk.
+    pub fn agreed(&self) -> impl Iterator<Item = (&Destination, &Agreed)> {
+        let all = self.destinations.iter().map(|one| &one.destination);
+        all.filter_map(|one| Some((one, self.cleaning.get(&one.id)?)))
     }
 
     /// Does the last copy of a destination call for a look?
@@ -257,6 +276,10 @@ impl Status {
                         last_restore_test: status.last_restore_test,
                         last_read_check: status.last_read_check,
                         last_seen: status.last_seen,
+                        copies_to_remove: self
+                            .cleaning
+                            .get(&status.destination.id)
+                            .map_or(0, |agreed| agreed.copies.len() as u64),
                         missing_copies: status.gone.len() as u64,
                         files_changed_behind_their_dates: status
                             .different
@@ -310,6 +333,7 @@ struct ReportDestination<'a> {
     last_read_check: Option<Timestamp>,
     last_seen: Option<Timestamp>,
     missing_copies: u64,
+    copies_to_remove: u64,
     files_changed_behind_their_dates: Vec<&'a str>,
 }
 

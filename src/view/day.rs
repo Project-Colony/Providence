@@ -3,6 +3,7 @@
 use super::pieces::{self, LINK, Weight, words};
 use crate::app::App;
 use crate::app::Message;
+use crate::app::cleaning::CleaningMessage;
 use crate::app::day::{Answer, DayMessage};
 use crate::engine::difference::Change;
 use crate::i18n::{t, t_with};
@@ -22,7 +23,7 @@ const CHANGES: [(Change, &str); 3] = [
 ];
 
 /// The line stands close under the names of the days.
-const TIGHT: Padding = Padding {
+pub const TIGHT: Padding = Padding {
     top: 1.0,
     bottom: 1.0,
     ..LINK
@@ -72,13 +73,28 @@ pub fn line<'a>(app: &App, look: &Look, room: f32) -> Option<Element<'a, Message
             line.push((room > width + look.px(550.0)).then(|| plain(since)))
         }
     };
+    let is_kept = app
+        .home
+        .past
+        .copy()
+        .is_some_and(|copy| app.is_kept(copy.at));
+    // The way out of a narrow window comes first.
+    let keep = (room >= look.px(760.0)).then(|| {
+        let key = if is_kept { "day_keep_not" } else { "day_keep" };
+        let message = CleaningMessage::Keep(!is_kept).into();
+        let link = pieces::link(look, t(key), 12, muted, Some(message)).padding(TIGHT);
+        pieces::with_tip(look, link, t("day_keep_what").to_string())
+    });
     let close = pieces::link(look, t("close"), 12, muted, Some(DayMessage::Close.into()));
     // It ends where the axis does.
     let close = close.padding(Padding {
         right: 0.0,
         ..TIGHT
     });
-    line = line.push(space().width(Length::Fill)).push(close);
+    line = line
+        .push(space().width(Length::Fill))
+        .push(keep)
+        .push(close);
     Some(
         // A number that is on has a plate, which must not touch its neighbours.
         line.spacing(look.gap(10.0))

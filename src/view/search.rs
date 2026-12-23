@@ -36,7 +36,8 @@ pub fn link_width(look: &Look, narrow: bool) -> f32 {
 
 /// The way in for the mouse. A keyboard only has to type.
 pub fn link<'a>(app: &App, look: &Look, narrow: bool) -> Option<Element<'a, Message>> {
-    app.home.past.copy().filter(|_| app.home.trace.is_none())?;
+    let is_free = app.home.trace.is_none() && app.home.cleaning.is_none();
+    app.home.past.copy().filter(|_| is_free)?;
     let look = *look;
     let color = look.text_in(look.muted, look.ground);
     // The word ends where the button below it does.

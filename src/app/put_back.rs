@@ -177,7 +177,7 @@ impl App {
         self.home.asked_files = ASKED;
         self.notice = None;
         background::run(move |progress| {
-            let _reading = access.reading();
+            let _reading = access.reading()?;
             let places = access.places.clone();
             let repository = access.open(&cancel)?;
             put_back::prepare(&places, &repository, &order, &cancel, |amount| {

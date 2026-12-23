@@ -6,7 +6,7 @@ use crate::engine::timeline::{self, Day, DayCopy, Source};
 use crate::ui::strip::{self, Tone};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use jiff::{ToSpan, ZonedDateTime};
+use jiff::{Timestamp, ToSpan, ZonedDateTime};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, Default)]
@@ -74,9 +74,21 @@ impl Past {
         let has = |copy: &DayCopy| {
             copies.contains(copy.snapshot.as_str()) || copies.contains(copy.recorded.as_str())
         };
+        self.bars_where(|day| day.copies.iter().any(has))
+    }
+
+    /// When the copies of a day were made.
+    pub fn made_on(&self, date: Date) -> Vec<Timestamp> {
+        let copies = self.days.values().flat_map(|day| &day.copies);
+        let copies = copies.filter(|copy| copy.date == date);
+        copies.map(|copy| copy.at).collect()
+    }
+
+    /// For each bar, whether this is true of its day.
+    pub fn bars_where(&self, is: impl Fn(&Day) -> bool) -> Vec<bool> {
         let mut lit = vec![false; self.bars.len()];
         for (date, day) in &self.days {
-            if day.copies.iter().any(has)
+            if is(day)
                 && let Some(bar) = self.bar_of(*date).and_then(|bar| lit.get_mut(bar))
             {
                 *bar = true;

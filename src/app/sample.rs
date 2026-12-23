@@ -2,6 +2,7 @@
 //! with 64 days of copies.
 
 use super::App;
+use super::cleaning::{Cleaning, Found, Room};
 use super::day::{Answer, Changes};
 use super::home::Listing;
 use super::search::{self, Hit};
@@ -11,6 +12,7 @@ use crate::engine::difference::{Altered, Change};
 use crate::engine::disk::Space;
 use crate::engine::files::Stamp;
 use crate::engine::history::{Copy, Entry, FolderCount, History, Outcome, RestoreTest, Task};
+use crate::engine::messages::Snapshot;
 use crate::engine::outside::{Place, Size, Subject, Why};
 use crate::engine::password::Password;
 use crate::engine::practice::Practice;
@@ -29,7 +31,7 @@ use crate::engine::versions::Version;
 use iced::widget::image::Handle;
 use jiff::civil::Date;
 use jiff::{Timestamp, ToSpan, ZonedDateTime};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// The heights of the bars in the design.
 const BARS: [u8; 64] = [
@@ -194,6 +196,7 @@ pub fn seen(settings: Settings, history: History, looks: BTreeMap<String, Presen
         silent: false,
         put_off: BTreeMap::new(),
         left: BTreeMap::new(),
+        cleaning: BTreeMap::new(),
     }
 }
 
@@ -578,4 +581,57 @@ pub fn question(number: usize) -> Prepared {
         )
     });
     Prepared::with(conflicts.collect())
+}
+
+/// Fourteen months of copies on one disk, and what the rule lets go of them.
+pub fn old_copies(room: Room) -> App {
+    let first = date("2025-10-20");
+    let last = now().date();
+    let mut history = History::default();
+    let mut listed: Vec<Snapshot> = Vec::new();
+    let mut thinned = HashSet::new();
+    let (mut weeks, mut months) = (HashSet::new(), HashSet::new());
+    let days = last.duration_since(first).as_hours() / 24;
+    for ago in 0..=days {
+        let day = last.saturating_sub(ago.days());
+        let id = format!("day{ago}");
+        let week = day.iso_week_date();
+        let is_first = weeks.insert((week.year(), week.week()));
+        if !(months.insert((day.year(), day.month())) || ago < 30 || (is_first && ago < 365)) {
+            thinned.insert(id.clone());
+        }
+        listed.push(Snapshot {
+            id,
+            time: night(day),
+            hostname: "laptop".into(),
+            tags: vec!["providence".into()],
+            original: None,
+            paths: FOLDERS.iter().map(|(path, ..)| (*path).into()).collect(),
+            summary: None,
+        });
+    }
+    listed.reverse();
+    for (index, one) in listed.iter().enumerate() {
+        let copy = Copy {
+            snapshot: one.id.clone(),
+            files: 12_660,
+            bytes: 49_142_000_000,
+            added_bytes: 1 << (index % 13 + 10),
+            changed_files: 20,
+            ..Copy::default()
+        };
+        history.add(entry("games", Task::Copy, one.time, Outcome::Copied(copy)));
+    }
+    let checked = Outcome::Checked { part: 3 };
+    history.add(entry("games", Task::ReadCheck, night(last), checked));
+    let mut app = app(status(settings(), history));
+    app.home.set_listed("games", listed.clone());
+    app.home.cleaning = Some(Cleaning::sample(
+        "games",
+        Some(Found { listed, thinned }),
+        room,
+    ));
+    let _ = app.refresh_past();
+    let _ = app.work_out();
+    app
 }

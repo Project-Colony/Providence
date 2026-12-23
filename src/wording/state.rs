@@ -419,6 +419,7 @@ pub fn details(destination: &Destination, entry: &Entry, failure: &Failure) -> S
         Task::Copy => "fact_copy",
         Task::RestoreTest => "fact_test",
         Task::ReadCheck => "fact_check",
+        Task::Cleaning => "running_cleaning",
     };
     let path = destination.path.display();
     let mut lines = vec![
@@ -562,6 +563,7 @@ fn under_way(running: Option<&Running>, status: &Status) -> Sentence {
         Some(Task::Copy) => "running_copy",
         Some(Task::RestoreTest) => "running_test",
         Some(Task::ReadCheck) => "running_check",
+        Some(Task::Cleaning) => "running_cleaning",
         None => "running_names",
     })
     .to_string();
@@ -574,6 +576,7 @@ fn under_way(running: Option<&Running>, status: &Status) -> Sentence {
         Some(Task::Copy) => t("running_looks").to_string(),
         Some(Task::RestoreTest) => t("running_test_what").to_string(),
         Some(Task::ReadCheck) => t("running_check_what").to_string(),
+        Some(Task::Cleaning) => t("running_cleaning_what").to_string(),
         None => t("running_names_what").to_string(),
     };
     Sentence {

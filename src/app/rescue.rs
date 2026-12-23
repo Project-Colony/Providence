@@ -137,7 +137,7 @@ impl App {
         self.home.rescue = Rescue::Counting(cancel.clone());
         self.notice = None;
         background::run(move |progress| {
-            let _reading = access.reading();
+            let _reading = access.reading()?;
             let repository = access.open(&cancel)?;
             restore::restore(&repository, &order, &cancel, |amount| progress.send(amount))
         })

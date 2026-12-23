@@ -264,7 +264,7 @@ impl App {
         self.home.trace = Some(trace);
         let of = path.clone();
         background::once(move || {
-            let _reading = access.reading();
+            let _reading = access.reading()?;
             let copies: Vec<&Snapshot> = copies.iter().collect();
             access.open(&cancel)?.versions(&of, &copies, &cancel)
         })
@@ -319,7 +319,7 @@ impl App {
         trace.looks.insert(number.clone(), Look::Loading);
         let path = trace.path.clone();
         background::once(move || {
-            let _reading = access.reading();
+            let _reading = access.reading()?;
             let repository = access.open(&cancel)?;
             preview::preview(&repository, &path, &version, &cancel)
         })

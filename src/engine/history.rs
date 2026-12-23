@@ -4,6 +4,7 @@
 use super::caches::Wishes;
 use super::failure::Failure;
 use super::files::{self, Stamp};
+use super::messages::Snapshot;
 use super::places::Places;
 use super::repository::{is_inside, path_in_copy, path_on_disk};
 use super::steam;
@@ -51,6 +52,8 @@ pub enum Task {
     Copy,
     RestoreTest,
     ReadCheck,
+    /// Older copies are removed to make room.
+    Cleaning,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62,6 +65,11 @@ pub enum Outcome {
     /// [`super::repository::PARTS`].
     Checked {
         part: u8,
+    },
+    Cleaned {
+        copies: u64,
+        /// The room this gave, when restic said it.
+        bytes: Option<u64>,
     },
     Failed(Failure),
 }
@@ -100,6 +108,10 @@ pub struct Copy {
     /// What the user had asked to leave out. Unknown for the copies made by
     /// 0.1.0, and kept for the last copy only.
     pub wishes: Option<Box<Wishes>>,
+    /// Providence removes it, or has removed it, to make room. Written before the copy
+    /// goes, or its absence would pass for a loss.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub removed: bool,
 }
 
 /// What a copy holds in one of the chosen folders.
@@ -159,7 +171,7 @@ pub struct Different {
 impl Outcome {
     pub fn is_success(&self) -> bool {
         match self {
-            Self::Copied(_) | Self::Checked { .. } => true,
+            Self::Copied(_) | Self::Checked { .. } | Self::Cleaned { .. } => true,
             Self::Tested(test) => test.files > 0,
             Self::Failed(_) => false,
         }
@@ -352,6 +364,24 @@ impl History {
             .iter()
             .rev()
             .filter(move |entry| entry.destination == destination)
+    }
+
+    /// Notes that these copies are being removed, or that they are not after all.
+    pub fn mark_removed<'a>(
+        &mut self,
+        destination: &str,
+        copies: impl IntoIterator<Item = &'a Snapshot>,
+        removed: bool,
+    ) {
+        let numbers: HashSet<&str> = copies.into_iter().flat_map(Snapshot::numbers).collect();
+        for entry in &mut self.entries {
+            if let Outcome::Copied(copy) = &mut entry.outcome
+                && entry.destination == destination
+                && numbers.contains(copy.snapshot.as_str())
+            {
+                copy.removed = removed;
+            }
+        }
     }
 
     /// The last attempt at a task.

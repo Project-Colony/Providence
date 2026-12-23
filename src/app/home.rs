@@ -1,5 +1,6 @@
 //! The main screen: the folders of a date, what is ticked, and the restore.
 
+use super::cleaning::Cleaning;
 use super::day::{Answer, DayView, Weight};
 use super::past::{self, Past};
 use super::put_back::{ASKED, Comparison, PutBackMessage};
@@ -28,6 +29,7 @@ use crate::engine::{Failure, Places, disk, files, request, run, steam, udisks};
 use crate::i18n::{t, t_with};
 use crate::ui::focus;
 use crate::wording::about;
+use crate::wording::amount::cleaned;
 use crate::wording::state::{Mood, folder_name, last_name, lower_first};
 use iced::advanced::widget::operation::scrollable::AbsoluteOffset;
 use iced::time::Instant;
@@ -84,6 +86,8 @@ pub struct Home {
     /// The one file whose versions are on the timeline.
     pub trace: Option<Trace>,
     pub search: Option<Search>,
+    /// What would go from a disk to make room, while the user looks at it.
+    pub cleaning: Option<Cleaning>,
     /// The letter that opened or closed the versions of a file, and when. It may be the
     /// first one of a word.
     pub(super) held_letter: Option<(Instant, String)>,
@@ -158,6 +162,7 @@ impl Default for Home {
             day: DayView::default(),
             trace: None,
             search: None,
+            cleaning: None,
             held_letter: None,
             showing: None,
             closing: None,
@@ -324,6 +329,11 @@ impl Home {
         self.snapshots.get(destination).map_or(&[], Vec::as_slice)
     }
 
+    /// The repository of a destination, once it was opened.
+    pub(super) fn opened(&self, destination: &str) -> Option<&Repository> {
+        self.repositories.get(destination)
+    }
+
     /// What the open folder holds on the chosen date.
     pub fn listing(&self) -> Option<&Listing> {
         let folder = self.folder.as_ref()?;
@@ -331,8 +341,7 @@ impl Home {
             .get(&(self.snapshot()?.to_string(), folder.clone()))
     }
 
-    #[cfg(test)]
-    pub(super) fn set_snapshots(&mut self, destination: &str, snapshots: Vec<Snapshot>) {
+    pub(super) fn set_listed(&mut self, destination: &str, snapshots: Vec<Snapshot>) {
         self.snapshots.insert(destination.into(), snapshots);
     }
 
@@ -594,6 +603,7 @@ impl App {
                 if self.home.is_rescuing() {
                     return self.wait_for_rescue();
                 }
+                self.home.cleaning = None;
                 self.home.only = (self.home.only.as_ref() != Some(&id)).then_some(id);
                 // What it changes is under these.
                 self.preferences_open = false;
@@ -882,7 +892,7 @@ impl App {
         let of = snapshot.clone();
         background::once(move || {
             let cancel = Cancel::default();
-            let _reading = access.reading();
+            let _reading = access.reading()?;
             access.open(&cancel)?.count(&of, &paths, &cancel)
         })
         .map(move |result| HomeMessage::Counted(snapshot.clone(), result).into())
@@ -969,7 +979,7 @@ impl App {
         let (of, inside) = (snapshot.clone(), folder.clone());
         background::once(move || {
             let cancel = Cancel::default();
-            let _reading = access.reading();
+            let _reading = access.reading()?;
             let repository = access.open(&cancel)?;
             let nodes = repository.list(&of, &inside, &cancel)?;
             Ok((repository, nodes))
@@ -1019,6 +1029,9 @@ impl App {
     }
 
     fn toggle_panel(&mut self, panel: Panel) -> Task<Message> {
+        if self.home.cleaning.is_some() {
+            let _ = self.leave_cleaning();
+        }
         let closes = self.home.panel == panel;
         self.home.panel = if closes { Panel::None } else { panel };
         self.sheet = None;
@@ -1058,6 +1071,7 @@ impl App {
         self.home.panel = Panel::None;
         self.home.trace = None;
         self.home.search = None;
+        self.home.cleaning = None;
         self.home.day.filter = None;
         if self
             .home
@@ -1138,6 +1152,10 @@ impl App {
             .filter(|(_, entry)| entry.ended >= awaited.since)
             .collect();
         if ended.is_empty() {
+            // Something to answer first stands beside what was agreed.
+            if job == Job::Cleaning && !awaited.silent {
+                return;
+            }
             if awaited.silent {
                 self.notice = Some(Notice {
                     mood: Mood::Warning,
@@ -1151,6 +1169,13 @@ impl App {
                 // Read before the pass wrote it down.
                 self.home.awaited = Some(awaited);
             }
+            return;
+        }
+        if let [(id, entry)] = ended.as_slice()
+            && let Outcome::Cleaned { copies, bytes } = &entry.outcome
+        {
+            let name = &status.settings.destination(id).map_or("", |one| &one.name);
+            self.notice = Some(Notice::information(&about(name, &cleaned(*copies, *bytes))));
             return;
         }
         let waits = ended.into_iter().find_map(|(id, entry)| {
@@ -1269,7 +1294,7 @@ pub(super) struct Access {
 
 impl Access {
     /// Keeps the disk mounted until it is dropped.
-    pub fn reading(&self) -> Option<Reading> {
+    pub fn reading(&self) -> Result<Option<Reading>, Failure> {
         Reading::start(&self.places, &self.destination.id)
     }
 
@@ -1289,7 +1314,7 @@ impl Access {
         let history: History = files::read(&places.history())?;
         let before = Presence::load(&places, &id);
         let cancel = Cancel::default();
-        let _reading = self.reading();
+        let _reading = self.reading()?;
         let repository = self.open(&cancel)?;
         let snapshots = repository.snapshots(&cancel)?;
         let now = Timestamp::now();

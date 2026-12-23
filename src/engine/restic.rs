@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 
 /// The first version with the exit codes 10 and 11 and with JSON errors.
 pub const OLDEST: Version = Version(0, 17, 0);
+/// The first version that says in numbers how much room old copies take.
+pub const WEIGHS: Version = Version(0, 20, 0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(u32, u32, u32);

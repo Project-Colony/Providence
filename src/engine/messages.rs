@@ -77,6 +77,31 @@ pub enum DiffLine {
     Other,
 }
 
+/// A group of `restic forget`, for a rule.
+#[derive(Debug, Deserialize)]
+pub struct Thinned {
+    /// `null` when the rule keeps everything.
+    #[serde(default)]
+    pub remove: Option<Vec<Snapshot>>,
+}
+
+/// The answer of `restic prune`, before it does the work. Only its exit code tells how
+/// that ended. Versions before 0.20 answer in plain text.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "message_type", rename_all = "snake_case")]
+pub enum PruneLine {
+    Summary {
+        bytes: Pruned,
+    },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Pruned {
+    pub remove_total: u64,
+}
+
 /// An element of `restic find`: what one copy has under the path that was asked
 /// for. Copies without it are not listed.
 #[derive(Debug, Deserialize)]
@@ -156,6 +181,13 @@ impl Snapshot {
         self.id == number || self.original.as_deref() == Some(number)
     }
 
+    /// The numbers it has and had.
+    pub fn numbers(&self) -> impl Iterator<Item = &str> {
+        [Some(self.id.as_str()), self.original.as_deref()]
+            .into_iter()
+            .flatten()
+    }
+
     /// Was it made by Providence, and not by hand?
     pub fn is_ours(&self) -> bool {
         self.tags.iter().any(|tag| tag == TAG)
@@ -232,5 +264,22 @@ mod tests {
             .collect();
         assert_eq!(kinds, ["file", "dir", "dir"], "the newest copy first");
         assert_eq!(found[1].matches.len(), 2, "with what the folder holds");
+    }
+    /// What restic 0.20.0 answered about old copies.
+    #[test]
+    fn the_answers_about_old_copies_are_understood() {
+        let groups = include_str!("../../tests/data/restic-forget.json");
+        let groups: Vec<Thinned> = serde_json::from_str(groups).unwrap();
+        let removed: Vec<_> = groups
+            .iter()
+            .map(|one| one.remove.as_ref().map(Vec::len))
+            .collect();
+        assert_eq!(removed, [None, Some(1)], "`null` when nothing goes");
+
+        let prune = include_str!("../../tests/data/restic-prune.jsonl");
+        let PruneLine::Summary { bytes } = serde_json::from_str(prune).unwrap() else {
+            panic!("not the summary");
+        };
+        assert_eq!(bytes.remove_total, 6_001_913);
     }
 }

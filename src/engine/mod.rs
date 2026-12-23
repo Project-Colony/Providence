@@ -9,6 +9,7 @@
 pub mod bin;
 pub mod caches;
 pub mod catalogue;
+pub mod cleaning;
 pub mod difference;
 pub mod disk;
 pub mod due;

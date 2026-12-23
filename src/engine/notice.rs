@@ -167,6 +167,19 @@ pub fn for_room(destination: &Destination, days: Option<u32>) -> Option<Notice> 
     })
 }
 
+/// What to tell when the copies the user let go could not be removed. Nothing for what
+/// the next pass takes up again.
+pub fn for_room_not_made(destination: &Destination, outcome: &Outcome) -> Option<Notice> {
+    let Outcome::Failed(failure) = outcome else {
+        return None;
+    };
+    (!failure.is_wait()).then(|| Notice {
+        title: t_with("notice_not_cleaned", &[("name", &destination.name)]),
+        body: wording::sentence(failure),
+        urgent: false,
+    })
+}
+
 /// What to tell when a pass cannot do its work at all.
 pub fn for_trouble(failure: &Failure) -> Notice {
     Notice {

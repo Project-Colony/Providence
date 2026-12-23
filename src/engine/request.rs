@@ -150,10 +150,11 @@ pub fn take(places: &Places) -> io::Result<Asked> {
     Ok(asked)
 }
 
-const ALL: [Request; 4] = [
+const ALL: [Request; 5] = [
     Request::Do(Task::Copy),
     Request::Do(Task::RestoreTest),
     Request::Do(Task::ReadCheck),
+    Request::Do(Task::Cleaning),
     Request::CopyAndEject,
 ];
 
@@ -162,6 +163,7 @@ fn word(request: Request) -> &'static str {
         Request::Do(Task::Copy) => "copy",
         Request::Do(Task::RestoreTest) => "restore-test",
         Request::Do(Task::ReadCheck) => "read-check",
+        Request::Do(Task::Cleaning) => "make-room",
         Request::CopyAndEject => "eject",
     }
 }

@@ -67,9 +67,9 @@ impl App {
         }
         background::once(move || {
             for (access, copies, destination) in here {
-                let _reading = access.reading();
-                let opened = access.open(&cancel);
-                let found = opened.and_then(|repository| {
+                let reading = access.reading();
+                let opened = reading.and_then(|reading| Ok((reading, access.open(&cancel)?)));
+                let found = opened.and_then(|(_reading, repository)| {
                     let copies: Vec<&Snapshot> = copies.iter().collect();
                     let versions = repository.versions(&wanted, &copies, &cancel)?;
                     let newest = copies.last().map(|one| one.id.clone());

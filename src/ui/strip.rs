@@ -55,6 +55,13 @@ pub struct Strip<'a, Message> {
     words: Box<dyn Words + 'a>,
     on_choose: Box<dyn Fn(usize) -> Message + 'a>,
     on_ask: Option<Message>,
+    /// Sent when a day is pressed and the pointer has not moved to another one, or by
+    /// Enter, in the place of `on_ask`.
+    on_press: Option<Box<dyn Fn(usize) -> Message + 'a>>,
+    /// The days whose copies are to go, drawn as an outline.
+    hollow: Vec<bool>,
+    /// The days that never go, with a mark over them.
+    kept: Vec<bool>,
     /// The days that count, the others are pale. `None` when all of them do.
     lit: Option<Vec<bool>>,
     /// The names of the days give their place to something else.
@@ -90,6 +97,9 @@ impl<'a, Message> Strip<'a, Message> {
             words: Box::new(words),
             on_choose: Box::new(on_choose),
             on_ask: None,
+            on_press: None,
+            hollow: Vec::new(),
+            kept: Vec::new(),
             lit: None,
             has_labels: true,
             extra: 0.0,
@@ -107,6 +117,38 @@ impl<'a, Message> Strip<'a, Message> {
     pub fn on_ask(mut self, message: Message) -> Self {
         self.on_ask = Some(message);
         self
+    }
+
+    pub fn on_press_maybe(mut self, message: Option<impl Fn(usize) -> Message + 'a>) -> Self {
+        self.on_press = message.map(|message| Box::new(message) as Box<dyn Fn(usize) -> Message>);
+        self
+    }
+
+    pub fn hollow(mut self, days: Vec<bool>) -> Self {
+        self.hollow = days;
+        self
+    }
+
+    pub fn kept(mut self, days: Vec<bool>) -> Self {
+        self.kept = days;
+        self
+    }
+
+    /// The user wants to know more about the chosen day, or to change it. `pressed` is a
+    /// day that was pressed, and not only passed on the way.
+    fn ask(&self, pressed: Option<usize>, shell: &mut Shell<'_, Message>)
+    where
+        Message: Clone,
+    {
+        match (&self.on_press, &self.on_ask) {
+            (Some(press), _) => {
+                if let Some(day) = pressed {
+                    shell.publish(press(day));
+                }
+            }
+            (None, Some(ask)) => shell.publish(ask.clone()),
+            (None, None) => {}
+        }
     }
 
     pub fn lit(mut self, lit: Option<Vec<bool>>) -> Self {
@@ -274,6 +316,8 @@ struct State {
     /// Where the pointer drags the handle.
     drag: Option<f32>,
     sent: Option<usize>,
+    /// The day whose bar was pressed, until the pointer goes to another one.
+    pressed: Option<usize>,
     /// The day the handle rests on or goes to, and where it started.
     target: Option<usize>,
     from: f32,
@@ -390,6 +434,8 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Strip<'_, Message> {
                 if let Some(position) = over.filter(|position| position.y < places.labels)
                     && let Some(day) = self.nearest(&places, position.x)
                 {
+                    let is_on = (places.day_at(position.x) - day as f32).abs() <= 0.5;
+                    state.pressed = is_on.then_some(day);
                     state.drag = Some(position.x);
                     state.sent = Some(day);
                     shell.publish((self.on_choose)(day));
@@ -404,6 +450,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Strip<'_, Message> {
                     let day = self.nearest(&places, position.x);
                     if let Some(day) = day.filter(|_| day != state.sent) {
                         state.sent = Some(day);
+                        state.pressed = None;
                         shell.publish((self.on_choose)(day));
                     }
                     shell.capture_event();
@@ -433,9 +480,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Strip<'_, Message> {
                 state.from = state.handle(&places).unwrap_or(0.0);
                 state.drag = None;
                 state.left_at = state.now.map(|_| Instant::now());
-                if let Some(ask) = &self.on_ask {
-                    shell.publish(ask.clone());
-                }
+                self.ask(state.pressed.take(), shell);
                 shell.capture_event();
                 shell.request_redraw();
             }
@@ -445,10 +490,8 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Strip<'_, Message> {
                 repeat: false,
                 ..
             }) if state.focus.is_on() && modifiers.is_empty() && !shell.is_event_captured() => {
-                if let Some(ask) = &self.on_ask {
-                    shell.publish(ask.clone());
-                    shell.capture_event();
-                }
+                self.ask(self.chosen, shell);
+                shell.capture_event();
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
                 let hidden = self.days.len().saturating_sub(places.shown);
@@ -596,14 +639,25 @@ impl<Message> Strip<'_, Message> {
             // The shortest bar of the design is 16 for 58.
             let part = day.height.map_or(0.16, |height| 0.28 + 0.72 * height);
             let height = tallest * part * rise;
-            pen.quad(
-                Rectangle::new(
-                    Point::new(x, places.bars_bottom - height),
-                    Size::new(places.bar, height),
-                ),
-                color,
-                radius,
+            let bar = Rectangle::new(
+                Point::new(x, places.bars_bottom - height),
+                Size::new(places.bar, height),
             );
+            pen.quad(bar, color, radius);
+            let is = |days: &[bool]| days.get(index) == Some(&true);
+            if is(&self.hollow) {
+                let line = 1.7 * self.look.zoom();
+                let inside = bar.shrink(line);
+                pen.quad(inside, self.look.surface, (radius - line).max(0.0));
+            }
+            if is(&self.kept) {
+                let size = 5.0 * self.look.zoom();
+                let mark = Rectangle::new(
+                    Point::new(x + (places.bar - size) / 2.0, bar.y - 1.8 * size),
+                    Size::new(size, size),
+                );
+                pen.quad(mark, self.look.ink, size / 2.0);
+            }
         }
 
         if let (Some(part), Some(today)) = (self.growing, self.days.len().checked_sub(1))

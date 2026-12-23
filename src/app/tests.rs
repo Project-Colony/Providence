@@ -525,7 +525,7 @@ fn an_old_copy_knows_its_games_without_counting_them() {
             original: None,
             summary: None,
         };
-        app.home.set_snapshots("games", vec![snapshot]);
+        app.home.set_listed("games", vec![snapshot]);
         let games = app.games();
         assert_eq!((games.len(), games[0].name.as_str()), (1, "Portal"));
         assert_eq!(games[0].files, None, "nobody asked the repository yet");
@@ -715,7 +715,8 @@ fn the_buttons_of_a_disk_that_is_away_are_off() {
         };
         let all = stops(&["games", "blue"]);
         assert_eq!(all - stops(&["games"]), 3);
-        assert_eq!(all - stops(&[]), 6);
+        // Only one of the two has copies that could go.
+        assert_eq!(all - stops(&[]), 7);
     });
 }
 
@@ -1585,4 +1586,82 @@ mod with_restic {
             assert!(driver.find("The search is switched off").is_some());
         });
     }
+}
+
+/// The days that would go are hollow, a click on one keeps it, and nothing is written
+/// down before the button is pressed.
+#[test]
+fn old_copies_go_only_with_a_yes_and_a_click_keeps_a_day() {
+    use super::cleaning::Room;
+    use crate::engine::cleaning::Agreed;
+    with_globals(|| {
+        let folder = tempfile::tempdir().unwrap();
+        let places = Places::inside(folder.path().into());
+        let mut app = sample::old_copies(Room::Known(41_000_000_000));
+        app.settings().unwrap().save(&places).unwrap();
+        let history = app.status().unwrap().history.clone();
+        history.save(&places).unwrap();
+        app.places = Some(places.clone());
+        let mut driver = Driver::new(app, DESIGN);
+        let going = |driver: &Driver| driver.app.home.cleaning.as_ref().unwrap().going.len();
+        let hollow = |driver: &Driver| {
+            let days = driver.app.hollow_days();
+            days.into_iter().filter(|is| *is).count()
+        };
+        let all = going(&driver);
+        assert_eq!(hollow(&driver), all);
+        assert!(driver.find(&format!("Remove {all} copies")).is_some());
+
+        // A full bar is only looked at.
+        driver.click(Point::new(150.0, 460.0));
+        assert_eq!(going(&driver), all);
+        // Passing over many bars keeps none of them.
+        driver.point_at(Point::new(65.0, 470.0));
+        driver.press(true);
+        for x in [100.0, 150.0, 200.0] {
+            driver.point_at(Point::new(x, 470.0));
+        }
+        driver.press(false);
+        assert_eq!(going(&driver), all);
+        assert!(Settings::load(&places).unwrap().kept_days.is_empty());
+        // From here on the window reads the clock of this computer.
+        driver.click(Point::new(65.0, 470.0));
+        assert_eq!(going(&driver), all - 1);
+        assert_eq!(Settings::load(&places).unwrap().kept_days.len(), 1);
+        let marked = |driver: &Driver| driver.app.kept_days().iter().position(|is| *is);
+        let bar = marked(&driver).unwrap();
+        // The same day again: it may go after all.
+        driver.send(CleaningMessage::Press(bar));
+        assert_eq!((going(&driver), marked(&driver)), (all, None));
+
+        // Letters start no search here, and the room must be known first.
+        driver.key_with(Key::Character("a".into()), Modifiers::empty(), Some("a"));
+        assert!(driver.app.home.search.is_none());
+        driver.send(CleaningMessage::Agree);
+        assert_eq!(Agreed::load(&places, "games"), None);
+        let cleaning = driver.app.home.cleaning.as_ref().unwrap();
+        let numbers = cleaning.going.iter().map(|one| one.id.clone()).collect();
+        driver.send(CleaningMessage::Weighed(numbers, Ok(41_000_000_000)));
+        driver.click_on("Remove");
+        let agreed = Agreed::load(&places, "games").unwrap();
+        assert_eq!(agreed.copies.len(), all);
+        assert!(agreed.due > agreed.at);
+        assert!(driver.app.home.cleaning.is_none());
+        // The banner says it until the day comes, and the bars show it.
+        assert!(
+            driver
+                .find(&format!("Jeux: {all} copies to be removed"))
+                .is_some()
+        );
+        assert_eq!(hollow(&driver), all);
+        driver.click_on("Cancel");
+        assert_eq!(Agreed::load(&places, "games"), None);
+        assert_eq!(hollow(&driver), 0);
+
+        // Escape is a no.
+        driver.app = sample::old_copies(Room::Known(1));
+        driver.redraw();
+        driver.key(Named::Escape);
+        assert!(driver.app.home.cleaning.is_none());
+    });
 }

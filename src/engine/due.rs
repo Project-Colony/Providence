@@ -66,6 +66,17 @@ pub fn days_since(then: Timestamp, now: &ZonedDateTime) -> i32 {
     now.date().duration_since(then).as_hours().div_euclid(24) as i32
 }
 
+/// Was the clock wrong when this copy was made, or is it now?
+pub fn is_clock_wrong(copy: Timestamp, now: &ZonedDateTime) -> bool {
+    is_past_a_day(days_since(copy, now))
+}
+
+/// A traveller may gain a day. Beyond that the clock was wrong, and nobody can tell
+/// how old the last copy is.
+fn is_past_a_day(days: i32) -> bool {
+    days < -1
+}
+
 /// Is a copy due, provided the disk is there? Once a day for both kinds: a
 /// removable disk is copied as soon as it is plugged in. Sooner when one of the
 /// `folders` a copy would hold now is not in the last one. A last copy in the
@@ -124,7 +135,7 @@ fn not_copied(destination: &Destination, history: &History, folders: &[String]) 
 /// next day, not the next hour: it reads a lot.
 pub fn check_is_due(task: Task, destination: &str, history: &History, now: &ZonedDateTime) -> bool {
     let every = match task {
-        Task::Copy => return false,
+        Task::Copy | Task::Cleaning => return false,
         Task::RestoreTest => RESTORE_TEST_EVERY,
         Task::ReadCheck => READ_CHECK_EVERY,
     };
@@ -227,10 +238,7 @@ pub fn verdict(
     }
 
     let every = destination.disk.every();
-    // A traveller may gain a day. Beyond that the clock was wrong, and nobody
-    // can tell how old the last copy is.
-    let clock_went_back = days < -1;
-    let state = if clock_went_back || days >= destination.disk.late_after() {
+    let state = if is_past_a_day(days) || days >= destination.disk.late_after() {
         State::Late
     } else if last_copy.is_none()
         || !not_copied.is_empty()

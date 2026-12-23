@@ -54,6 +54,8 @@ pub enum Failure {
     NotAllowed {
         folder: String,
     },
+    /// Making room would have removed every copy there is.
+    NothingWouldStay,
     /// None of the chosen folders exists.
     NothingToCopy,
     /// Files came back different from what they are on this computer. Only in

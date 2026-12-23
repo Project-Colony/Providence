@@ -1,6 +1,7 @@
 //! The window: its state, and what each message does. The drawing is in
 //! [`crate::view`].
 
+pub mod cleaning;
 pub mod copies;
 pub mod day;
 #[cfg(test)]
@@ -46,6 +47,7 @@ use crate::preferences::{self, Language, Prefs};
 use crate::ui::focus;
 use crate::wording::state::Mood;
 use crate::{single_instance, view, wording};
+use cleaning::CleaningMessage;
 use colony_ui::preferences::Change;
 use colony_ui::theme::{active_palette, effective_accent};
 use copies::{Copies, CopiesMessage};
@@ -308,6 +310,7 @@ pub enum Message {
     Preference(Change),
     Language(Language),
     Copies(CopiesMessage),
+    Cleaning(CleaningMessage),
 
     Read(Result<Box<Status>, Failure>, Box<Around>),
     /// Every minute: the time passes, and the timer works on its own.
@@ -450,6 +453,7 @@ impl App {
                 self.save_preferences();
             }
             Message::Copies(message) => return self.update_copies(message),
+            Message::Cleaning(message) => return self.update_cleaning(message),
             Message::Read(result, around) => {
                 let before = std::mem::replace(&mut self.around, *around);
                 let followed = self.follow(result, before.here.as_ref());
@@ -465,7 +469,18 @@ impl App {
             Message::Home(message) => return self.update_home(message),
             Message::Outside(message) => return self.update_outside(message),
             Message::Shortcut(message) => {
+                // The question about old copies stands where the folders were.
+                let is_free = self.home.cleaning.is_none()
+                    || matches!(
+                        message,
+                        HomeMessage::Step(_)
+                            | HomeMessage::Month(_)
+                            | HomeMessage::First
+                            | HomeMessage::Last
+                            | HomeMessage::Panel(_)
+                    );
                 let is_on_screen = matches!(self.page, Page::Home)
+                    && is_free
                     && !self.preferences_open
                     && match self.home.panel {
                         Panel::None => true,
@@ -525,7 +540,7 @@ impl App {
     /// letter of a word.
     fn type_on_screen(&mut self, text: String) -> Task<Message> {
         const MOMENT: Duration = Duration::from_millis(1200);
-        if !self.is_home() {
+        if !self.is_home() || self.home.cleaning.is_some() {
             return Task::none();
         }
         let held = self.home.held_letter.take();
@@ -569,6 +584,8 @@ impl App {
             self.sheet = None;
             self.practice = None;
             Task::none()
+        } else if self.home.cleaning.is_some() {
+            self.leave_cleaning()
         } else if self.home.is_inside() {
             self.update(HomeMessage::Up.into())
         } else {

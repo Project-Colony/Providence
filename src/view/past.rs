@@ -1,7 +1,8 @@
 //! The timeline of the main screen.
 
-use super::day;
 use super::pieces::{self, Weight, words};
+use super::{cleaning, day};
+use crate::app::cleaning::CleaningMessage;
 use crate::app::day::DayMessage;
 use crate::app::home::HomeMessage;
 use crate::app::past::Past;
@@ -79,7 +80,11 @@ pub fn view<'a>(
     let strip = strip(app, look, side, extra);
     // Under the names of the days if there is room, or in their place.
     let (labels, below) = strip.labels_at();
-    let line = day::line(app, look, room).map(|line| {
+    let line = match &app.home.cleaning {
+        Some(cleaning) => cleaning::hint(app, look, cleaning),
+        None => day::line(app, look, room),
+    };
+    let line = line.map(|line| {
         let has_room = below + day::height(look) + look.gap(MARGIN) <= height;
         let top = if has_room { below } else { labels };
         (has_room, container(line).padding(Padding::ZERO.top(top)))
@@ -127,11 +132,17 @@ fn strip<'a>(app: &'a App, look: &Look, side: f32, extra: f32) -> Strip<'a, Mess
             .and_then(|_| app.shown())
             .map(|one| one.name.as_str()),
         trace: app.home.trace.as_ref(),
+        kept: app.kept_days(),
     };
     Strip::new(look, &past.bars, chosen, days, |day| {
         HomeMessage::Day(day).into()
     })
     .on_ask(DayMessage::Ask.into())
+    .on_press_maybe(
+        (app.home.cleaning.is_some()).then_some(|day| CleaningMessage::Press(day).into()),
+    )
+    .hollow(app.hollow_days())
+    .kept(app.kept_days())
     .lit(app.lit_days())
     .growing(growing)
     .extra(extra)
@@ -146,6 +157,8 @@ struct Days<'a> {
     disk: Option<&'a str>,
     /// The bars are about the versions of this file.
     trace: Option<&'a Trace>,
+    /// The days that never go, by bar.
+    kept: Vec<bool>,
 }
 
 impl Days<'_> {
@@ -229,7 +242,10 @@ impl Words for Days<'_> {
             ),
             None => count("files_changed", what.changed_files()),
         });
-        let words: Vec<_> = self.problem(day).into_iter().chain(changed).collect();
+        let is_kept = self.kept.get(day) == Some(&true);
+        let kept = is_kept.then(|| t("day_kept").to_string());
+        let words = self.problem(day).into_iter().chain(changed).chain(kept);
+        let words: Vec<_> = words.collect();
         if words.is_empty() {
             return name;
         }

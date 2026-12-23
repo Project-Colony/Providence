@@ -1,6 +1,7 @@
 //! The button on the right of the folders, which is also the progress of a restore
 //! and the way to its result, and the words under it.
 
+use super::cleaning;
 use super::folders::{button_width, has_lost_all};
 use super::pieces::{self, LINK, Weight, words};
 use crate::app::day::{DayMessage, Weight as Weighed};
@@ -27,6 +28,7 @@ use iced::{Element, Length, Padding, Point};
 pub fn below_when_narrow(app: &App, look: &Look, room: f32) -> f32 {
     let lines = match app.home.rescue {
         // It must be read before anything else.
+        _ if app.home.cleaning.is_some() => 5.0,
         Rescue::Unsure(_) => 4.0,
         _ if fits_on_a_line(look, room) => 2.0,
         _ => 3.0,
@@ -50,18 +52,35 @@ const TIGHT: Padding = Padding {
     ..LINK
 };
 
+/// A button and the words under it.
+pub type Under<'a> = (Element<'a, Message>, Column<'a, Message>);
+
 /// `narrow` is the width of a window too narrow to have it beside the folders.
 pub fn button<'a>(app: &App, look: &Look, narrow: Option<f32>) -> Element<'a, Message> {
     let width = match narrow {
         Some(_) => Length::Fill,
         None => Length::Fixed(button_width(look)),
     };
+    let (button, below) = match &app.home.cleaning {
+        Some(one) => cleaning::button(look, one, width),
+        None => of_rescue(app, look, narrow, width),
+    };
+    let below = container(below.align_x(Horizontal::Center)).center_x(width);
+    // The words under the button stand at the same height, link or not.
+    let below = below.height(match narrow {
+        Some(room) => Length::Fixed(below_when_narrow(app, look, room)),
+        None => Length::Shrink,
+    });
+    column![button, below].spacing(look.gap(6.5)).into()
+}
+
+fn of_rescue<'a>(app: &App, look: &Look, narrow: Option<f32>, width: Length) -> Under<'a> {
     let stop = || {
         let stop = link(look, t("stop").to_string(), HomeMessage::StopRescue.into());
         column![stop].align_x(Horizontal::Center)
     };
     let gauge = |key: &str, part| gauge(look, t(key).to_string(), part, width);
-    let (button, below): (Element<'a, Message>, Column<'a, Message>) = match &app.home.rescue {
+    match &app.home.rescue {
         Rescue::Counting(_) => (gauge("rescue_counts", 0.0), stop()),
         // restic reaches the end before it reads the files again.
         Rescue::Running(amount, _) if amount.part >= 1.0 => (gauge("rescue_checks", 1.0), stop()),
@@ -117,14 +136,7 @@ pub fn button<'a>(app: &App, look: &Look, narrow: Option<f32>) -> Element<'a, Me
             };
             (pieces::with_tip(look, button, "Ctrl+R".to_string()), below)
         }
-    };
-    let below = container(below.align_x(Horizontal::Center)).center_x(width);
-    // The words under the button stand at the same height, link or not.
-    let below = below.height(match narrow {
-        Some(room) => Length::Fixed(below_when_narrow(app, look, room)),
-        None => Length::Shrink,
-    });
-    column![button, below].spacing(look.gap(6.5)).into()
+    }
 }
 
 /// The second word: what the button says and does, what it means, and the way out.
@@ -170,7 +182,7 @@ fn in_doubt(app: &App, look: &Look, doubt: &Doubt) -> (String, Message, String, 
     }
 }
 
-fn link<'a>(look: &Look, label: String, message: Message) -> Press<'a, Message> {
+pub fn link<'a>(look: &Look, label: String, message: Message) -> Press<'a, Message> {
     let muted = look.text_in(look.muted, look.ground);
     pieces::link(look, label, 12, muted, Some(message)).padding(TIGHT)
 }
@@ -299,7 +311,7 @@ fn new_folder<'a>(app: &App, look: &Look, is_on: bool) -> Element<'a, Message> {
 }
 
 /// One of two choices: a small ring, full when it is the one.
-fn option<'a>(look: &Look, label: String, is_on: bool, message: Message) -> Press<'a, Message> {
+pub fn option<'a>(look: &Look, label: String, is_on: bool, message: Message) -> Press<'a, Message> {
     let look = *look;
     let color = if is_on {
         look.text_in(look.heading, look.ground)

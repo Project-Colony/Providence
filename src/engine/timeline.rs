@@ -1,6 +1,6 @@
 //! The past, day by day, for the bars of the timeline.
 
-use super::history::{Drop, History, Outcome};
+use super::history::{Drop, History, Outcome, Task};
 use super::messages::Snapshot;
 use super::presence::Gone;
 use super::upheaval::Upheaval;
@@ -192,7 +192,8 @@ fn add(days: &mut BTreeMap<Date, Day>, history: &History, source: &Source<'_>, z
                             .collect(),
                     });
             }
-            Outcome::Failed(failure) if !failure.is_wait() => {
+            // Room that could not be made is no day without a copy.
+            Outcome::Failed(failure) if !failure.is_wait() && entry.task != Task::Cleaning => {
                 days.entry(date(entry.ended)).or_default().failed = true;
             }
             _ => {}
@@ -263,6 +264,7 @@ mod tests {
         .unwrap();
 
         let gone = Gone {
+            by_us: false,
             snapshot: "z".into(),
             made: "2026-10-01T10:00:00Z".parse().unwrap(),
             noticed: "2026-12-13T10:00:00Z".parse().unwrap(),

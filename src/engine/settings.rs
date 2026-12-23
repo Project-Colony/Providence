@@ -7,7 +7,9 @@ use super::places::Places;
 use super::practice::Practice;
 use super::unread::AcceptedGroup;
 use super::volume::Volume;
-use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -42,6 +44,8 @@ pub struct Settings {
     pub accepted_changes: BTreeMap<String, Timestamp>,
     /// The copies the user knows are gone from their disk, by number.
     pub known_gone: BTreeSet<String>,
+    /// The days whose copies never go, at any destination.
+    pub kept_days: Vec<KeptDay>,
     pub destinations: Vec<Destination>,
     /// The restic program, when it is not the one Providence finds.
     pub restic: Option<PathBuf>,
@@ -66,11 +70,37 @@ impl Default for Settings {
             accepted_unread_groups: Vec::new(),
             accepted_changes: BTreeMap::new(),
             known_gone: BTreeSet::new(),
+            kept_days: Vec::new(),
             destinations: Vec::new(),
             restic: None,
             search: true,
             automatic: true,
         }
+    }
+}
+
+/// A day of the user, from midnight to midnight where they were. A date alone would
+/// be another day in another time zone, and let a copy go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptDay {
+    pub from: Timestamp,
+    pub to: Timestamp,
+}
+
+impl KeptDay {
+    pub fn new(date: Date, zone: &TimeZone) -> Self {
+        let midnight = |date: Date| {
+            let start = date.to_zoned_datetime(zone.clone());
+            start.map_or(Timestamp::UNIX_EPOCH, |start| start.timestamp())
+        };
+        Self {
+            from: midnight(date),
+            to: midnight(date.saturating_add(1.day())),
+        }
+    }
+
+    pub fn holds(&self, at: Timestamp) -> bool {
+        (self.from..self.to).contains(&at)
     }
 }
 

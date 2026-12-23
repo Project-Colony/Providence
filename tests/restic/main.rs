@@ -6,6 +6,7 @@
 #![cfg(target_os = "linux")]
 
 mod answers;
+mod cleaning;
 mod disks;
 mod games;
 mod past;

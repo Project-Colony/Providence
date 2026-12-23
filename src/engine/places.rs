@@ -78,6 +78,14 @@ impl Places {
         self.data.join("seen").join(format!("{destination}.json"))
     }
 
+    /// The copies the user agreed to remove from a destination:
+    /// [`crate::engine::cleaning::Agreed`].
+    pub fn cleaning(&self, destination: &str) -> PathBuf {
+        self.data
+            .join("cleaning")
+            .join(format!("{destination}.json"))
+    }
+
     /// Its date is the last time the user heard that a pass cannot work.
     pub fn trouble(&self) -> PathBuf {
         self.data.join("trouble")

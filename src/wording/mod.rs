@@ -4,6 +4,7 @@ pub mod amount;
 pub mod date;
 pub mod state;
 
+use crate::engine::cleaning::Obstacle;
 use crate::engine::failure::Failure;
 use crate::engine::places::SETTINGS_FILE;
 use crate::engine::restic::OLDEST;
@@ -71,6 +72,7 @@ pub fn explain(failure: &Failure) -> Explanation {
             detail = cfg!(unix).then(|| ownership_command(folder));
             ("failure_not_allowed", "failure_not_allowed_todo")
         }
+        Failure::NothingWouldStay => ("failure_would_empty", "failure_would_empty_todo"),
         Failure::NothingToCopy => ("failure_no_folder", "failure_no_folder_todo"),
         Failure::Different { files } => {
             detail = Some(files.join("\n"));
@@ -166,6 +168,22 @@ pub fn refusal(refusal: &Refusal) -> &'static str {
         Refusal::AlreadyCopied => "refusal_copied",
         Refusal::NotARule => "exclusion_refused",
         Refusal::HoldsAChosenFolder => "refusal_chosen_inside",
+    })
+}
+
+/// Why no copy may go from a disk now.
+pub fn obstacle(obstacle: Obstacle) -> &'static str {
+    t(match obstacle {
+        Obstacle::Gone => "obstacle_gone",
+        Obstacle::Drop => "obstacle_drop",
+        Obstacle::Upheaval => "obstacle_upheaval",
+        Obstacle::Different => "obstacle_different",
+        Obstacle::NoCopy => "obstacle_no_copy",
+        Obstacle::CopyFailed => "obstacle_copy",
+        Obstacle::TestFailed => "obstacle_test",
+        Obstacle::CheckFailed => "obstacle_check",
+        Obstacle::CheckIsOld => "obstacle_old_check",
+        Obstacle::Clock => "obstacle_clock",
     })
 }
 

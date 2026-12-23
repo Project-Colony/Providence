@@ -332,7 +332,7 @@ impl App {
         day.asking = Some(cancel.clone());
         let after = number.clone();
         background::run(move |progress| {
-            let _reading = access.reading();
+            let _reading = access.reading()?;
             let repository = access.open(&cancel)?;
             let mut altered = repository.difference(&before.id, &after, &cancel)?;
             // The names are worth showing at once. The sizes need another list.
@@ -447,7 +447,7 @@ impl App {
             return Task::none();
         };
         background::once(move || {
-            let _reading = access.reading();
+            let _reading = access.reading()?;
             let counts = access.open(&cancel)?.count(&snapshot, &paths, &cancel)?;
             Ok(counts.iter().map(|one| one.files).sum())
         })

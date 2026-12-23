@@ -1,14 +1,18 @@
 //! One restic repository: what Providence asks of it, as plain functions.
 //!
-//! Nothing here deletes a copy, repairs a repository or creates one during a
-//! scheduled pass.
+//! Nothing here repairs a repository or creates one during a scheduled pass. Copies are
+//! deleted by [`Repository::forget`] and [`Repository::prune`] alone, which only
+//! [`super::run`] calls, for the copies the user agreed to: see [`super::cleaning`].
 
 use super::caches::{self, Wishes};
+use super::disk::{self, Space};
 use super::exclusion::{below_each, escape, literal};
 use super::failure::Failure;
 use super::files;
 use super::history::{Copy, FolderCount};
-use super::messages::{BackupLine, Config, DiffLine, ListLine, RestoreLine, Snapshot, TAG};
+use super::messages::{
+    BackupLine, Config, DiffLine, ListLine, PruneLine, RestoreLine, Snapshot, TAG, Thinned,
+};
 use super::password::Password;
 use super::places::SETTINGS_FILE;
 use super::progress::Amount;
@@ -67,6 +71,11 @@ pub fn is_present(address: &Path) -> bool {
 }
 
 impl Repository {
+    /// The room on the disk it is on.
+    pub fn space(&self) -> Option<Space> {
+        disk::space(&self.address)
+    }
+
     /// Creates the repository.
     pub fn create(&self, cancel: &Cancel) -> Result<(), Failure> {
         self.run(["init"], cancel, |_| {})?.check()
@@ -256,6 +265,7 @@ impl Repository {
             drops: Vec::new(),
             upheavals: Vec::new(),
             wishes: Some(Box::new(Wishes::of(settings))),
+            removed: false,
         })
     }
 
@@ -473,6 +483,97 @@ impl Repository {
             }) => Err(Failure::Damaged { detail }),
             result => result,
         }
+    }
+
+    /// The copies a rule lets go, by number, among those Providence made on the computer
+    /// `host`: everything stays for 30 days, then one copy a week for a year, then one a
+    /// month for ever. Removes nothing.
+    pub fn thin(&self, host: &str, cancel: &Cancel) -> Result<HashSet<String>, Failure> {
+        const RULE: [&str; 6] = [
+            "--keep-within=30d",
+            "--keep-within-weekly=1y",
+            "--keep-monthly=unlimited",
+            "--group-by=host,tags",
+            "--dry-run",
+            "--no-lock",
+        ];
+        let (host, tag) = (format!("--host={host}"), format!("--tag={TAG}"));
+        let arguments = ["forget", &host, &tag].into_iter().chain(RULE);
+        let mut json = String::new();
+        self.run(arguments, cancel, |line| {
+            if !json.is_empty() || is_json(line) {
+                json.push_str(line);
+            }
+        })?
+        .check()?;
+        // Not a word when there is no such copy.
+        if json.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let groups: Vec<Thinned> = serde_json::from_str(&json).map_err(unreadable)?;
+        let removed = groups.into_iter().filter_map(|group| group.remove);
+        Ok(removed.flatten().map(|one| one.id).collect())
+    }
+
+    /// How many bytes would be free without these copies, and without what copies that
+    /// were cut short left behind. Removes nothing. Needs restic [`super::restic::WEIGHS`].
+    ///
+    /// shortcut: Windows refuses more than about 480 copies on one command line. Ask in
+    /// several times when someone has that many there.
+    pub fn weigh(&self, copies: &[String], tight: bool, cancel: &Cancel) -> Result<u64, Failure> {
+        let mut arguments = Vec::new();
+        if !copies.is_empty() {
+            arguments.push("forget");
+            arguments.extend(copies.iter().map(String::as_str));
+            arguments.push("--prune");
+        } else {
+            arguments.push("prune");
+        }
+        arguments.extend(["--dry-run", "--no-lock"]);
+        let freed = self.freed(&arguments, tight, cancel)?;
+        freed.ok_or_else(|| Failure::Restic {
+            code: Some(0),
+            detail: "no summary".into(),
+        })
+    }
+
+    /// Removes these copies from the list, by their full numbers. The room they take is
+    /// free after [`Self::prune`]. restic would remove all there are without a word: the
+    /// caller makes sure that some stay.
+    pub fn forget(&self, copies: &[String], cancel: &Cancel) -> Result<(), Failure> {
+        /// More than this, and the command line could become too long.
+        const NAMED: usize = 100;
+        for some in copies.chunks(NAMED) {
+            let numbers = some.iter().map(String::as_str);
+            let arguments: Vec<&str> = ["forget"].into_iter().chain(numbers).collect();
+            self.run_unlocking(&arguments, cancel, |_| {})?.check()?;
+        }
+        Ok(())
+    }
+
+    /// Frees the room of whatever no copy needs, and gives back how much that is when
+    /// restic says it. `tight` is for a disk without room to rewrite anything.
+    pub fn prune(&self, tight: bool, cancel: &Cancel) -> Result<Option<u64>, Failure> {
+        self.freed(&["prune"], tight, cancel)
+    }
+
+    /// The answer comes before the work. The exit code alone says that it was done.
+    fn freed(
+        &self,
+        arguments: &[&str],
+        tight: bool,
+        cancel: &Cancel,
+    ) -> Result<Option<u64>, Failure> {
+        let no_room = ["--max-repack-size", "0"].iter().filter(|_| tight);
+        let arguments: Vec<&str> = arguments.iter().chain(no_room).copied().collect();
+        let mut freed = None;
+        self.run_unlocking(&arguments, cancel, |line| {
+            if let Ok(PruneLine::Summary { bytes }) = serde_json::from_str(line) {
+                freed = Some(bytes.remove_total);
+            }
+        })?
+        .check()?;
+        Ok(freed)
     }
 
     /// Runs a command that prints a single JSON document.

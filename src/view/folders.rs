@@ -2,7 +2,8 @@
 //! what is ticked.
 
 use super::pieces::{self, LINK, Weight, words};
-use super::{outside, rescue, search, trace};
+use super::{cleaning, outside, rescue, search, trace};
+use crate::app::cleaning::Cleaning;
 use crate::app::day::{DayMessage, Sifted};
 use crate::app::home::{HomeMessage, Listing, Root};
 use crate::app::search::Search;
@@ -29,6 +30,8 @@ use std::path::Path;
 
 /// What the cards are about.
 enum Shown<'a> {
+    /// What would go from a disk to make room: words, and no cards.
+    Cleaning(&'a Cleaning),
     /// One file and its versions, which have no cards.
     Trace(&'a Trace),
     Search(&'a Search),
@@ -43,6 +46,9 @@ enum Shown<'a> {
 }
 
 fn shown(app: &App) -> Shown<'_> {
+    if let Some(cleaning) = &app.home.cleaning {
+        return Shown::Cleaning(cleaning);
+    }
     if let Some(trace) = &app.home.trace {
         return Shown::Trace(trace);
     }
@@ -213,7 +219,7 @@ fn count_of_cards(app: &App) -> usize {
         }
     };
     match shown(app) {
-        Shown::Trace(_) => 1,
+        Shown::Trace(_) | Shown::Cleaning(_) => 1,
         Shown::Search(_) => in_pages(app.results().len()).max(1),
         Shown::Sifted(cards) => in_pages(cards.len()).max(1),
         Shown::Games => app.games().len(),
@@ -233,7 +239,7 @@ fn count_of_cards(app: &App) -> usize {
 /// Are there cards, or words in their place?
 fn has_cards(app: &App) -> bool {
     match shown(app) {
-        Shown::Trace(_) => false,
+        Shown::Trace(_) | Shown::Cleaning(_) => false,
         Shown::Search(_) => !app.results().is_empty(),
         Shown::Sifted(cards) => !cards.is_empty(),
         Shown::Games => true,
@@ -251,7 +257,9 @@ fn hidden_ticks(app: &App, plan: &Plan) -> usize {
         paths.skip(shown_cards).filter(is_ticked).count()
     };
     match shown(app) {
-        Shown::Trace(_) | Shown::Folder(None | Some(Listing::Loading | Listing::Failed(_))) => 0,
+        Shown::Cleaning(_)
+        | Shown::Trace(_)
+        | Shown::Folder(None | Some(Listing::Loading | Listing::Failed(_))) => 0,
         Shown::Search(_) => below(&mut app.results().iter().map(|one| one.path.as_str())),
         Shown::Sifted(cards) => below(&mut cards.iter().map(|one| one.path.as_str())),
         Shown::Games => below(&mut app.games().iter().map(|one| one.path.as_str())),
@@ -431,6 +439,9 @@ fn title<'a>(app: &'a App, look: &Look, room: f32) -> Element<'a, Message> {
             .padding(Padding::ZERO.top(LINK.top).bottom(LINK.bottom))
             .into()
     };
+    if let Shown::Cleaning(cleaning) = shown(app) {
+        return plain(cleaning::title(app, cleaning));
+    }
     let mut trail = app.trail();
     let trace = app.home.trace.as_ref();
     if let Some(trace) = trace {
@@ -526,6 +537,7 @@ fn sifted_title(change: Change, when: &str) -> String {
 
 fn cards<'a>(app: &'a App, look: &Look, outside_at: Option<usize>) -> Element<'a, Message> {
     match shown(app) {
+        Shown::Cleaning(cleaning) => return cleaning::text(app, look, cleaning),
         Shown::Trace(trace) => return trace::view(app, look, trace),
         Shown::Search(search) => return search::results(app, look, search),
         Shown::Sifted(cards) => return sifted(app, look, cards),

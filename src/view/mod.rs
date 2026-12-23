@@ -1,6 +1,7 @@
 //! What the window shows, as functions of [`App`].
 
 mod banner;
+mod cleaning;
 mod day;
 mod disks;
 pub mod folders;

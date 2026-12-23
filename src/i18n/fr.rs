@@ -629,7 +629,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "failure_busy_todo",
         "Rien à faire. Nouvel essai dans l’heure.",
     ),
-    ("here_busy", "Attendez qu’il ait fini, puis réessayez."),
+    ("here_busy", "Attendez que ce soit fini, puis réessayez."),
     ("failure_stopped", "Vous l’avez arrêté."),
     (
         "failure_stopped_todo",
@@ -684,7 +684,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("failure_full", "Le disque est plein."),
     (
         "failure_full_todo",
-        "Faites de la place, ou choisissez un disque plus grand. Les copies déjà faites sont intactes.",
+        "Faites de la place depuis les dates et les contrôles de ce disque, ou choisissez-en un plus grand. Les copies déjà faites sont intactes.",
     ),
     (
         "here_full",
@@ -849,7 +849,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("gone_between", "faites entre le {from} et le {to}"),
     (
         "gone_todo",
-        "Providence n’efface aucune copie. Si vous ne les avez pas retirées vous-même, un autre programme a touché à ce disque\u{a0}: faites une copie ailleurs.",
+        "Providence ne les a pas retirées. Si vous non plus, un autre programme a touché à ce disque\u{a0}: faites une copie ailleurs.",
     ),
     ("gone_accept", "C’est voulu"),
     (
@@ -957,7 +957,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "notice_room_todo",
-        "Prévoyez un disque plus grand ou un deuxième. Les copies déjà faites restent.",
+        "Ouvrez Providence pour retirer d’anciennes copies, ou prévoyez un disque plus grand ou un deuxième.",
     ),
     (
         "failure_no_reserve",
@@ -965,7 +965,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "failure_no_reserve_todo",
-        "Providence en laisse {reserve} libres, sinon le disque serait plein au point de ne plus pouvoir être nettoyé. Faites de la place, ou ajoutez un disque.",
+        "Providence en laisse {reserve} libres, sinon le disque serait plein au point de ne plus pouvoir être nettoyé. Faites de la place depuis les dates et les contrôles de ce disque, ou ajoutez-en un autre.",
     ),
     ("state_none_left", "Il n’en reste aucune."),
     (
@@ -1741,4 +1741,155 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "sur la poignée\u{a0}: ce que cette copie a changé",
     ),
     ("keys_undo", "annuler la dernière remise en place"),
+    // Making room
+    ("make_room", "Faire de la place"),
+    (
+        "make_room_what",
+        "Montre quelles anciennes copies pourraient partir. Rien n’est retiré avant votre accord.",
+    ),
+    (
+        "make_room_already",
+        "Vous en avez déjà accepté. Le bandeau dit quand.",
+    ),
+    ("cleaning_title", "De la place sur {name}"),
+    (
+        "cleaning_reads",
+        "Recherche des copies qui pourraient partir",
+    ),
+    (
+        "cleaning_goes_one",
+        "La barre creuse est la copie qui partirait, celle du {day}.",
+    ),
+    (
+        "cleaning_goes_many",
+        "Les barres creuses sont les copies qui partiraient, du {from} au {to}.",
+    ),
+    ("cleaning_nothing_goes", "Aucune copie ne partirait."),
+    (
+        "cleaning_rule",
+        "Toutes les copies des 30 derniers jours restent. Avant, il en reste une par semaine pendant un an, puis une par mois pour toujours.",
+    ),
+    (
+        "cleaning_rule_keeps",
+        "La plus ancienne reste toujours, comme la dernière à qui il ne manque aucun fichier, la dernière d’un dossier que vous ne copiez plus, et les jours que vous gardez.",
+    ),
+    ("cleaning_go_one", "Retirer {n} copie"),
+    ("cleaning_go_many", "Retirer {n} copies"),
+    ("cleaning_leftovers", "Libérer la place"),
+    ("cleaning_weighs", "calcul de la place"),
+    ("cleaning_gives", "{size} de place en plus"),
+    ("cleaning_no_room", "il n’y a rien à retirer"),
+    ("cleaning_later", "dans sept jours"),
+    ("cleaning_at_once", "tout de suite"),
+    ("cleaning_never", "Ne rien retirer"),
+    (
+        "cleaning_hint",
+        "Cliquez sur une barre creuse pour garder ce jour.",
+    ),
+    (
+        "cleaning_hint_none",
+        "Les jours avec un point sont ceux que vous gardez pour toujours.",
+    ),
+    ("cleaning_withdrawn", "Aucune copie ne sera retirée."),
+    (
+        "cleaning_agreed",
+        "{copies} à retirer {when}, {size} de place en plus",
+    ),
+    (
+        "cleaning_soon",
+        "{copies} à retirer au prochain passage, {size} de place en plus",
+    ),
+    (
+        "cleaning_held",
+        "{copies} à retirer, une fois réglé ce que disent les contrôles",
+    ),
+    (
+        "cleaning_goes_on",
+        "les anciennes copies sont parties, et le prochain passage finit de faire la place",
+    ),
+    ("cleaning_hurry", "Le faire maintenant"),
+    ("copies_one", "{n} copie"),
+    ("copies_many", "{n} copies"),
+    ("cleaned_one", "{n} copie retirée"),
+    ("cleaned_many", "{n} copies retirées"),
+    ("room_made", "{size} libérés {when}"),
+    ("word_cleaning", "Ménage en cours"),
+    ("running_cleaning", "Ménage des anciennes copies"),
+    (
+        "running_cleaning_what",
+        "Le disque retrouve la place des copies que vous retirez.",
+    ),
+    ("day_keep", "Garder pour toujours"),
+    ("day_keep_not", "Ne plus garder pour toujours"),
+    (
+        "day_keep_what",
+        "Les copies de ce jour restent quand on en retire d’anciennes pour faire de la place.",
+    ),
+    ("day_kept", "gardé pour toujours"),
+    (
+        "obstacle_gone",
+        "Des copies ont disparu de ce disque. Ouvrez les dates et les contrôles, et répondez d’abord à cette question.",
+    ),
+    (
+        "obstacle_drop",
+        "Un dossier a perdu la plupart de ses fichiers, et les anciennes copies sont peut-être tout ce qu’il en reste. Répondez d’abord à cette question.",
+    ),
+    (
+        "obstacle_upheaval",
+        "Les fichiers d’un dossier ont changé d’un coup, et les bons sont peut-être dans les anciennes copies. Répondez d’abord à cette question.",
+    ),
+    (
+        "obstacle_different",
+        "Un fichier a changé sans que sa date change, et le bon est peut-être dans les anciennes copies. Répondez d’abord à cette question.",
+    ),
+    (
+        "obstacle_no_copy",
+        "Il n’y a pas encore de copie sur ce disque.",
+    ),
+    (
+        "obstacle_copy",
+        "La dernière copie a échoué. Il en faut d’abord une bonne.",
+    ),
+    (
+        "obstacle_test",
+        "Le dernier essai de restauration a échoué. Il en faut d’abord un bon.",
+    ),
+    (
+        "obstacle_check",
+        "Le dernier contrôle a trouvé un problème sur ce disque. Rien ne part d’un disque qui est peut-être en train de lâcher.",
+    ),
+    (
+        "obstacle_old_check",
+        "Les copies n’ont pas été contrôlées depuis deux semaines. Choisissez Vérifier maintenant, puis revenez.",
+    ),
+    (
+        "obstacle_clock",
+        "Une date est dans le futur\u{a0}: l’horloge de cet ordinateur s’est trompée, ou se trompe encore. L’âge des copies n’est pas sûr.",
+    ),
+    (
+        "failure_would_empty",
+        "Providence s’est arrêté avant de retirer les dernières copies.",
+    ),
+    (
+        "failure_would_empty_todo",
+        "Rien n’a été retiré. Un autre programme a peut-être touché à ce disque.",
+    ),
+    (
+        "notice_not_cleaned",
+        "{name}\u{a0}: les anciennes copies n’ont pas pu être retirées",
+    ),
+    ("make_room_mount", "Montez d’abord ce disque."),
+    (
+        "cleaning_later_what",
+        "D’ici là, le bandeau le rappelle et vous pouvez changer d’avis.",
+    ),
+    (
+        "cleaning_at_once_what",
+        "Pour un disque presque plein. Les copies retirées ne reviennent pas.",
+    ),
+    ("cleaning_why", "Voir pourquoi"),
+    (
+        "cleaning_needs",
+        "restic {found} ne sait pas dire combien de place prennent les anciennes copies. Il faut la version {version} ou une plus récente.",
+    ),
 ];
