@@ -132,8 +132,11 @@ after each copy, if Providence mounted it.
 - **What changed that day.** A click on a bar, or `Enter` on the handle, compares
   that copy with the one before it and writes the number of files added, changed
   and removed under the timeline. A click on a number shows these files only, the
-  largest first, and "Leave out from now on" adds what is ticked to the
-  exclusions. Removed files are taken from the copy before.
+  largest first. A folder ticked there stands for the files it shows, so nothing
+  else in it is restored. "Leave out from now on" adds what is ticked to the
+  exclusions. For a folder that means all of it: Providence first says how many
+  files the copy has in there, and "Undo" takes the rule away again. Removed files
+  are taken from the copy before.
 - **One file through time.** `H`, with one file ticked, keeps the days when that
   file changed on the timeline, and the last day of a file that was deleted. The
   version under the handle is shown next to the file of today: the lines that
@@ -144,7 +147,9 @@ after each copy, if Providence mounted it.
   their date. Files that are no longer on the computer come first, and the
   timeline shows on which days the chosen one existed. For this Providence keeps
   the names of all copied files, not encrypted, in one SQLite file for each disk.
-  It is brought up to date after each copy. One switch in Preferences turns the
+  It is brought up to date after each copy, for at most 2 minutes on a removable
+  disk and 15 on another one. A first list that does not fit gets up to four times
+  as long, and until it is there the search says so. One switch in Preferences turns the
   search off and removes the list; restoring never reads it.
 - **Taking files back.** Into a new folder, or in their place. restic reads each
   file again after writing it, Providence counts them, and a new folder gets its
@@ -156,8 +161,14 @@ after each copy, if Providence mounted it.
   name), replace, or skip. A replaced file goes to the bin, in one step with the
   arrival of the other one; on a disk without a bin both are kept. A file that is
   saved while you answer is asked about again. Files that exist only today are
-  not touched. "Undo" works until the next time, and leaves alone a file that
-  changed since. Replacing works on Linux only.
+  not touched. "Compare" shows what differs between the two versions of a file
+  before you choose. Copies made while the question waits leave the hidden folder
+  out.
+- **Undo.** What was put back goes to the bin, and what it had replaced returns. A
+  file that changed since stays. This works until the next time, also after a
+  restart. `Ctrl+Z` does it while the result is on the screen; later there is a
+  link under the button, which asks first. Replacing and undoing need the bin, and
+  work on Linux only.
 - **Skipped caches.** Folders that programs mark as a cache (`CACHEDIR.TAG`) are
   not copied, and always listed with their size. One switch copies them all.
 
@@ -186,11 +197,11 @@ has to be replaced or completed by another one.
 | `Ctrl+B` | copy now |
 | `Ctrl+R` | restore what is ticked |
 | `Ctrl+I` | the facts behind the banner: dates, checks, free space, errors |
-| letters, `Ctrl+F` | search for a name on any date |
+| letters, `Ctrl+F` | search for a name on any date; after a result is chosen, letters begin a new search |
 | `Down` | from the search to its first result |
 | `H` | the versions of the file that is ticked, and back |
 | `Enter` on the handle | what that copy changed |
-| `Ctrl+Z` | undo the last files put back in their place |
+| `Ctrl+Z` | undo the files just put back in their place, while the result is shown |
 | `Ctrl+,` | Preferences, also behind the program's name |
 | `F5` | read everything again |
 | `Escape` | close what is on top; it never stops a copy |
