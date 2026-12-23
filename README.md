@@ -73,16 +73,19 @@ after each copy, if Providence mounted it.
   disk through udisks if nobody did, copies, does the checks that are due and
   unmounts it. One notification when it starts, one when the disk can be taken
   away. A disk that was already mounted stays so, unless you choose "Copy and
-  eject", which also switches the drive off when it can be. The hourly pass is
-  the safety net, and a reminder comes after a week without the disk. An
-  internal disk that is not mounted has a "Mount" button: only that click can
-  ask for the administrator password.
+  eject", which also locks an encrypted disk and switches the drive off when it
+  can be. A disk left mounted by a pass that was killed is unmounted by the next
+  one. The hourly pass is the safety net, and a reminder comes after a week
+  without the disk. An internal disk that is not mounted has a "Mount" button:
+  only that click can ask for the administrator password.
 - **Not in the copy.** The first level of the home folder that nobody chose, the
   exclusions, the caches, the other disks, and the links of the chosen folders
   that lead outside them. "Protect" brings a place into the copies, one cache
   alone too. Sizes are counted when the page opens and kept for a week. The same
   page lists what is copied and could be made again, such as `node_modules` next
-  to a lock file or a Python environment, and leaves it out when you say so.
+  to a lock file or a folder that holds a Python environment and nothing else,
+  and leaves it out when you say so. A folder removed from the list shows the
+  date of the last copy that has it.
 - **Game saves.** One card for the saves of the Windows games that Steam runs:
   `pfx/drive_c/users` of each prefix in each Steam library, and `userdata`. The
   list is worked out again at each copy, so a new game needs no click. Temporary
