@@ -28,7 +28,7 @@ use iced::{Element, Length, Padding, Point};
 pub fn below_when_narrow(app: &App, look: &Look, room: f32) -> f32 {
     let lines = match app.home.rescue {
         // It must be read before anything else.
-        _ if app.home.cleaning.is_some() => 5.0,
+        _ if app.home.cleaning.is_some() => 4.0,
         Rescue::Unsure(_) => 4.0,
         _ if fits_on_a_line(look, room) => 2.0,
         _ => 3.0,
