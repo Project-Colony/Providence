@@ -546,7 +546,7 @@ fn files_that_wait_for_an_answer_are_in_no_copy() {
     fs::write(left.join("a.txt"), "old").unwrap();
     let by_hand = Command::new(which("restic"))
         .args(["backup", "--tag", "providence", "--quiet", "--repo"])
-        .arg(&world.destination().path)
+        .arg(world.destination().address.to_string())
         .arg(world.files())
         .env("RESTIC_PASSWORD", world.password().reveal())
         .status();

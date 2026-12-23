@@ -280,7 +280,7 @@ fn destinations<'a>(app: &'a App, look: &Look, settings: &'a Settings) -> Elemen
 fn destination<'a>(app: &'a App, look: &Look, one: &'a Destination) -> Element<'a, Message> {
     let color = look.text_in(look.heading, look.surface);
     let muted = look.text_in(look.muted, look.surface);
-    let path = one.path.display().to_string();
+    let path = one.address.to_string();
     let path = fit(
         &path,
         look.typo.regular,
@@ -333,6 +333,13 @@ fn destination<'a>(app: &'a App, look: &Look, one: &'a Destination) -> Element<'
         )
         .into()
     };
+    // Nobody plugs a server in.
+    let kinds = one.address.folder().map(|_| {
+        [
+            kind("disk_fixed", DiskKind::AlwaysPlugged),
+            kind("disk_removable", DiskKind::Removable),
+        ]
+    });
     let sheet = pieces::button_on(
         look,
         t("sheet_open"),
@@ -360,12 +367,10 @@ fn destination<'a>(app: &'a App, look: &Look, one: &'a Destination) -> Element<'
         column![head]
             .push(unfinished)
             .push(
-                row([
-                    kind("disk_fixed", DiskKind::AlwaysPlugged),
-                    kind("disk_removable", DiskKind::Removable),
-                    sheet.into(),
-                    remove.into(),
-                ])
+                row(kinds
+                    .into_iter()
+                    .flatten()
+                    .chain([sheet.into(), remove.into()]))
                 .spacing(look.gap(8.0))
                 .wrap()
                 .vertical_spacing(look.gap(8.0)),

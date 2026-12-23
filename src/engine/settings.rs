@@ -1,5 +1,6 @@
 //! What the user chose: the folders, what to leave out, where the copies go.
 
+use super::address::Address;
 use super::exclusion::Exclusion;
 use super::failure::Failure;
 use super::files;
@@ -104,17 +105,18 @@ impl KeptDay {
     }
 }
 
-/// A folder on a disk that receives the copies.
+/// A folder on a disk, or on a server, that receives the copies.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Destination {
     /// Drawn at random. Names this destination in the keyring and the history.
     pub id: String,
     /// What the user calls it.
     pub name: String,
-    pub path: PathBuf,
+    #[serde(flatten)]
+    pub address: Address,
     pub disk: DiskKind,
     pub added: Timestamp,
-    /// The number of the repository at `path`, once it exists. Another number
+    /// The number of the repository at `address`, once it exists. Another number
     /// there means another disk, and nothing is written on it.
     pub repository: Option<String>,
     /// The user typed the password back from the recovery sheet. No copy is
@@ -123,7 +125,7 @@ pub struct Destination {
     /// Whether the sheet can still be read, asked from time to time.
     #[serde(default)]
     pub practice: Practice,
-    /// The file system `path` is on, to find it when it is plugged in and not
+    /// The file system `address` is on, to find it when it is plugged in and not
     /// mounted. `None` until it was seen, and where the system does not tell.
     #[serde(default)]
     pub volume: Option<Volume>,

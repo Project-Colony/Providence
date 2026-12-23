@@ -5,6 +5,7 @@
 //! run` (see [`run`]) does what is due and is the only writer of the history;
 //! the window and `providence status` read what it left (see [`status`]).
 
+pub mod address;
 #[cfg_attr(not(target_os = "linux"), path = "no_bin.rs")]
 pub mod bin;
 pub mod caches;
@@ -46,6 +47,7 @@ pub mod settings;
 pub mod setup;
 pub mod sheet;
 pub mod sources;
+pub mod ssh;
 pub mod status;
 pub mod steam;
 pub mod timeline;

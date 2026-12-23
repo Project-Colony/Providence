@@ -5,6 +5,7 @@ use super::failure::Failure;
 use super::password::Password;
 use super::restic::OLDEST;
 use super::settings::Destination;
+use super::ssh::Server;
 use crate::i18n::{t, t_with};
 use jiff::ZonedDateTime;
 use std::io::Write;
@@ -15,6 +16,8 @@ use std::process::{Command, Stdio};
 #[derive(Debug, Clone)]
 pub struct Sheet {
     pub name: String,
+    /// Why it is worth keeping.
+    pub intro: String,
     pub address: String,
     pub password: Password,
     /// The date on the sheet.
@@ -31,34 +34,40 @@ pub struct Step {
 
 impl Sheet {
     pub fn new(destination: &Destination, password: Password, now: &ZonedDateTime) -> Self {
-        let address = destination.path.display().to_string();
+        let address = destination.address.to_string();
         let repository = quote(&address);
         let step = |key: &str, command: Option<String>| Step {
             what: t(key).to_string(),
             command,
         };
+        let (intro, reach) = match destination.address.server() {
+            None => ("sheet_intro", vec![step("sheet_step_plug", None)]),
+            Some(server) => ("sheet_intro_server", steps_to_server(server)),
+        };
+        let mut steps = vec![Step {
+            what: t_with("sheet_step_install", &[("version", &OLDEST.to_string())]),
+            command: None,
+        }];
+        steps.extend(reach);
+        steps.extend([
+            step(
+                "sheet_step_list",
+                Some(format!("restic -r {repository} snapshots")),
+            ),
+            step(
+                "sheet_step_restore",
+                Some(format!(
+                    "restic -r {repository} restore latest --verify --target {}",
+                    t("sheet_target")
+                )),
+            ),
+        ]);
         Self {
             name: destination.name.clone(),
+            intro: t(intro).to_string(),
             password,
             written: now.strftime("%Y-%m-%d").to_string(),
-            steps: vec![
-                Step {
-                    what: t_with("sheet_step_install", &[("version", &OLDEST.to_string())]),
-                    command: None,
-                },
-                step("sheet_step_plug", None),
-                step(
-                    "sheet_step_list",
-                    Some(format!("restic -r {repository} snapshots")),
-                ),
-                step(
-                    "sheet_step_restore",
-                    Some(format!(
-                        "restic -r {repository} restore latest --verify --target {}",
-                        t("sheet_target")
-                    )),
-                ),
-            ],
+            steps,
             address,
         }
     }
@@ -68,7 +77,7 @@ impl Sheet {
         let mut text = format!(
             "{}\n\n{}\n\n{}\n    {}\n\n{}\n    {}\n\n{}\n    {}\n",
             t_with("sheet_title", &[("name", &self.name)]),
-            t("sheet_intro"),
+            self.intro,
             t("sheet_address"),
             self.address,
             t("sheet_password"),
@@ -111,6 +120,29 @@ impl Sheet {
             detail: String::from_utf8_lossy(&output.stderr).trim().to_string(),
         })
     }
+}
+
+/// A new computer has another key, and the server knows only the old one.
+fn steps_to_server(server: &Server) -> Vec<Step> {
+    let port = server.port.to_string();
+    let vars = [
+        ("host", server.host.as_str()),
+        ("port", &port),
+        ("user", &server.user),
+    ];
+    let place = quote(&format!("{}@{}", server.user, server.host));
+    vec![
+        Step {
+            what: t_with("sheet_step_server", &vars),
+            command: None,
+        },
+        Step {
+            what: t("sheet_step_key").to_string(),
+            command: Some(format!(
+                "ssh-keygen -t ed25519 && ssh-copy-id -p {port} {place}"
+            )),
+        },
+    ]
 }
 
 /// Cuts the sentences at 76 columns, which fits a page in the font of `lp`.
@@ -160,7 +192,7 @@ mod tests {
         let destination = Destination {
             id: "d".into(),
             name: "Blue disk".into(),
-            path: path.into(),
+            address: path.into(),
             disk: DiskKind::Removable,
             added: jiff::Timestamp::UNIX_EPOCH,
             repository: None,

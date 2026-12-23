@@ -398,7 +398,8 @@ pub fn own_folders(settings: &Settings) -> Vec<PathBuf> {
     settings
         .destinations
         .iter()
-        .map(|one| files::real_path(&one.path).unwrap_or_else(|_| one.path.clone()))
+        .filter_map(|one| one.address.folder())
+        .map(|folder| files::real_path(folder).unwrap_or_else(|_| folder.to_path_buf()))
         .collect()
 }
 

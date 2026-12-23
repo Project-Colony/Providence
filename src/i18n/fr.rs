@@ -360,7 +360,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("ask_disk", "Où vont les copies\u{a0}?"),
     (
         "ask_disk_what",
-        "Sur un autre disque que vos fichiers\u{a0}: un disque qui lâche ne doit pas emporter les deux.",
+        "Pas sur le disque de vos fichiers\u{a0}: s’il lâche, il ne doit pas emporter les deux.",
     ),
     ("no_disk", "Branchez un disque externe, il apparaîtra ici."),
     ("card_other_disk", "Un autre endroit"),
@@ -396,7 +396,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("ask_sheet", "Votre fiche de secours"),
     (
         "ask_sheet_what",
-        "Le jour où cet ordinateur n’est plus là, cette fiche et le disque suffisent. Imprimez-la ou recopiez-la à la main, et gardez-la ailleurs.",
+        "Le jour où cet ordinateur n’est plus là, cette fiche et le disque ou le serveur suffisent. Imprimez-la ou recopiez-la à la main, et gardez-la ailleurs.",
     ),
     (
         "sheet_type_back",
@@ -1892,4 +1892,140 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "cleaning_needs",
         "restic {found} ne sait pas dire combien de place prennent les anciennes copies. Il faut la version {version} ou une plus récente.",
     ),
+    // Copies on a server
+    ("card_server", "Sur un serveur"),
+    ("card_server_what", "par SFTP"),
+    (
+        "server_risk",
+        "Les copies sont chiffrées avant de partir. Un logiciel malveillant sur cet ordinateur pourrait les effacer du serveur aussi\u{a0}: gardez en plus un disque que vous débranchez.",
+    ),
+    ("server_address", "Utilisateur et serveur"),
+    ("server_address_like", "ada@nas.local"),
+    ("server_port", "Port"),
+    ("server_path", "Dossier sur le serveur"),
+    ("server_call", "Chercher ce serveur"),
+    ("server_calls", "Le serveur donne son empreinte"),
+    ("server_tries", "Première connexion"),
+    ("server_compare", "1. Est-ce bien son empreinte\u{a0}?"),
+    (
+        "server_compare_how",
+        "Tapée sur le serveur lui-même, cette commande doit donner la même\u{a0}:",
+    ),
+    ("server_give_key", "2. Laissez entrer cet ordinateur"),
+    (
+        "server_give_key_how",
+        "Ajoutez cette ligne au fichier ~/.ssh/authorized_keys de cet utilisateur sur le serveur. Elle laisse passer des fichiers et n’ouvre aucun terminal.",
+    ),
+    ("server_connect", "Se connecter"),
+    (
+        "server_no_user",
+        "Tapez l’utilisateur et le serveur, comme ada@nas.local.",
+    ),
+    (
+        "server_bad_name",
+        "Le nom de l’utilisateur et celui du serveur n’ont ni espace, ni guillemet, ni barre oblique, et ne commencent pas par un tiret.",
+    ),
+    ("server_bad_port", "Le port est un nombre entre 1 et 65535."),
+    (
+        "server_bad_path",
+        "Tapez un dossier du serveur, comme Providence ou /srv/copies.",
+    ),
+    ("server_name", "Nom de ce serveur"),
+    ("server_free", "{size} libres sur le serveur"),
+    (
+        "server_free_unknown",
+        "Ce serveur ne dit pas combien de place il lui reste, Providence ne pourra donc pas prévoir quand il sera plein.",
+    ),
+    ("disk_server", "Sur un serveur"),
+    (
+        "disk_server_what",
+        "Une copie par jour, quand le serveur répond.",
+    ),
+    ("server_away", "pas de réponse, vu {when}"),
+    ("server_first", "Ce serveur ne répond pas en ce moment."),
+    ("free_unknown_server", "inconnue, le serveur ne le dit pas"),
+    ("server_copy_line", "Copier la ligne pour le serveur"),
+    (
+        "server_line_copied",
+        "Copiée. Ajoutez-la à ~/.ssh/authorized_keys sur le serveur.",
+    ),
+    ("server_look", "Comparer l’empreinte"),
+    (
+        "server_now",
+        "Le serveur montre maintenant cette empreinte\u{a0}:",
+    ),
+    ("server_before", "Avant, c’était {fingerprint}"),
+    ("server_trust", "C’est bien mon serveur"),
+    ("failure_server_away", "Le serveur ne répond pas."),
+    (
+        "failure_server_away_todo",
+        "Il est peut-être éteint, ou cet ordinateur loin de son réseau. Nouvel essai dans l’heure.",
+    ),
+    (
+        "here_server_away",
+        "Vérifiez qu’il est allumé, son adresse et son port, puis réessayez.",
+    ),
+    (
+        "failure_not_on_server",
+        "Le serveur répond, et il n’y a pas de copie dans ce dossier.",
+    ),
+    (
+        "failure_not_on_server_todo",
+        "Le disque du serveur n’est peut-être pas monté. Nouvel essai dans l’heure.",
+    ),
+    (
+        "here_not_on_server",
+        "Le disque du serveur n’est peut-être pas monté.",
+    ),
+    (
+        "failure_key",
+        "Le serveur n’accepte pas la clé de cet ordinateur.",
+    ),
+    (
+        "failure_key_todo",
+        "Vérifiez la ligne de Providence dans ~/.ssh/authorized_keys sur le serveur, chez le bon utilisateur.",
+    ),
+    (
+        "failure_server_changed",
+        "Ce serveur n’est pas celui que vous avez reconnu, ou il a été réinstallé.",
+    ),
+    (
+        "failure_server_changed_todo",
+        "Rien n’a été envoyé. Comparez son empreinte avant de continuer\u{a0}: un autre ordinateur répond peut-être à sa place.",
+    ),
+    (
+        "failure_not_allowed_there",
+        "L’utilisateur du serveur n’a pas le droit d’écrire dans {folder}.",
+    ),
+    (
+        "failure_not_allowed_there_todo",
+        "Choisissez un autre dossier du serveur, ou donnez celui-ci à cet utilisateur.",
+    ),
+    (
+        "failure_ssh_missing",
+        "Le programme ssh, qui joint le serveur, n’est pas sur cet ordinateur.",
+    ),
+    (
+        "failure_ssh_missing_todo",
+        "Installez OpenSSH, puis réessayez.",
+    ),
+    (
+        "sheet_intro_server",
+        "Gardez cette fiche loin de l’ordinateur. Avec elle et le serveur, vous récupérez vos fichiers sur n’importe quel ordinateur. Sans le mot de passe, personne ne le peut, vous non plus.",
+    ),
+    (
+        "sheet_step_server",
+        "Les copies sont sur le serveur {host}, port {port}, chez l’utilisateur {user}.",
+    ),
+    (
+        "sheet_step_key",
+        "Le serveur ne connaît que la clé de l’ordinateur perdu. Faites-en une nouvelle et donnez-la au serveur, ou ajoutez-la à la main dans ~/.ssh/authorized_keys là-bas.",
+    ),
+    ("ask_server", "Deux choses à faire sur le serveur"),
+    (
+        "ask_server_what",
+        "Une seule fois. Ensuite, Providence y copie tout seul.",
+    ),
+    ("card_server_ready", "connecté"),
+    ("fact_place", "Endroit"),
 ];

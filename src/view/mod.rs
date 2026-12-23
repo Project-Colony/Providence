@@ -15,6 +15,7 @@ mod proof;
 mod question;
 mod rescue;
 mod search;
+mod server;
 mod setup;
 mod sheet;
 mod trace;

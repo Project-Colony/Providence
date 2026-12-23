@@ -337,7 +337,9 @@ impl App {
         background::once(move || {
             let _reading = access.reading()?;
             let repository = access.open(&cancel)?;
-            let tight = repository.space().is_some_and(|one| one.usable() == 0);
+            let tight = repository
+                .space(&cancel)?
+                .is_some_and(|one| one.usable() == 0);
             repository.weigh(&asked, tight, &cancel)
         })
         .map(move |room| CleaningMessage::Weighed(copies.clone(), room).into())

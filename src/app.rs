@@ -16,6 +16,7 @@ pub mod rescue;
 #[cfg(test)]
 pub(crate) mod sample;
 pub mod search;
+pub mod server;
 pub mod setup;
 pub mod sheet;
 #[cfg(test)]
@@ -62,6 +63,7 @@ use practice::{PracticeMessage, PracticeView};
 use put_back::PutBackMessage;
 use rescue::Rescue;
 use search::SearchMessage;
+use server::ServerMessage;
 use setup::{Setup, SetupMessage};
 use sheet::{SheetMessage, SheetView};
 use show::ShowMessage;
@@ -155,7 +157,8 @@ impl Around {
         let nothing = History::default();
         let history = status.map_or(&nothing, |status| &status.history);
         let surroundings = Surroundings::now(history);
-        let is_here = |one: &Destination| repository::is_present(&one.path);
+        let is_here = |one: &Destination| one.address.is_there();
+        let on_disk = |one: &Destination| one.address.folder().map(Path::to_path_buf);
         let devices = Devices::default();
         let saves = &surroundings.steam.saves;
         let disks_of_games: HashSet<String> = saves
@@ -166,7 +169,8 @@ impl Around {
             .filter_map(|library| Some(disk::of(library)?.name))
             .collect();
         let shares_a_disk = |one: &&Destination| {
-            disk::of(&one.path).is_some_and(|disk| disks_of_games.contains(&disk.name))
+            let disk = on_disk(one).and_then(|folder| disk::of(&folder));
+            disk.is_some_and(|disk| disks_of_games.contains(&disk.name))
         };
         Self {
             outside: settings.map_or_else(Vec::new, |settings| {
@@ -191,7 +195,7 @@ impl Around {
                 .iter()
                 .filter(|one| one.is_ready() && is_here(one))
                 .filter_map(|one| {
-                    let now = devices.volume_of(&one.path)?;
+                    let now = devices.volume_of(one.address.folder()?)?;
                     let is_known = one.volume.as_ref().is_some_and(|old| old.is_same(&now));
                     (!is_known).then(|| (one.id.clone(), now))
                 })
@@ -206,7 +210,8 @@ impl Around {
             space: destinations
                 .iter()
                 .filter_map(|one| {
-                    let now = is_here(one).then(|| disk::space(&one.path)).flatten();
+                    let now = on_disk(one).filter(|_| is_here(one));
+                    let now = now.and_then(|folder| disk::space(&folder));
                     let seen = || Presence::load(places, &one.id)?.space;
                     Some((one.id.clone(), now.or_else(seen)?))
                 })
@@ -330,6 +335,7 @@ pub enum Message {
     Search(SearchMessage),
     PutBack(PutBackMessage),
     Setup(Box<SetupMessage>),
+    Server(ServerMessage),
     Sheet(SheetMessage),
     Practice(PracticeMessage),
     Show(ShowMessage),
@@ -498,6 +504,7 @@ impl App {
             Message::Search(message) => return self.update_search(message),
             Message::PutBack(message) => return self.update_put_back(message),
             Message::Setup(message) => return self.update_setup(*message),
+            Message::Server(message) => return self.update_server(message),
             Message::Sheet(message) => return self.update_sheet(message),
             Message::Practice(message) => return self.update_practice(message),
             Message::Show(message) => return self.update_show(message),

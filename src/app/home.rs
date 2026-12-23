@@ -6,6 +6,7 @@ use super::past::{self, Past};
 use super::put_back::{ASKED, Comparison, PutBackMessage};
 use super::rescue::{Doubt, Rescue};
 use super::search::Search;
+use super::server::Stranger;
 use super::ticks::{Tick, Ticks};
 use super::trace::Trace;
 use super::{App, Message, Notice, outside::OutsideMessage, pick};
@@ -25,7 +26,7 @@ use crate::engine::restore::{Restored, Unfinished};
 use crate::engine::settings::{Destination, Settings};
 use crate::engine::timeline::Source;
 use crate::engine::volume::{Standing, Volume};
-use crate::engine::{Failure, Places, disk, files, request, run, steam, udisks};
+use crate::engine::{Failure, Places, files, request, run, steam, udisks};
 use crate::i18n::{t, t_with};
 use crate::ui::focus;
 use crate::wording::about;
@@ -112,6 +113,11 @@ pub struct Home {
     pub(super) awaited: Option<Awaited>,
     /// The file whose old version is on its way back, as a path in the copy.
     pub(super) taking_back: Option<String>,
+    /// The server whose fingerprint has changed, while the user compares it.
+    pub stranger: Option<Stranger>,
+    /// The destinations that did not answer the last time the window asked, by id. Only
+    /// a connection tells that of a server.
+    pub(super) silent: HashSet<String>,
     /// The disk the system is mounting, by id.
     pub mounting: Option<String>,
     /// How many times the user asked for more names of unread files.
@@ -175,6 +181,8 @@ impl Default for Home {
             asked: None,
             awaited: None,
             taking_back: None,
+            stranger: None,
+            silent: HashSet::new(),
             mounting: None,
             more_unread: 0,
         }
@@ -544,10 +552,8 @@ impl App {
 
     /// Was the disk of this destination there at the last reading?
     pub fn is_here(&self, id: &str) -> bool {
-        self.around
-            .here
-            .as_ref()
-            .is_some_and(|here| here.contains(id))
+        let here = self.around.here.as_ref();
+        here.is_some_and(|here| here.contains(id)) && !self.home.silent.contains(id)
     }
 
     /// The destinations whose repository is worth reading now: all of them after
@@ -555,6 +561,9 @@ impl App {
     /// minute, since it may ask to unlock the keyring.
     pub(super) fn unread_repositories(&mut self, before: Option<&HashSet<String>>) -> Vec<String> {
         let all = std::mem::take(&mut self.home.stale);
+        if all {
+            self.home.silent.clear();
+        }
         let is_new = |id: &String| all || before.is_none_or(|before| !before.contains(id));
         self.status()
             .iter()
@@ -733,7 +742,7 @@ impl App {
                 let ids = self.status().map_or_else(Vec::new, |status| {
                     let ready = status.destinations.iter().map(|one| &one.destination);
                     let is_there = |one: &&Destination| {
-                        repository::is_present(&one.path)
+                        one.address.is_there()
                             || self.around.standing.get(&one.id) == Some(&Standing::Plugged)
                     };
                     let there: Vec<_> = ready.clone().filter(is_there).collect();
@@ -773,6 +782,10 @@ impl App {
                         if looked.changes_the_state {
                             return self.read_status();
                         }
+                    }
+                    // A laptop away from home is no news. The proof says it.
+                    Err(Failure::ServerAway { .. } | Failure::NotOnServer) => {
+                        self.home.silent.insert(id);
                     }
                     Err(failure) => self.repository_unread(&failure),
                 }
@@ -1301,7 +1314,7 @@ impl Access {
     /// The repository opened before, if its disk is still there.
     pub fn open(self, cancel: &Cancel) -> Result<Repository, Failure> {
         match self.repository {
-            Some(repository) if repository::is_present(&repository.address) => Ok(repository),
+            Some(repository) if repository.address.is_there() => Ok(repository),
             _ => run::open(&self.places, &self.settings, &self.destination, cancel),
         }
     }
@@ -1318,8 +1331,9 @@ impl Access {
         let repository = self.open(&cancel)?;
         let snapshots = repository.snapshots(&cancel)?;
         let now = Timestamp::now();
+        let known = before.as_ref().and_then(|before| before.space);
         let look = Presence {
-            space: disk::space(&repository.address),
+            space: repository.space(&cancel).unwrap_or(known),
             ..Presence::take(&history, &id, &snapshots, before.as_ref(), now)
         };
         if let Err(error) = look.save(&places, &id) {

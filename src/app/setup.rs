@@ -2,6 +2,7 @@
 //! disk, and the recovery sheet.
 
 use super::home::HomeMessage;
+use super::server::ServerForm;
 use super::sheet::SheetView;
 use super::{App, Message, Notice, Page, pick};
 use crate::background::{self, Event};
@@ -15,7 +16,7 @@ use crate::engine::settings::{Destination, DiskKind, Settings};
 use crate::engine::setup::{self, Opened, Spot};
 use crate::engine::steam::{self, Steam};
 use crate::engine::volume::Volume;
-use crate::engine::{Failure, files, keyring, repository, sources, udisks};
+use crate::engine::{Failure, files, keyring, sources, udisks};
 use crate::i18n::t;
 use crate::wording;
 use iced::Task;
@@ -48,6 +49,8 @@ pub struct Setup {
     /// When they were last looked for.
     looked: Instant,
     pub place: Option<Place>,
+    /// The questions about a server, in the place of a disk.
+    pub server: Option<ServerForm>,
     /// The repository is being created or opened.
     pub working: Option<Cancel>,
     /// The user gave up meanwhile. What was started must end first: it may
@@ -135,6 +138,14 @@ pub enum SetupMessage {
     GiveUp,
 }
 
+impl Place {
+    /// Is it on the disk mounted there?
+    pub fn is_on(&self, disk: &Path) -> bool {
+        let folder = self.spot.address.folder();
+        folder.is_some_and(|folder| folder.starts_with(disk))
+    }
+}
+
 impl Setup {
     /// Picks up where the saved settings stopped.
     pub fn new(settings: Settings) -> Self {
@@ -164,6 +175,7 @@ impl Setup {
             unmounted: Vec::new(),
             mounting: None,
             looked: Instant::now(),
+            server: None,
             working: None,
             leaving: false,
             problem: None,
@@ -278,10 +290,17 @@ impl Setup {
         }
     }
 
-    fn choose_disk(&mut self, folder: &Path) {
-        // An earlier choice that led nowhere must not refuse this one.
+    /// An earlier choice that led nowhere must not refuse the next one.
+    pub(super) fn forget_place(&mut self) {
         self.draft.destinations.retain(Destination::is_ready);
+        self.place = None;
+        self.server = None;
         self.problem = None;
+        self.refusal = None;
+    }
+
+    fn choose_disk(&mut self, folder: &Path) {
+        self.forget_place();
         match setup::inspect(folder, &self.draft) {
             Ok(spot) => {
                 self.refusal = None;
@@ -310,7 +329,7 @@ impl Drop for Setup {
 
 fn spot_of(destination: &Destination) -> Spot {
     Spot {
-        path: destination.path.clone(),
+        address: destination.address.clone(),
         existing: false,
         disk: destination.disk,
         same_disk: false,
@@ -594,6 +613,16 @@ impl App {
             SetupMessage::Continue => return self.continue_setup(),
             SetupMessage::Back => {
                 setup.caches_open = false;
+                // From the fingerprint to the address.
+                if let Some(form) = &mut setup.server
+                    && setup.step == Step::Disk
+                    && setup.place.is_none()
+                    && form.met().is_some()
+                {
+                    form.start_over();
+                    setup.problem = None;
+                    return Task::none();
+                }
                 match setup.step {
                     Step::Disk if setup.adding => return self.leave_setup(),
                     Step::Disk => {
@@ -683,7 +712,7 @@ impl App {
             }
             None => {
                 let name = place.name.trim().to_string();
-                match setup::destination(name, place.spot.path.clone(), place.disk) {
+                match setup::destination(name, place.spot.address.clone(), place.disk) {
                     Ok(destination) => setup.draft.destinations.push(destination),
                     Err(error) => {
                         setup.problem = Some(error.into());
@@ -851,7 +880,7 @@ impl App {
             .draft
             .destinations
             .iter()
-            .find(|one| one.repository.is_none() && !(is_new && repository::is_present(&one.path)))
+            .find(|one| one.repository.is_none() && !(is_new && one.address.is_there()))
             .map(|one| one.id.clone());
         if let Some(id) = &abandoned {
             setup.draft.destinations.retain(|one| one.id != *id);

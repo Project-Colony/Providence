@@ -248,7 +248,7 @@ impl Status {
                     let copy = status.last_copy.as_ref();
                     ReportDestination {
                         name: &status.destination.name,
-                        path: status.destination.path.display().to_string(),
+                        path: status.destination.address.to_string(),
                         state: status.verdict.state,
                         reason: status.verdict.reason.as_ref(),
                         last_copy: copy.map(|(at, _)| *at),
@@ -359,7 +359,7 @@ mod tests {
         let destination = |id: &str| Destination {
             id: id.into(),
             name: id.into(),
-            path: "/mnt/disk".into(),
+            address: "/mnt/disk".into(),
             disk: DiskKind::AlwaysPlugged,
             added: "2026-12-01T00:00:00Z".parse().unwrap(),
             repository: Some("r".into()),
@@ -425,7 +425,7 @@ mod tests {
             destinations: vec![Destination {
                 id: "d".into(),
                 name: "d".into(),
-                path: "/mnt/disk".into(),
+                address: "/mnt/disk".into(),
                 disk: DiskKind::AlwaysPlugged,
                 added: "2026-12-10T00:00:00Z".parse().unwrap(),
                 repository: Some("r".into()),

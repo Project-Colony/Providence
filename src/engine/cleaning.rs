@@ -598,7 +598,7 @@ mod tests {
         let destination = super::super::settings::Destination {
             id: "d".into(),
             name: "Disk".into(),
-            path: "/mnt/disk".into(),
+            address: "/mnt/disk".into(),
             disk: DiskKind::AlwaysPlugged,
             added: "2026-01-01T00:00:00Z".parse().unwrap(),
             repository: Some("r".into()),

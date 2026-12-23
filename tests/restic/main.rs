@@ -10,6 +10,7 @@ mod cleaning;
 mod disks;
 mod games;
 mod past;
+mod servers;
 
 use providence::engine::due::State;
 use providence::engine::exclusion::Exclusion;
@@ -1407,7 +1408,7 @@ fn a_folder_behind_a_link_is_copied_and_can_be_opened() {
 
     // The copies, known by another address, do not copy themselves.
     world.settings.folders = vec![world.root.path().into()];
-    world.settings.destinations[0].path = typed("drive/copies");
+    world.settings.destinations[0].address = typed("drive/copies").into();
     world.save();
     let copy = copied(world.copy());
     let mut inside = 0;

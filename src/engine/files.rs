@@ -44,7 +44,9 @@ pub fn save_volatile<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     write(path, &serde_json::to_vec_pretty(value)?, false)
 }
 
-fn write(path: &Path, json: &[u8], sync: bool) -> io::Result<()> {
+/// Writes a file that only the user can read, whole or not at all. `sync` waits until it
+/// has reached the disk.
+pub fn write(path: &Path, content: &[u8], sync: bool) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
@@ -53,7 +55,7 @@ fn write(path: &Path, json: &[u8], sync: bool) -> io::Result<()> {
     let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
     let written = (|| {
         let mut file = private_file(&temporary)?;
-        file.write_all(json)?;
+        file.write_all(content)?;
         if sync {
             file.sync_all()?;
         }

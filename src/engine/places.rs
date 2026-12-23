@@ -1,5 +1,6 @@
 //! Where the engine keeps its files.
 
+use super::ssh::Keys;
 use crate::NAME;
 use colony_ui::paths::locate;
 use std::io;
@@ -84,6 +85,11 @@ impl Places {
         self.data
             .join("cleaning")
             .join(format!("{destination}.json"))
+    }
+
+    /// The key for the servers that receive copies, and what is known of them.
+    pub fn ssh(&self) -> Keys {
+        Keys::new(self.data.join("ssh"))
     }
 
     /// Its date is the last time the user heard that a pass cannot work.

@@ -355,7 +355,7 @@ mod tests {
         let unit = root.path().join("units").join(DISK_SERVICE);
         let calls = || fs::read_to_string(root.path().join("calls")).unwrap();
         let disk = |uuid: &str, kind| {
-            let mut one = setup::destination("d".into(), "/mnt/d".into(), kind).unwrap();
+            let mut one = setup::destination("d".into(), "/mnt/d", kind).unwrap();
             one.repository = Some("r".into());
             one.sheet_confirmed = true;
             one.volume = Some(Volume {

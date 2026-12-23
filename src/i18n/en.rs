@@ -340,7 +340,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("ask_disk", "Where do the copies go?"),
     (
         "ask_disk_what",
-        "Another disk than the one with your files: a disk that fails must not take both.",
+        "Not on the disk of your files: if it fails, it must not take both away.",
     ),
     ("no_disk", "Plug in an external disk, it will appear here."),
     ("card_other_disk", "Another place"),
@@ -376,7 +376,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("ask_sheet", "Your recovery sheet"),
     (
         "ask_sheet_what",
-        "The day this computer is gone, this sheet and the disk are enough. Print it or copy it by hand, and keep it somewhere else.",
+        "The day this computer is gone, this sheet and the disk or the server are enough. Print it or copy it by hand, and keep it somewhere else.",
     ),
     ("sheet_type_back", "Now type the password from your sheet"),
     ("sheet_typed", "Password of the copies"),
@@ -1752,4 +1752,140 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "cleaning_needs",
         "restic {found} cannot say how much room old copies take. It takes version {version} or a newer one.",
     ),
+    // Copies on a server
+    ("card_server", "On a server"),
+    ("card_server_what", "over SFTP"),
+    (
+        "server_risk",
+        "The copies are encrypted before they leave. Malware on this computer could delete them from the server too, so keep a disk that you unplug as well.",
+    ),
+    ("server_address", "User and server"),
+    ("server_address_like", "ada@nas.local"),
+    ("server_port", "Port"),
+    ("server_path", "Folder on the server"),
+    ("server_call", "Look for this server"),
+    ("server_calls", "The server is asked for its fingerprint"),
+    ("server_tries", "First connection"),
+    ("server_compare", "1. Is this its fingerprint?"),
+    (
+        "server_compare_how",
+        "Typed on the server itself, this command must give the same one:",
+    ),
+    ("server_give_key", "2. Let this computer in"),
+    (
+        "server_give_key_how",
+        "Add this line to the file ~/.ssh/authorized_keys of that user on the server. It lets files in and out, and opens no terminal.",
+    ),
+    ("server_connect", "Connect"),
+    (
+        "server_no_user",
+        "Type the user and the server, like ada@nas.local.",
+    ),
+    (
+        "server_bad_name",
+        "The names of the user and of the server have no space, no quote and no slash, and do not begin with a dash.",
+    ),
+    (
+        "server_bad_port",
+        "The port is a number between 1 and 65535.",
+    ),
+    (
+        "server_bad_path",
+        "Type a folder of the server, like Providence or /srv/copies.",
+    ),
+    ("server_name", "Name of this server"),
+    ("server_free", "{size} free on the server"),
+    (
+        "server_free_unknown",
+        "This server does not say how much room it has left, so Providence cannot tell when it will be full.",
+    ),
+    ("disk_server", "On a server"),
+    (
+        "disk_server_what",
+        "One copy a day, when the server answers.",
+    ),
+    ("server_away", "no answer, seen {when}"),
+    ("server_first", "This server does not answer now."),
+    ("free_unknown_server", "unknown, the server does not say"),
+    ("server_copy_line", "Copy the line for the server"),
+    (
+        "server_line_copied",
+        "Copied. Add it to ~/.ssh/authorized_keys on the server.",
+    ),
+    ("server_look", "Compare the fingerprint"),
+    ("server_now", "The server now shows this fingerprint:"),
+    ("server_before", "Before, it was {fingerprint}"),
+    ("server_trust", "It is my server"),
+    ("failure_server_away", "The server does not answer."),
+    (
+        "failure_server_away_todo",
+        "It may be off, or this computer away from its network. Another try within the hour.",
+    ),
+    (
+        "here_server_away",
+        "Check that it is on, and its address and port. Then try again.",
+    ),
+    (
+        "failure_not_on_server",
+        "The server answers, and there are no copies in this folder.",
+    ),
+    (
+        "failure_not_on_server_todo",
+        "The disk of the server may not be mounted. Another try within the hour.",
+    ),
+    (
+        "here_not_on_server",
+        "The disk of the server may not be mounted.",
+    ),
+    (
+        "failure_key",
+        "The server does not accept the key of this computer.",
+    ),
+    (
+        "failure_key_todo",
+        "Check the line of Providence in ~/.ssh/authorized_keys on the server, for the right user.",
+    ),
+    (
+        "failure_server_changed",
+        "This server is not the one you recognised, or it was installed again.",
+    ),
+    (
+        "failure_server_changed_todo",
+        "Nothing was sent. Compare its fingerprint before you go on: another computer could be answering in its place.",
+    ),
+    (
+        "failure_not_allowed_there",
+        "The user of the server may not write to {folder}.",
+    ),
+    (
+        "failure_not_allowed_there_todo",
+        "Choose another folder of the server, or give this one to that user.",
+    ),
+    (
+        "failure_ssh_missing",
+        "The program ssh, which reaches the server, is not on this computer.",
+    ),
+    (
+        "failure_ssh_missing_todo",
+        "Install OpenSSH, then try again.",
+    ),
+    (
+        "sheet_intro_server",
+        "Keep this sheet far from the computer. With it and the server, you get your files back on any computer. Without the password nobody can, not even you.",
+    ),
+    (
+        "sheet_step_server",
+        "The copies are on the server {host}, port {port}, with the user {user}.",
+    ),
+    (
+        "sheet_step_key",
+        "The server knows the key of the lost computer only. Make a new one and give it to the server, or add it by hand to ~/.ssh/authorized_keys there.",
+    ),
+    ("ask_server", "Two things to do on the server"),
+    (
+        "ask_server_what",
+        "Once each. Providence then copies there on its own.",
+    ),
+    ("card_server_ready", "connected"),
+    ("fact_place", "Place"),
 ];

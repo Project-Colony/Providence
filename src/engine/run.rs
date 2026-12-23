@@ -245,7 +245,7 @@ fn passes(
         // What was unmounted since is nobody's.
         heartbeat.mounted.retain(|id, mount| {
             let destination = settings.destination(id);
-            destination.is_some_and(|one| mount.is_of(one) && repository::is_present(&one.path))
+            destination.is_some_and(|one| mount.is_of(one) && one.address.is_there())
         });
         asked.begin(|id| settings.destination(id).is_some_and(Destination::is_ready));
         let mut pass = OnePass {
@@ -350,7 +350,7 @@ impl OnePass<'_> {
         let must_clean = asked.has(id, Task::Cleaning) || (!waits && must_clean(self));
         if !must_copy && !must_check && !must_clean {
             // A search that is not ready is no reason to mount a disk.
-            if !waits && repository::is_present(&destination.path) {
+            if !waits && destination.address.is_there() {
                 self.list_names(destination, &mut None);
             }
             self.let_go(destination);
@@ -646,7 +646,7 @@ impl OnePass<'_> {
         let put_off = &mut self.heartbeat.put_off;
         let is_there = || {
             let volume = destination.volume.as_ref();
-            repository::is_present(&destination.path)
+            destination.address.is_there()
                 || volume.is_some_and(|one| Devices::default().standing(one) == Standing::Plugged)
         };
         let may_wait = is_due
@@ -708,7 +708,7 @@ impl OnePass<'_> {
         let was_there = reached.is_there();
         let started = Timestamp::now();
         let mut reporter = Reporter::start(self.places, &destination.id, Some(task), started);
-        tracing::info!("{task:?} on {} starts", destination.path.display());
+        tracing::info!("{task:?} on {} starts", destination.address);
 
         let result = match open_repository.take() {
             Some(open) => Ok(open),
@@ -761,7 +761,7 @@ impl OnePass<'_> {
         reporter: &mut Reporter<'_>,
     ) -> Result<Outcome, Failure> {
         if task == Task::Copy {
-            has_room(destination)?;
+            has_room(repository, self.cancel)?;
             self.list_caches();
         }
         match task {
@@ -787,14 +787,15 @@ impl OnePass<'_> {
                 let copied =
                     repository.copy(self.settings, &sources, extras, self.cancel, |amount| {
                         reporter.report(amount);
-                        let space = disk::space(&destination.path);
+                        // A server would have to be asked over another connection.
+                        let space = destination.address.folder().and_then(disk::space);
                         if let Some(space) = space.filter(|one| one.free < one.reserve() / 2)
                             && filled.is_none()
                         {
                             filled = Some(space);
                             self.cancel.interrupt();
                         }
-                        let is_there = repository::is_present(&destination.path)
+                        let is_there = destination.address.is_there()
                             && volume.as_ref().is_none_or(is_plugged);
                         if !is_gone && !is_there {
                             is_gone = true;
@@ -886,7 +887,9 @@ impl OnePass<'_> {
         self.history.mark_removed(id, leaving, true);
         self.history.save(self.places).map_err(of_this_computer)?;
 
-        let is_tight = repository.space().is_some_and(|space| space.usable() == 0);
+        let is_tight = repository
+            .space(self.cancel)?
+            .is_some_and(|space| space.usable() == 0);
         let freed = repository
             .forget(&going, self.cancel)
             .and_then(|()| repository.prune(is_tight, self.cancel));
@@ -997,8 +1000,11 @@ impl OnePass<'_> {
         let looked = repository.snapshots(self.cancel).map(|snapshots| {
             let before = Presence::load(self.places, id);
             let now = Timestamp::now();
+            // Without an answer, what was known stays.
+            let known = before.as_ref().and_then(|before| before.space);
+            let space = repository.space(self.cancel).unwrap_or(known);
             Presence {
-                space: disk::space(&destination.path),
+                space,
                 ..Presence::take(self.history, id, &snapshots, before.as_ref(), now)
             }
         });
@@ -1031,8 +1037,8 @@ impl OnePass<'_> {
 }
 
 /// Refuses a copy that would fill the disk to the last byte.
-fn has_room(destination: &Destination) -> Result<(), Failure> {
-    match disk::space(&destination.path) {
+fn has_room(repository: &Repository, cancel: &Cancel) -> Result<(), Failure> {
+    match repository.space(cancel)? {
         Some(space) if space.usable() == 0 => Err(no_reserve(space)),
         _ => Ok(()),
     }
@@ -1053,7 +1059,8 @@ fn fuller(places: &Places, destination: &Destination) -> Failure {
         .into_iter()
         .filter_map(|folder| folder.ancestors().find_map(disk::free_space))
         .min();
-    match (of_restic, disk::free_space(&destination.path)) {
+    let of_copies = destination.address.folder().and_then(disk::free_space);
+    match (of_restic, of_copies) {
         (Some(here), Some(there)) if here < there => Failure::HomeFull,
         _ => Failure::DiskFull,
     }
@@ -1067,15 +1074,16 @@ pub fn open(
     destination: &Destination,
     cancel: &Cancel,
 ) -> Result<Repository, Failure> {
-    if !repository::is_present(&destination.path) {
+    if !destination.address.is_there() {
         return Err(reach::why_absent(destination));
     }
-    let repository = Repository {
-        restic: Restic::find(settings.restic.as_deref())?,
-        address: destination.path.clone(),
-        password: keyring::load(&destination.id, cancel)?,
-        cache: Some(places.restic_cache()),
-    };
+    let restic = Restic::find(settings.restic.as_deref())?;
+    let password = keyring::load(&destination.id, cancel)?;
+    let repository = Repository::new(places, restic, &destination.address, password);
+    if repository.address.server().is_some() {
+        // restic often loses the words of ssh, and with them the reason.
+        repository.space(cancel)?;
+    }
     let id = repository.id(cancel)?;
     if destination.repository.as_ref() != Some(&id) {
         return Err(Failure::WrongRepository);
@@ -1140,7 +1148,8 @@ fn finish(
 
         // The room there was at the last look, for a disk that is unmounted.
         let seen = looks.get(id).and_then(|look| look.space);
-        if let Some(space) = disk::space(&destination.path).or(seen) {
+        let now_there = destination.address.folder().and_then(disk::space);
+        if let Some(space) = now_there.or(seen) {
             let days = room::days_left(history, id, space, &now);
             if days.is_none_or(|days| days > room::PLENTY) {
                 heartbeat.filling.remove(id);

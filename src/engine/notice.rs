@@ -237,7 +237,7 @@ mod tests {
         let destination = Destination {
             id: "d".into(),
             name: "Blue disk".into(),
-            path: "/mnt/disk".into(),
+            address: "/mnt/disk".into(),
             disk,
             added: Timestamp::UNIX_EPOCH,
             repository: None,
@@ -280,7 +280,7 @@ mod tests {
         let destination = Destination {
             id: "d".into(),
             name: "Blue disk".into(),
-            path: "/mnt/disk".into(),
+            address: "/mnt/disk".into(),
             disk: DiskKind::AlwaysPlugged,
             added: Timestamp::UNIX_EPOCH,
             repository: Some("r".into()),

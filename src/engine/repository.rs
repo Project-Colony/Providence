@@ -4,6 +4,7 @@
 //! deleted by [`Repository::forget`] and [`Repository::prune`] alone, which only
 //! [`super::run`] calls, for the copies the user agreed to: see [`super::cleaning`].
 
+use super::address::Address;
 use super::caches::{self, Wishes};
 use super::disk::{self, Space};
 use super::exclusion::{below_each, escape, literal};
@@ -14,12 +15,13 @@ use super::messages::{
     BackupLine, Config, DiffLine, ListLine, PruneLine, RestoreLine, Snapshot, TAG, Thinned,
 };
 use super::password::Password;
-use super::places::SETTINGS_FILE;
+use super::places::{Places, SETTINGS_FILE};
 use super::progress::Amount;
 use super::put_back;
-use super::restic::{Cancel, Ending, Restic};
+use super::restic::{Cancel, Ending, Restic, Target};
 use super::settings::Settings;
 use super::sources::Sources;
+use super::ssh::{self, Keys};
 use super::unread::{Group, Reason};
 use crate::NAME;
 use jiff::Timestamp;
@@ -37,7 +39,9 @@ pub const PARTS: u8 = 26;
 #[derive(Debug, Clone)]
 pub struct Repository {
     pub restic: Restic,
-    pub address: PathBuf,
+    pub address: Address,
+    /// What opens the server, when it is on one.
+    pub keys: Keys,
     pub password: Password,
     /// The cache folder of restic. `None` reads everything from the disk.
     pub cache: Option<PathBuf>,
@@ -71,9 +75,33 @@ pub fn is_present(address: &Path) -> bool {
 }
 
 impl Repository {
-    /// The room on the disk it is on.
-    pub fn space(&self) -> Option<Space> {
-        disk::space(&self.address)
+    /// The one of a destination, with this password. Opens nothing.
+    pub fn new(places: &Places, restic: Restic, address: &Address, password: Password) -> Self {
+        Self {
+            restic,
+            address: address.clone(),
+            keys: places.ssh(),
+            password,
+            cache: Some(places.restic_cache()),
+        }
+    }
+
+    /// The room on the disk it is on. For a server this makes a connection, which says
+    /// better than restic why there is none.
+    pub fn space(&self, cancel: &Cancel) -> Result<Option<Space>, Failure> {
+        match &self.address {
+            Address::Folder { path } => Ok(disk::space(path)),
+            Address::Server { server } => ssh::probe(server, &self.keys, cancel),
+        }
+    }
+
+    pub fn target(&self) -> Target<'_> {
+        Target {
+            address: &self.address,
+            keys: &self.keys,
+            password: &self.password,
+            cache: self.cache.as_deref(),
+        }
     }
 
     /// Creates the repository.
@@ -295,9 +323,7 @@ impl Repository {
         on_bytes: impl FnMut(&[u8]) -> bool,
     ) -> Result<(), Failure> {
         self.restic.read(
-            &self.address,
-            self.cache.as_deref(),
-            &self.password,
+            self.target(),
             ["--no-lock", "dump", snapshot, path],
             cancel,
             on_bytes,
@@ -636,14 +662,7 @@ impl Repository {
         cancel: &Cancel,
         on_line: impl FnMut(&str),
     ) -> Result<Ending, Failure> {
-        self.restic.run(
-            &self.address,
-            self.cache.as_deref(),
-            &self.password,
-            arguments,
-            cancel,
-            on_line,
-        )
+        self.restic.run(self.target(), arguments, cancel, on_line)
     }
 
     /// [`Self::run`] for a command that needs the lock. A killed restic leaves

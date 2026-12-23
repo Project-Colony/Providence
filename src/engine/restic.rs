@@ -1,9 +1,11 @@
 //! Finding restic, starting it, stopping it, and understanding how it ended.
 
+use super::address::Address;
 use super::disk;
 use super::failure::Failure;
 use super::messages::ErrorLine;
 use super::password::Password;
+use super::ssh::Keys;
 use super::unread::{Reason, Unread};
 use std::collections::BTreeMap;
 use std::env;
@@ -38,6 +40,16 @@ pub struct Restic {
     pub version: Version,
 }
 
+/// The copies a command is about, and what opens them.
+#[derive(Debug, Clone, Copy)]
+pub struct Target<'a> {
+    pub address: &'a Address,
+    pub keys: &'a Keys,
+    pub password: &'a Password,
+    /// The cache folder of restic. `None` reads everything from the copies.
+    pub cache: Option<&'a Path>,
+}
+
 impl Restic {
     /// The program chosen in Preferences, or the one found on this computer.
     pub fn find(chosen: Option<&Path>) -> Result<Self, Failure> {
@@ -54,19 +66,17 @@ impl Restic {
         Ok(Self { program, version })
     }
 
-    /// Runs one restic command on the repository at `address` and hands each
-    /// line of its standard output to `on_line`. How it ended is an
+    /// Runs one restic command on a repository and hands each line of its standard output
+    /// to `on_line`. How it ended is an
     /// [`Ending`]; an `Err` means it could not run at all.
     pub fn run<S: AsRef<OsStr>>(
         &self,
-        address: &Path,
-        cache: Option<&Path>,
-        password: &Password,
+        target: Target<'_>,
         arguments: impl IntoIterator<Item = S>,
         cancel: &Cancel,
         mut on_line: impl FnMut(&str),
     ) -> Result<Ending, Failure> {
-        self.start(address, cache, password, arguments, cancel, |stdout| {
+        self.start(target, arguments, cancel, |stdout| {
             for_each_line(stdout, &mut on_line)
         })
     }
@@ -76,9 +86,7 @@ impl Restic {
     /// enough.
     pub fn read<S: AsRef<OsStr>>(
         &self,
-        address: &Path,
-        cache: Option<&Path>,
-        password: &Password,
+        target: Target<'_>,
         arguments: impl IntoIterator<Item = S>,
         cancel: &Cancel,
         mut on_bytes: impl FnMut(&[u8]) -> bool,
@@ -88,7 +96,7 @@ impl Restic {
         // the file.
         let quiet = [OsString::from("--quiet")].into_iter();
         let arguments = quiet.chain(arguments.into_iter().map(|one| one.as_ref().into()));
-        let ending = self.start(address, cache, password, arguments, cancel, |mut stdout| {
+        let ending = self.start(target, arguments, cancel, |mut stdout| {
             let mut buffer = vec![0; 128 * 1024];
             loop {
                 match stdout.read(&mut buffer)? {
@@ -111,9 +119,7 @@ impl Restic {
 
     fn start<S: AsRef<OsStr>>(
         &self,
-        address: &Path,
-        cache: Option<&Path>,
-        password: &Password,
+        target: Target<'_>,
         arguments: impl IntoIterator<Item = S>,
         cancel: &Cancel,
         read: impl FnOnce(ChildStdout) -> io::Result<()>,
@@ -130,12 +136,15 @@ impl Restic {
             .env("RESTIC_PROGRESS_FPS", "2")
             .arg("--json")
             .arg("--repo")
-            .arg(address)
-            .args(cache_arguments(cache))
-            .args(arguments)
+            .arg(target.address.for_restic())
+            .args(cache_arguments(target.cache))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if target.address.server().is_some() {
+            command.args(target.keys.of_restic());
+        }
+        command.args(arguments);
         hide_console(&mut command);
 
         let mut child = command.spawn().map_err(|error| match error.kind() {
@@ -155,7 +164,7 @@ impl Restic {
         });
         // An early end, such as an unknown repository, closes this pipe before
         // reading it. The exit code says why.
-        let _ = send_password(stdin, password);
+        let _ = send_password(stdin, target.password);
         let read = read(stdout);
 
         let code = cancel.finish()?;
@@ -163,7 +172,7 @@ impl Restic {
         read?;
 
         Ok(Ending {
-            address: address.to_path_buf(),
+            address: target.address.clone(),
             code,
             errors,
             stopped: cancel.is_stopped(),
@@ -306,8 +315,27 @@ impl Errors {
     fn end_with_a_denial(&self) -> bool {
         self.lines.last().is_some_and(|line| {
             let line = line.to_lowercase();
-            line.contains("permission denied") || line.contains("access is denied")
+            let words = [
+                "permission denied",
+                "access is denied",
+                // Some servers give no better reason.
+                "ssh_fx_failure",
+            ];
+            words.iter().any(|word| line.contains(word))
         })
+    }
+
+    /// The connection to a server could not be made, or was lost.
+    fn is_about_the_line(&self) -> bool {
+        let words = [
+            "unable to start the sftp session",
+            "ssh command exited",
+            "connection lost",
+            "connection reset",
+            "broken pipe",
+            "file already closed",
+        ];
+        words.iter().any(|word| self.mention(word))
     }
 }
 
@@ -315,7 +343,7 @@ impl Errors {
 #[derive(Debug)]
 pub struct Ending {
     /// The repository it ran on.
-    address: PathBuf,
+    address: Address,
     /// `None` when a signal ended it.
     pub code: Option<i32>,
     pub errors: Errors,
@@ -336,17 +364,25 @@ impl Ending {
         if self.stopped {
             return Failure::Stopped;
         }
+        let is_away = self.address.server().is_some() && self.errors.is_about_the_line();
         match self.code {
+            Some(10) if self.address.server().is_some() => Failure::NotOnServer,
             Some(10) => Failure::DestinationAbsent,
             Some(11) => Failure::RepositoryBusy,
             Some(12) => Failure::WrongPassword,
             _ if self.errors.lines.iter().any(|line| is_about_room(line)) => Failure::DiskFull,
             Some(130) => Failure::Interrupted,
+            _ if is_away => super::ssh::refusal(&self.detail()),
             // 0.17.0 has no code of its own for this.
             _ if self.errors.mention("wrong password or no key found") => Failure::WrongPassword,
             _ if self.errors.mention("read-only file system") => Failure::ReadOnly,
-            _ if self.errors.end_with_a_denial() => Failure::NotAllowed {
-                folder: self.address.display().to_string(),
+            _ if self.errors.end_with_a_denial() => match self.address.server() {
+                Some(server) => Failure::NotAllowedThere {
+                    folder: server.path.clone(),
+                },
+                None => Failure::NotAllowed {
+                    folder: self.address.to_string(),
+                },
             },
             _ if self.errors.mention("ciphertext verification failed")
                 || self.errors.mention("repository contains errors") =>
@@ -488,14 +524,14 @@ fn interrupt(child: &mut Child) {
 /// Without this, each command flashes a console window: Providence has none
 /// to share.
 #[cfg(windows)]
-fn hide_console(command: &mut Command) {
+pub(super) fn hide_console(command: &mut Command) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     command.creation_flags(CREATE_NO_WINDOW);
 }
 
 #[cfg(not(windows))]
-fn hide_console(_command: &mut Command) {}
+pub(super) fn hide_console(_command: &mut Command) {}
 
 /// Looks in PATH, then where people put programs by hand: a systemd service
 /// does not get the PATH of the terminal.

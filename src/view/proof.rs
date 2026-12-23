@@ -3,12 +3,14 @@
 
 use super::folders::FLUSH;
 use super::pieces::{self, Weight, words};
-use super::{disks, folders};
+use super::{disks, folders, server};
 use crate::app::cleaning::CleaningMessage;
 use crate::app::copies::CopiesMessage;
 use crate::app::home::{HomeMessage, Panel};
+use crate::app::server::ServerMessage;
 use crate::app::sheet::SheetMessage;
 use crate::app::{App, Message};
+use crate::engine::address::Address;
 use crate::engine::due::{self, State};
 use crate::engine::history::{Copy, Different, Entry, Outcome, Task as Job};
 use crate::engine::progress::Activity;
@@ -78,7 +80,7 @@ fn destination<'a>(
     let color = look.text_in(look.heading, look.surface);
     let muted = look.text_in(look.muted, look.surface);
     let destination = &one.destination;
-    let path = destination.path.display().to_string();
+    let path = destination.address.to_string();
     let path = fit(
         &path,
         look.typo.regular,
@@ -102,7 +104,7 @@ fn destination<'a>(
     };
 
     let block = column![head, facts(app, look, status, one, narrow)]
-        .push(problem(look, status, one))
+        .push(problem(app, look, status, one))
         .extend(gone(app, look, one, narrow))
         .extend(different(app, look, one, narrow))
         .extend(upheavals(look, one, narrow))
@@ -238,10 +240,13 @@ fn last_check(app: &App, status: &Status, one: &DestinationStatus) -> Fact {
     Fact::new("fact_check", date::ago(at, &app.now)).note(note)
 }
 
-/// Can a pass reach this disk? It mounts what nobody mounted.
+/// Can a pass try this disk? It mounts what nobody mounted, and calls a server whatever
+/// it said the last time.
 fn is_plugged_in(app: &App, one: &DestinationStatus) -> bool {
     let id = &one.destination.id;
-    app.is_here(id) || app.around.standing.get(id) == Some(&Standing::Plugged)
+    one.destination.address.server().is_some()
+        || app.is_here(id)
+        || app.around.standing.get(id) == Some(&Standing::Plugged)
 }
 
 fn next_copy(app: &App, status: &Status, one: &DestinationStatus) -> Fact {
@@ -274,7 +279,13 @@ fn next_copy(app: &App, status: &Status, one: &DestinationStatus) -> Fact {
 fn room_left(app: &App, status: &Status, one: &DestinationStatus) -> Fact {
     let id = &one.destination.id;
     let Some(space) = app.around.space.get(id) else {
-        return Fact::new("fact_free", t("free_unknown"));
+        return Fact::new(
+            "fact_free",
+            t(match one.destination.address {
+                Address::Folder { .. } => "free_unknown",
+                Address::Server { .. } => "free_unknown_server",
+            }),
+        );
     };
     let fact = Fact::new("fact_free", size_of(space.free));
     // The room that was made is worth a word for a while.
@@ -312,10 +323,15 @@ fn room_left(app: &App, status: &Status, one: &DestinationStatus) -> Fact {
 
 fn disk(app: &App, one: &DestinationStatus) -> Fact {
     let kind = t(match one.destination.disk {
+        _ if one.destination.address.server().is_some() => "disk_server",
         DiskKind::AlwaysPlugged => "disk_fixed",
         DiskKind::Removable => "disk_removable",
     });
-    let fact = Fact::new("fact_kind", kind);
+    let label = match one.destination.address {
+        Address::Folder { .. } => "fact_kind",
+        Address::Server { .. } => "fact_place",
+    };
+    let fact = Fact::new(label, kind);
     let is_here = app.is_here(&one.destination.id);
     match app.around.standing.get(&one.destination.id) {
         Some(Standing::Plugged) => return fact.note(t("disk_plugged")),
@@ -325,7 +341,11 @@ fn disk(app: &App, one: &DestinationStatus) -> Fact {
     match one.last_seen {
         Some(at) if !is_here => {
             let when = date::ago(at, &app.now);
-            fact.note(t_with("disk_away", &[("when", &when)]))
+            let key = match one.destination.address {
+                Address::Folder { .. } => "disk_away",
+                Address::Server { .. } => "server_away",
+            };
+            fact.note(t_with(key, &[("when", &when)]))
         }
         Some(at) => fact.note(t_with("disk_seen", &[("when", &date::ago(at, &app.now))])),
         None => fact,
@@ -349,6 +369,7 @@ fn last_error(app: &App, status: &Status, one: &DestinationStatus) -> Fact {
 
 /// Why the state is not green, and what to do.
 fn problem<'a>(
+    app: &App,
     look: &Look,
     status: &Status,
     one: &DestinationStatus,
@@ -411,14 +432,28 @@ fn problem<'a>(
             look.surface,
         )
     });
+    let id = &one.destination.id;
+    let of_server = match failure {
+        Failure::KeyRefused { .. } => Some(("server_copy_line", ServerMessage::CopyLine)),
+        Failure::ServerChanged => Some(("server_look", ServerMessage::Compare(id.clone()))),
+        _ => None,
+    };
+    let stranger = app.home.stranger.as_ref().filter(|one| one.id == *id);
+    let of_server = of_server.filter(|_| stranger.is_none());
+    let of_server = of_server.map(|(label, message)| {
+        pieces::button_on(look, t(label), Some(message.into()), look.surface)
+    });
+    let stranger = stranger.map(|one| server::stranger(app, look, one));
     let buttons = row![]
+        .push(of_server)
         .push(another)
         .push(copy)
         .push(retype)
         .spacing(look.gap(8.0))
         .wrap()
         .vertical_spacing(look.gap(8.0));
-    Some(column![lines, buttons].spacing(look.gap(8.0)).into())
+    let all = column![lines, buttons].push(stranger);
+    Some(all.spacing(look.gap(8.0)).into())
 }
 
 /// Why the buttons of an encrypted disk do nothing.
@@ -786,7 +821,9 @@ fn make_room<'a>(
     let too_old = app.restic_too_old(id);
     let what = match held {
         _ if status.cleaning.contains_key(id) => Err(t("make_room_already")),
-        _ if !app.is_here(id) => Err(t(if is_plugged_in(app, one) {
+        _ if !app.is_here(id) => Err(t(if one.destination.address.server().is_some() {
+            "server_first"
+        } else if is_plugged_in(app, one) {
             "make_room_mount"
         } else {
             "disk_first"

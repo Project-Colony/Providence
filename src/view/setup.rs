@@ -3,7 +3,8 @@
 use super::folders::{CardFace, files_on_card, grid};
 use super::left_out;
 use super::pieces::{self, Weight, words};
-use super::sheet;
+use super::{server, sheet};
+use crate::app::server::ServerForm;
 use crate::app::setup::{Counting, Drive, Place, Setup, SetupMessage, Step};
 use crate::app::sheet::SheetMessage;
 use crate::app::{App, Message};
@@ -41,7 +42,9 @@ pub fn view<'a>(app: &'a App, setup: &'a Setup, look: &Look, size: Size) -> Elem
     let low = size.height < look.px(480.0);
     // The sheet is to be copied by hand: it gets the room of the steps too.
     let is_sheet = ready && setup.step == Step::Sheet && !setup.caches_open;
-    let has_steps = ready && !low && !(is_sheet && size.height < look.px(760.0));
+    // So do the two things to do on a server.
+    let is_tall = is_sheet || (ready && server::is_met(setup));
+    let has_steps = ready && !low && !(is_tall && size.height < look.px(760.0));
     let question = if ready && setup.caches_open {
         caches(look, setup)
     } else if ready {
@@ -330,6 +333,17 @@ fn caches_line<'a>(look: &Look, setup: &Setup) -> Option<Element<'a, Message>> {
 /// Where the copies go.
 fn disk<'a>(look: &Look, setup: &'a Setup) -> Element<'a, Message> {
     let picked = setup.place.as_ref();
+    let server = setup.server.as_ref();
+    // Two things to do elsewhere, with nothing around them.
+    if let Some(met) = server
+        .and_then(ServerForm::met)
+        .filter(|_| picked.is_none())
+    {
+        let title = heading(look, t("ask_server"), t("ask_server_what"));
+        return column![title, server::introduce(look, met)]
+            .spacing(look.gap(14.0))
+            .into();
+    }
     let mut cards: Vec<Element<'a, Message>> = setup
         .disks
         .iter()
@@ -337,13 +351,11 @@ fn disk<'a>(look: &Look, setup: &'a Setup) -> Element<'a, Message> {
         .collect();
     // A folder that is on none of the disks above has a card of its own.
     if let Some(place) = picked
-        && !setup
-            .disks
-            .iter()
-            .any(|drive| place.spot.path.starts_with(&drive.path))
+        && place.spot.address.folder().is_some()
+        && !setup.disks.iter().any(|drive| place.is_on(&drive.path))
     {
         let drive = Drive {
-            path: place.spot.path.clone(),
+            path: place.spot.address.to_string().into(),
             free: place.spot.space.map(|space| space.free),
             has_copies: place.spot.existing,
         };
@@ -362,7 +374,9 @@ fn disk<'a>(look: &Look, setup: &'a Setup) -> Element<'a, Message> {
         press.on_press(SetupMessage::PickDisk.into())
     }));
 
-    if picked.is_none() {
+    cards.push(server::card(look, setup));
+
+    if picked.is_none() && setup.server.is_none() {
         cards.push(typed(look, setup, "type_disk"));
     }
 
@@ -378,6 +392,12 @@ fn disk<'a>(look: &Look, setup: &'a Setup) -> Element<'a, Message> {
     };
     let title = heading(look, t(title), &what);
     column![title, grid(look, cards)]
+        .push(server.map(|form| server::form(look, form)))
+        .push(
+            server
+                .filter(|_| picked.is_none())
+                .map(|_| server::risk(look)),
+        )
         .push(picked.map(|place| questions(look, setup, place)))
         .spacing(look.gap(18.0))
         .into()
@@ -385,7 +405,7 @@ fn disk<'a>(look: &Look, setup: &'a Setup) -> Element<'a, Message> {
 
 fn disk_card<'a>(look: &Look, picked: Option<&Place>, drive: &Drive) -> Element<'a, Message> {
     let path = drive.path.as_path();
-    let chosen = picked.is_some_and(|place| place.spot.path.starts_with(path));
+    let chosen = picked.is_some_and(|place| place.is_on(path));
     let card = CardFace {
         kind: Kind::Disk,
         card: if chosen { Card::Chosen } else { Card::Plain },
@@ -443,7 +463,7 @@ fn questions<'a>(look: &Look, setup: &Setup, place: &'a Place) -> Element<'a, Me
     let color = look.text_in(look.heading, look.ground);
     let muted = look.text_in(look.muted, look.ground);
     let line = |text: String, color: Color| words(look, text, 13, Weight::Plain, color);
-    let path = place.spot.path.display().to_string();
+    let path = place.spot.address.to_string();
     let path = fit(
         &path,
         look.typo.regular,
@@ -463,6 +483,7 @@ fn questions<'a>(look: &Look, setup: &Setup, place: &'a Place) -> Element<'a, Me
     };
     let where_to = line(t_with(key, &[("path", &path)]), color);
 
+    let is_server = place.spot.address.server().is_some();
     let name = pieces::field(look, t("disk_name"), &place.name, |text| {
         SetupMessage::Name(text).into()
     })
@@ -477,6 +498,7 @@ fn questions<'a>(look: &Look, setup: &Setup, place: &'a Place) -> Element<'a, Me
         )
     };
     let rhythm = t(match place.disk {
+        _ if is_server => "disk_server_what",
         DiskKind::AlwaysPlugged => "disk_fixed_what",
         DiskKind::Removable => "disk_removable_what",
     });
@@ -491,7 +513,13 @@ fn questions<'a>(look: &Look, setup: &Setup, place: &'a Place) -> Element<'a, Me
     .spacing(look.gap(8.0))
     .wrap()
     .vertical_spacing(look.gap(8.0));
+    let room = place.spot.space.filter(|_| is_server);
+    let room = is_server.then(|| match room {
+        Some(space) => t_with("server_free", &[("size", &size_of(space.free))]),
+        None => t("server_free_unknown").to_string(),
+    });
     column![where_to]
+        .push(room.map(|room| line(room, color)))
         .push(place.spot.same_disk.then(|| warning("disk_same")))
         .push(setup.too_large().map(|(files, space)| {
             let sizes = [
@@ -504,10 +532,15 @@ fn questions<'a>(look: &Look, setup: &Setup, place: &'a Place) -> Element<'a, Me
             line(t_with("disk_small", &sizes), color)
         }))
         .push(
-            row![
-                titled("disk_name", name.into()),
-                titled("disk_kind", kinds.into()),
-            ]
+            row![titled(
+                if is_server {
+                    "server_name"
+                } else {
+                    "disk_name"
+                },
+                name.into()
+            ),]
+            .push((!is_server).then(|| titled("disk_kind", kinds.into())))
             .spacing(look.gap(16.0))
             .wrap()
             .vertical_spacing(look.gap(8.0)),
@@ -572,7 +605,7 @@ fn sheet_step<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
             .spacing(look.gap(16.0))
             .into();
     }
-    column![title, sheet::body(app, look, view, None)]
+    column![title, sheet::body(app, look, view, false)]
         .spacing(look.gap(16.0))
         .into()
 }
@@ -655,12 +688,14 @@ fn is_about_password(failure: &Failure) -> bool {
 /// What the step has to say, next to the button it answers: why a folder was
 /// refused, what went wrong, or that work is under way.
 fn answer<'a>(look: &Look, setup: &Setup, app: &App) -> Option<Element<'a, Message>> {
-    if setup.working.is_some() {
+    let waits_for = setup.server.as_ref().and_then(server::waits_for);
+    let waits_for = waits_for.or(setup.working.is_some().then(|| t("preparing")));
+    if let Some(what) = waits_for {
         let muted = look.text_in(look.muted, look.ground);
         return Some(
             row![
                 pieces::dots(look, look.safe, app.now.second()),
-                words(look, t("preparing"), 12, Weight::Plain, muted),
+                words(look, what, 12, Weight::Plain, muted),
             ]
             .spacing(look.gap(10.0))
             .align_y(Vertical::Center)
@@ -692,7 +727,12 @@ fn next<'a>(look: &Look, setup: &'a Setup, app: &'a App, narrow: bool) -> Elemen
     let possible = setup.can_continue() && (setup.step != Step::Sheet || typed_back);
     let mut folders = setup.draft.folders.iter();
     let only_copies = !setup.draft.game_saves && folders.all(|one| setup.absent.contains(one));
+    // A server is not a place before it has let this computer in.
+    let of_server = setup.server.as_ref();
+    let of_server = of_server.filter(|_| setup.step == Step::Disk && setup.place.is_none());
+    let of_server = of_server.map(server::next);
     let label = t(match setup.step {
+        _ if let Some((label, _)) = &of_server => label,
         Step::Sheet if only_copies => "see_my_copies",
         Step::Sheet => "start_first_copy",
         _ => "continue",
@@ -709,13 +749,15 @@ fn next<'a>(look: &Look, setup: &'a Setup, app: &'a App, narrow: bool) -> Elemen
         format!("{}…", count("files_counted", files))
     };
     let back = match setup.step {
-        Step::Disk if setup.working.is_none() && !setup.adding => Some(pieces::link(
-            look,
-            t("back"),
-            12,
-            look.text_in(look.muted, look.ground),
-            Some(SetupMessage::Back.into()),
-        )),
+        Step::Disk if setup.working.is_none() && (!setup.adding || server::is_met(setup)) => {
+            Some(pieces::link(
+                look,
+                t("back"),
+                12,
+                look.text_in(look.muted, look.ground),
+                Some(SetupMessage::Back.into()),
+            ))
+        }
         _ => None,
     };
     // The way in for a new computer. Not once a disk was chosen.
@@ -730,10 +772,13 @@ fn next<'a>(look: &Look, setup: &'a Setup, app: &'a App, narrow: bool) -> Elemen
         pieces::main_button(
             look,
             label,
-            possible.then(|| match setup.step {
-                Step::Sheet => SetupMessage::Finish.into(),
-                _ => SetupMessage::Continue.into(),
-            }),
+            match of_server {
+                Some((_, message)) => message,
+                None => possible.then(|| match setup.step {
+                    Step::Sheet => SetupMessage::Finish.into(),
+                    _ => SetupMessage::Continue.into(),
+                }),
+            },
         )
         .width(width),
     ]

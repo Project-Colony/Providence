@@ -99,7 +99,7 @@ impl Devices {
         for one in &mut settings.destinations {
             if let Some(path) = self.elsewhere(one) {
                 tracing::info!("{} is now at {}", one.name, path.display());
-                one.path = path;
+                one.address = path.into();
             }
         }
     }
@@ -107,7 +107,7 @@ impl Devices {
     /// The folder of the copies when it is no longer where it was.
     fn elsewhere(&self, destination: &Destination) -> Option<PathBuf> {
         let volume = destination.volume.as_ref()?;
-        if repository::is_present(&destination.path) {
+        if destination.address.is_there() {
             return None;
         }
         self.points(volume)
@@ -254,20 +254,28 @@ mod tests {
             ..Settings::default()
         };
         devices.follow(&mut settings);
-        assert_eq!(settings.destinations[0].path, copies, "nothing moved");
+        assert_eq!(
+            settings.destinations[0].address,
+            copies.clone().into(),
+            "nothing moved"
+        );
 
         // Taken away, and back under another name.
         fs::remove_dir_all(copies.parent().unwrap()).unwrap();
         computer.mount(&[]);
         assert_eq!(devices.standing(&volume), Standing::Plugged);
         devices.follow(&mut settings);
-        assert_eq!(settings.destinations[0].path, copies);
+        assert_eq!(settings.destinations[0].address, copies.clone().into());
         computer.mount(&[("dev/sdb1", "media/Blue disk1")]);
         devices.follow(&mut settings);
-        assert_eq!(settings.destinations[0].path, copies, "no copies there");
+        assert_eq!(
+            settings.destinations[0].address,
+            copies.clone().into(),
+            "no copies there"
+        );
         let moved = computer.copies_at("media/Blue disk1/Providence");
         devices.follow(&mut settings);
-        assert_eq!(settings.destinations[0].path, moved);
+        assert_eq!(settings.destinations[0].address, moved.clone().into());
 
         computer.mount(&[]);
         fs::remove_file(devices.by_uuid.join("AB12-CD34")).unwrap();

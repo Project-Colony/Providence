@@ -6,7 +6,6 @@
 //! eject it.
 
 use super::failure::Failure;
-use super::repository;
 use super::settings::Destination;
 use super::udisks::{self, Refusal};
 use super::volume::{Devices, Standing};
@@ -73,7 +72,7 @@ impl Reached {
         match udisks::mount(&volume, false) {
             Ok(mounted) => {
                 tracing::info!("{name} is at {}", mounted.point.display());
-                self.destination.path = volume.at(&mounted.point);
+                self.destination.address = volume.at(&mounted.point).into();
                 self.by_us = mounted.by_us;
             }
             Err(Refusal::Absent) => {}
@@ -85,7 +84,7 @@ impl Reached {
     }
 
     pub fn is_there(&self) -> bool {
-        repository::is_present(&self.destination.path)
+        self.destination.address.is_there()
     }
 
     /// Unmounts the disk if this pass mounted it, or if it must be ejected.

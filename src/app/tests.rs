@@ -1665,3 +1665,69 @@ fn old_copies_go_only_with_a_yes_and_a_click_keeps_a_day() {
         assert!(driver.app.home.cleaning.is_none());
     });
 }
+
+/// Nothing is sent anywhere before the user has compared the fingerprint.
+#[test]
+fn a_server_is_recognised_before_it_gets_anything() {
+    use super::server::{Meeting, Met};
+    use super::setup::{Setup, Step};
+    use crate::engine::ssh::{HostKey, Server};
+    with_globals(|| {
+        let mut app = sample::app(sample::status(
+            Settings::default(),
+            crate::engine::history::History::default(),
+        ));
+        let mut setup = Setup::new(Settings::default());
+        setup.step = Step::Disk;
+        setup.restic = Some(Ok(()));
+        app.page = Page::Setup(Box::new(setup));
+        let mut driver = Driver::new(app, Size::new(1160.0, 900.0));
+        let form = |driver: &Driver, is: &dyn Fn(&Setup) -> bool| match &driver.app.page {
+            Page::Setup(setup) => is(setup),
+            Page::Home => panic!("the setup is over"),
+        };
+        driver.click_on("On a server");
+        // The keyboard is in the first field.
+        for letter in "nas.local".chars() {
+            let letter = letter.to_string();
+            driver.key_with(
+                Key::Character(letter.as_str().into()),
+                Modifiers::empty(),
+                Some(&letter),
+            );
+        }
+        driver.click_on("Look for this server");
+        assert!(driver.find("Type the user and the server").is_some());
+        assert!(form(&driver, &|setup| setup.problem.is_none()
+            && matches!(
+                setup.server.as_ref().unwrap().step,
+                Meeting::Typing
+            )));
+
+        driver.send(ServerMessage::Address("ada@nas.local".into()));
+        assert!(driver.find("Type the user and the server").is_none());
+        let met = Met {
+            server: Server::parse("ada@nas.local", "", "c").unwrap(),
+            key: HostKey::sample("SHA256:abc"),
+            line: "restrict ssh-ed25519 AAAA Providence".into(),
+        };
+        driver.send(ServerMessage::Met(Ok(met.clone())));
+        assert!(driver.find("SHA256:abc").is_some());
+        assert!(driver.find("Continue").is_none(), "only a yes goes on");
+        // Back to the address, and not to the folders.
+        driver.click_on("Back");
+        assert!(form(&driver, &|setup| setup.step == Step::Disk
+            && setup.server.is_some()));
+        assert!(driver.find("SHA256:abc").is_none());
+
+        // Another address is another server.
+        driver.send(ServerMessage::Met(Ok(met)));
+        driver.send(ServerMessage::Address("ada@other.local".into()));
+        assert!(form(&driver, &|setup| setup
+            .server
+            .as_ref()
+            .unwrap()
+            .met()
+            .is_none()));
+    });
+}

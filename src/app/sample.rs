@@ -68,7 +68,7 @@ pub fn destination(id: &str, name: &str, path: &str, disk: DiskKind) -> Destinat
     Destination {
         id: id.into(),
         name: name.into(),
-        path: path.into(),
+        address: path.into(),
         disk,
         added: "2026-10-20T00:00:00Z".parse().unwrap(),
         repository: Some("number".into()),

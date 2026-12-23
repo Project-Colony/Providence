@@ -54,7 +54,7 @@ jobs:
       - name: Prepare the restic tests
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends restic dbus
+          sudo apt-get install --yes --no-install-recommends restic dbus openssh-server
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Test
@@ -149,7 +149,7 @@ jobs:
       - name: Prepare the restic tests
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends restic dbus
+          sudo apt-get install --yes --no-install-recommends restic dbus openssh-server
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Test on the declared version

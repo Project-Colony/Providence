@@ -272,7 +272,7 @@ mod tests {
         Destination {
             id: "d".into(),
             name: "Disk".into(),
-            path: "/mnt/disk".into(),
+            address: "/mnt/disk".into(),
             disk: kind,
             added: "2026-12-01T12:00:00Z".parse().unwrap(),
             repository: Some("r".into()),

@@ -5,7 +5,7 @@ use super::*;
 use jiff::{ToSpan, ZonedDateTime};
 use providence::engine::cleaning::{self, Agreed, Facts};
 use providence::engine::messages::Snapshot;
-use providence::engine::restic::WEIGHS;
+use providence::engine::restic::{Target, WEIGHS};
 use providence::engine::settings::KeptDay;
 
 /// What the folder of the user held at each copy.
@@ -29,7 +29,7 @@ fn past(days: &[i64]) -> (World, Trees) {
 }
 
 /// Makes a copy that is this old, and writes it down as a pass would have.
-fn copy_made(world: &World, age: i64, options: &[&str]) -> String {
+pub fn copy_made(world: &World, age: i64, options: &[&str]) -> String {
     let at = ZonedDateTime::now().checked_sub(age.days()).unwrap();
     let repository = world.repository();
     let folder = world.files().display().to_string();
@@ -41,9 +41,10 @@ fn copy_made(world: &World, age: i64, options: &[&str]) -> String {
     repository
         .restic
         .run(
-            &repository.address,
-            None,
-            &repository.password,
+            Target {
+                cache: None,
+                ..repository.target()
+            },
             arguments,
             &Cancel::default(),
             |line| {
@@ -75,13 +76,13 @@ fn copy_made(world: &World, age: i64, options: &[&str]) -> String {
 }
 
 /// The history is in the order of time, as if the copies had been made then.
-fn sort(world: &mut World) {
+pub fn sort(world: &mut World) {
     let mut history = world.history();
     history.entries.sort_by_key(|entry| entry.started);
     history.save(&world.places).unwrap();
 }
 
-fn listed(world: &World) -> Vec<Snapshot> {
+pub fn listed(world: &World) -> Vec<Snapshot> {
     world.repository().snapshots(&Cancel::default()).unwrap()
 }
 
@@ -102,7 +103,7 @@ fn going(world: &World) -> Vec<Snapshot> {
 }
 
 /// Says yes to what would go, and gives back the numbers.
-fn agree(world: &World) -> Vec<String> {
+pub fn agree(world: &World) -> Vec<String> {
     let going = going(world);
     let now = ZonedDateTime::now();
     let all: Vec<&Snapshot> = going.iter().collect();

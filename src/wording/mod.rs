@@ -11,6 +11,7 @@ use crate::engine::restic::OLDEST;
 use crate::engine::schedule::TimerState;
 use crate::engine::setup::Refusal;
 use crate::engine::sheet::quote;
+use crate::engine::ssh::BadAddress;
 use crate::i18n::{t, t_with};
 
 /// `Jeux : à jour`, or `Jeux: up to date`: each language has its own space there.
@@ -72,6 +73,24 @@ pub fn explain(failure: &Failure) -> Explanation {
             detail = cfg!(unix).then(|| ownership_command(folder));
             ("failure_not_allowed", "failure_not_allowed_todo")
         }
+        Failure::ServerAway { detail: text } => {
+            detail = Some(text.clone()).filter(|text| !text.is_empty());
+            ("failure_server_away", "failure_server_away_todo")
+        }
+        Failure::NotOnServer => ("failure_not_on_server", "failure_not_on_server_todo"),
+        Failure::KeyRefused { detail: text } => {
+            detail = Some(text.clone());
+            ("failure_key", "failure_key_todo")
+        }
+        Failure::ServerChanged => ("failure_server_changed", "failure_server_changed_todo"),
+        Failure::NotAllowedThere { folder } => {
+            return Explanation {
+                what: t_with("failure_not_allowed_there", &[("folder", folder)]),
+                todo: t("failure_not_allowed_there_todo").to_string(),
+                detail,
+            };
+        }
+        Failure::SshMissing => ("failure_ssh_missing", "failure_ssh_missing_todo"),
         Failure::NothingWouldStay => ("failure_would_empty", "failure_would_empty_todo"),
         Failure::NothingToCopy => ("failure_no_folder", "failure_no_folder_todo"),
         Failure::Different { files } => {
@@ -137,6 +156,8 @@ pub fn explain_here(failure: &Failure) -> Explanation {
     let todo = match failure {
         Failure::DestinationAbsent | Failure::Unplugged => "here_absent",
         Failure::DiskLocked => "here_disk_locked",
+        Failure::ServerAway { .. } => "here_server_away",
+        Failure::NotOnServer => "here_not_on_server",
         Failure::KeyringLocked => "here_keyring",
         Failure::RepositoryBusy => "here_busy",
         Failure::Interrupted => "here_interrupted",
@@ -157,6 +178,16 @@ pub fn explain_here(failure: &Failure) -> Explanation {
 pub fn sentence(failure: &Failure) -> String {
     let explanation = explain(failure);
     format!("{} {}", explanation.what, explanation.todo)
+}
+
+/// Why the address of a server was not accepted.
+pub fn bad_address(bad: BadAddress) -> &'static str {
+    t(match bad {
+        BadAddress::NoUser => "server_no_user",
+        BadAddress::BadName => "server_bad_name",
+        BadAddress::BadPort => "server_bad_port",
+        BadAddress::BadPath => "server_bad_path",
+    })
 }
 
 /// Why a folder was not accepted.

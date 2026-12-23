@@ -15,6 +15,7 @@ use super::practice::PracticeMessage;
 use super::put_back::Comparison;
 use super::rescue::{Doubt, Rescue};
 use super::sample::{self, destination, entry, of_the_design, settings, status};
+use super::server::{Meeting, Met, ServerForm, Stranger};
 use super::setup::{Counting, Drive, Setup, Step};
 use super::sheet::SheetMessage;
 use super::trace::{Look, Seen, SeenContent, Versions};
@@ -41,6 +42,8 @@ use crate::engine::restore::Restored;
 use crate::engine::schedule::TimerState;
 use crate::engine::settings::{DiskKind, KeptDay, Settings};
 use crate::engine::setup::Spot;
+use crate::engine::sheet::Sheet;
+use crate::engine::ssh::{HostKey, Server};
 use crate::engine::steam;
 use crate::engine::udisks;
 use crate::engine::unread::{Group, Reason, Unread};
@@ -101,6 +104,7 @@ fn draw_every_screen() {
         panels(&shots);
         past_answers(&shots);
         making_room(&shots);
+        servers(&shots);
         first_run(&shots);
         preferences(&shots);
     });
@@ -1082,7 +1086,7 @@ fn choose(setup: &mut Setup) {
 fn place(existing: bool) -> super::setup::Place {
     super::setup::Place {
         spot: Spot {
-            path: "/mnt/Jeux/Providence".into(),
+            address: "/mnt/Jeux/Providence".into(),
             existing,
             disk: DiskKind::AlwaysPlugged,
             same_disk: false,
@@ -1279,7 +1283,7 @@ fn copies_from_before(shots: &Shots) {
     };
     shots.of("93-copies-where", setup(Step::Disk, with_copies));
     let mut blue = place(true);
-    blue.spot.path = "/run/media/ada/Bleu/Providence".into();
+    blue.spot.address = "/run/media/ada/Bleu/Providence".into();
     blue.name = "Bleu".into();
     shots.of(
         "93b-copies-found",
@@ -1685,4 +1689,184 @@ fn making_room(shots: &Shots) {
     shots.of("115-english-room", known());
     shots.of("115b-english-agreed", agreed(later, &|_| {}));
     set_locale(Locale::Fr);
+}
+
+/// Copies on a server: the questions, and what can go wrong with one.
+fn servers(shots: &Shots) {
+    let met = || Met {
+        server: nas(),
+        key: HostKey::sample("SHA256:57U+/5R4OBxwm/VQ0WRuNJVkWBVLtjHd5Wtj2aPCfOA"),
+        line: "restrict,command=\"internal-sftp\" ssh-ed25519 \
+               AAAAC3NzaC1lZDI1NTE5AAAAIC/TpM8crLXpPEMrAyCZ3IZ4dG3sqGa/0rWpYZ7k/TvI Providence"
+            .into(),
+    };
+    let asked = |step: Meeting, change: &dyn Fn(&mut Setup)| {
+        setup(Step::Disk, |setup| {
+            choose(setup);
+            let mut form = ServerForm::new();
+            form.address = "ada@nas.local".into();
+            form.step = step;
+            setup.server = Some(form);
+            change(setup);
+        })
+    };
+    let on_server = |setup: &mut Setup, existing: bool, space: Option<Space>| {
+        let mut place = place(existing);
+        place.spot.address = nas().into();
+        place.spot.space = space;
+        place.name = "nas.local".into();
+        setup.place = Some(place);
+    };
+    let space = Some(Space {
+        free: 2_400_000_000_000,
+        total: 4_000_000_000_000,
+    });
+    shots.of("120-server-card", setup(Step::Disk, choose));
+    let mut empty = asked(Meeting::Typing, &|setup| {
+        if let Some(form) = &mut setup.server {
+            form.address.clear();
+        }
+    });
+    empty.notice = None;
+    shots.of("120b-server-typing", empty);
+    let refused = |setup: &mut Setup| {
+        let bad = crate::engine::ssh::BadAddress::NoUser;
+        setup.refusal = Some(crate::wording::bad_address(bad));
+    };
+    shots.of("120c-server-refused", asked(Meeting::Typing, &refused));
+    shots.of(
+        "121-server-calls",
+        asked(Meeting::Calling(Default::default()), &|_| {}),
+    );
+    let silent = |setup: &mut Setup| {
+        setup.problem = Some(Failure::ServerAway {
+            detail: "nas.local: No route to host".into(),
+        });
+    };
+    shots.of("121b-server-silent", asked(Meeting::Typing, &silent));
+    shots.of("122-server-met", asked(Meeting::Met(met()), &|_| {}));
+    let mut driver = Driver::new(
+        asked(Meeting::Met(met()), &|_| {}),
+        Size::new(1160.0, 900.0),
+    );
+    shots.save("122b-server-met-900", &mut driver);
+    driver.resize(Size::new(520.0, 900.0));
+    shots.save("122c-server-met-520", &mut driver);
+    let refused = |setup: &mut Setup| {
+        setup.problem = Some(Failure::KeyRefused {
+            detail: "ada@nas.local: Permission denied (publickey).".into(),
+        });
+    };
+    shots.of("122d-server-refuses", asked(Meeting::Met(met()), &refused));
+    let trying = Meeting::Trying(met(), Default::default());
+    shots.of("122e-server-tries", asked(trying, &|_| {}));
+    let ready = |setup: &mut Setup| on_server(setup, false, space);
+    shots.of("123-server-ready", asked(Meeting::Met(met()), &ready));
+    let mute = |setup: &mut Setup| on_server(setup, false, None);
+    shots.of(
+        "123b-server-without-room",
+        asked(Meeting::Met(met()), &mute),
+    );
+    let existing = |setup: &mut Setup| on_server(setup, true, space);
+    shots.of(
+        "123c-server-with-copies",
+        asked(Meeting::Met(met()), &existing),
+    );
+
+    // In use.
+    let mut two = settings();
+    let kind = DiskKind::AlwaysPlugged;
+    let mut server = destination("nas", "Serveur", "", kind);
+    server.address = nas().into();
+    two.destinations.push(server.clone());
+    let with = |outcome: Option<Outcome>| {
+        let mut history = sample::history();
+        for day in ["2026-12-20", "2026-12-21", "2026-12-22"] {
+            let copy = Copy {
+                snapshot: format!("nas{day}"),
+                files: 12_660,
+                bytes: 49_142_000_000,
+                ..Copy::default()
+            };
+            let at = sample::night(sample::date(day));
+            history.add(entry("nas", Task::Copy, at, Outcome::Copied(copy)));
+        }
+        let at = sample::now().timestamp();
+        history
+            .entries
+            .extend(outcome.map(|one| entry("nas", Task::Copy, at, one)));
+        sample::app(status(two.clone(), history))
+    };
+    shots.of("124-server-in-use", with(None));
+    let mut app = with(None);
+    app.home.panel = Panel::Proof;
+    app.around
+        .space
+        .extend(space.map(|one| ("nas".into(), one)));
+    shots.sized("124b-server-facts", app, 1160.0, 760.0);
+    let key = Failure::KeyRefused {
+        detail: "ada@nas.local: Permission denied (publickey).".into(),
+    };
+    let mut app = with(Some(Outcome::Failed(key)));
+    app.home.panel = Panel::Proof;
+    shots.sized("125-server-key", app, 1160.0, 860.0);
+    let changed = || {
+        let mut app = with(Some(Outcome::Failed(Failure::ServerChanged)));
+        app.home.panel = Panel::Proof;
+        app
+    };
+    shots.of(
+        "125b-server-changed",
+        with(Some(Outcome::Failed(Failure::ServerChanged))),
+    );
+    shots.sized("125c-server-changed-facts", changed(), 1160.0, 860.0);
+    let mut app = changed();
+    app.home.stranger = Some(Stranger {
+        id: "nas".into(),
+        before: Some(met().key.fingerprint),
+        now: Some(HostKey::sample(
+            "SHA256:OfpWxGjDmIBZqP8/9zCVSiGvqgDIbA3J8rMLw9H2dX4",
+        )),
+    });
+    shots.sized("125d-server-compared", app, 1160.0, 1060.0);
+    let away = Failure::ServerAway {
+        detail: "ssh: connect to host nas.local port 22: Connection timed out".into(),
+    };
+    let mut app = with(Some(Outcome::Failed(away)));
+    app.home.silent.insert("nas".into());
+    app.home.panel = Panel::Proof;
+    shots.sized("125e-server-away", app, 1160.0, 860.0);
+    let mut app = with(None);
+    let mut view = sample::sheet();
+    let password = view.ready().unwrap().password.clone();
+    view.sheet = Some(Ok(Sheet::new(&server, password, &sample::now())));
+    view.destination = server;
+    view.shown = true;
+    app.sheet = Some(view);
+    app.home.panel = Panel::Sheet;
+    shots.sized("126-server-sheet", app, 1160.0, 860.0);
+    let theme = ThemeChange::Theme {
+        family: "tokyonight",
+        variant: "night",
+    };
+    self::with(&[theme], || {
+        shots.sized(
+            "127-server-tokyonight",
+            asked(Meeting::Met(met()), &|_| {}),
+            1160.0,
+            900.0,
+        );
+    });
+    set_locale(Locale::En);
+    shots.sized(
+        "128-english-server",
+        asked(Meeting::Met(met()), &|_| {}),
+        1160.0,
+        900.0,
+    );
+    set_locale(Locale::Fr);
+}
+
+fn nas() -> Server {
+    Server::parse("ada@nas.local", "", "Providence").unwrap()
 }

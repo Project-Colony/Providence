@@ -421,7 +421,7 @@ pub fn details(destination: &Destination, entry: &Entry, failure: &Failure) -> S
         Task::ReadCheck => "fact_check",
         Task::Cleaning => "running_cleaning",
     };
-    let path = destination.path.display();
+    let path = &destination.address;
     let mut lines = vec![
         format!(
             "{} {}, {}",

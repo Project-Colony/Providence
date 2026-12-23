@@ -14,6 +14,12 @@ pub enum Failure {
     NotMounted,
     /// It is encrypted, and nobody opened it since it was plugged in.
     DiskLocked,
+    /// The server that has the copies does not answer, or the line was cut.
+    ServerAway {
+        detail: String,
+    },
+    /// It answers, and the folder has no copies. Its own disk may be away.
+    NotOnServer,
     /// The keyring is locked, as it is before the session opens.
     KeyringLocked,
     /// No keyring answers.
@@ -56,6 +62,19 @@ pub enum Failure {
     },
     /// Making room would have removed every copy there is.
     NothingWouldStay,
+    /// The server does not accept the key of this computer.
+    KeyRefused {
+        detail: String,
+    },
+    /// The server does not have the key the user recognised. It was installed again, or
+    /// something else answers in its place.
+    ServerChanged,
+    /// The user may not write to this folder of the server.
+    NotAllowedThere {
+        folder: String,
+    },
+    /// There is no `ssh` on this computer.
+    SshMissing,
     /// None of the chosen folders exists.
     NothingToCopy,
     /// Files came back different from what they are on this computer. Only in
@@ -99,6 +118,8 @@ impl Failure {
                 | Self::Unplugged
                 | Self::NotMounted
                 | Self::DiskLocked
+                | Self::ServerAway { .. }
+                | Self::NotOnServer
                 | Self::KeyringLocked
                 | Self::KeyringUnavailable
                 | Self::RepositoryBusy
@@ -110,11 +131,16 @@ impl Failure {
 }
 
 impl Failure {
-    /// The disk was not there, or not open.
+    /// The disk or the server was not there, or not open.
     pub fn is_about_absence(&self) -> bool {
         matches!(
             self,
-            Self::DestinationAbsent | Self::Unplugged | Self::NotMounted | Self::DiskLocked
+            Self::DestinationAbsent
+                | Self::Unplugged
+                | Self::NotMounted
+                | Self::DiskLocked
+                | Self::ServerAway { .. }
+                | Self::NotOnServer
         )
     }
 }
