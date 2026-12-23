@@ -48,14 +48,16 @@ fn a_server_that_answers_refuses_or_hangs_up() {
     let folder = tempfile::tempdir().unwrap();
     let here = folder.path().display();
     let server = server.display();
-    // restic hangs up by closing the pipe, and the server then ends on its own.
+    // restic hangs up by closing the pipe, and the server then ends on its own. Some shells
+    // give a program in the background an empty input, so it gets a copy.
     script(
         &folder.path().join("ssh"),
         &format!(
             r#"HERE='{here}'
 echo "$@" >> "$HERE/calls"
 {ANSWERS}
-{server} <&0 & child=$!
+exec 3<&0
+{server} <&3 & child=$!
 while kill -0 $child 2>/dev/null; do
     [ -e "$HERE/cut" ] && {{ kill -9 $child; say "client_loop: send disconnect: Broken pipe"; }}
     sleep 0.05
