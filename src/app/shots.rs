@@ -1584,6 +1584,14 @@ fn making_room(shots: &Shots) {
     shots.of("110d-room-unknown", sample::old_copies(Room::Unknown(old)));
     shots.sized("110e-room-520", known(), 520.0, 760.0);
     shots.sized("110f-room-1920", known(), 1920.0, 1080.0);
+    for (name, width, height) in [
+        ("110j-room-at-once", 1160.0, 560.0),
+        ("110k-room-at-once-520", 520.0, 760.0),
+    ] {
+        let mut driver = Driver::new(known(), Size::new(width, height));
+        driver.send(crate::app::cleaning::CleaningMessage::AtOnce(true));
+        shots.save(name, &mut driver);
+    }
     let mut app = known();
     app.home.cleaning = Some(Cleaning::sample("games", None, Room::Asking));
     shots.of("110g-room-reads", app);
@@ -1638,6 +1646,38 @@ fn making_room(shots: &Shots) {
     let mut app = agreed(later, &|_| {});
     app.home.panel = Panel::Proof;
     shots.of("112c-room-agreed-facts", app);
+    // Two disks: a line for both, and one for each among the facts.
+    let both = |panel| {
+        let mut app = agreed(later, &|_| {});
+        let status = app.status.as_mut().unwrap().as_mut().unwrap();
+        let cleaning = std::mem::take(&mut status.cleaning);
+        let mut settings = settings();
+        let blue = destination("blue", "Bleu", "/mnt/blue", DiskKind::Removable);
+        settings.destinations.push(blue);
+        **status = sample::status(settings, status.history.clone());
+        let mut soon = cleaning["games"].clone();
+        soon.due = "2026-12-20T08:10:00Z".parse().unwrap();
+        status.cleaning = cleaning;
+        status.cleaning.insert("blue".into(), soon);
+        app.home.panel = panel;
+        app
+    };
+    shots.of("112g-room-two-places", both(Panel::None));
+    shots.sized(
+        "112h-room-two-places-facts",
+        both(Panel::Proof),
+        1160.0,
+        900.0,
+    );
+    let mut app = of_the_design();
+    let held = Failure::NoneMayGo {
+        why: crate::engine::cleaning::Obstacle::Clock,
+    };
+    app.notice = Some(Notice {
+        mood: crate::wording::state::Mood::Warning,
+        ..Notice::failure(&held)
+    });
+    shots.of("112i-room-none-may-go", app);
     // A pass that was cut short, after some of the copies and after all of them.
     for (name, left) in [("112d-room-goes-on", 0), ("112f-room-begun", 30)] {
         let mut app = agreed("2026-12-20T08:10:00Z", &|_| {});
@@ -1708,6 +1748,7 @@ fn making_room(shots: &Shots) {
 /// Copies on a server: the questions, and what can go wrong with one.
 fn servers(shots: &Shots) {
     let met = || Met {
+        before: None,
         server: nas(),
         key: HostKey::sample("SHA256:57U+/5R4OBxwm/VQ0WRuNJVkWBVLtjHd5Wtj2aPCfOA"),
         line: "restrict,command=\"internal-sftp\" ssh-ed25519 \
@@ -1772,6 +1813,17 @@ fn servers(shots: &Shots) {
         });
     };
     shots.of("122d-server-refuses", asked(Meeting::Met(met()), &refused));
+    let other = "SHA256:OfpWxGjDmIBZqP8/9zCVSiGvqgDIbA3J8rMLw9H2dX4";
+    for (name, before) in [
+        ("122f-server-known", met().key.fingerprint.as_str()),
+        ("122g-server-other-key", other),
+    ] {
+        let met = Met {
+            before: Some(before.into()),
+            ..met()
+        };
+        shots.of(name, asked(Meeting::Met(met), &|_| {}));
+    }
     let trying = Meeting::Trying(met(), Default::default());
     shots.of("122e-server-tries", asked(trying, &|_| {}));
     let ready = |setup: &mut Setup| on_server(setup, false, space);
@@ -1853,7 +1905,8 @@ fn servers(shots: &Shots) {
     let mut app = with(None);
     let mut view = sample::sheet();
     let password = view.ready().unwrap().password.clone();
-    view.sheet = Some(Ok(Sheet::new(&server, password, &sample::now())));
+    let sheet = Sheet::new(&server, password, &sample::now());
+    view.sheet = Some(Ok(sheet.with_fingerprint(&met().key.fingerprint)));
     view.destination = server;
     view.shown = true;
     app.sheet = Some(view);

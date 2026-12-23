@@ -106,6 +106,48 @@ fn on_server(world: &mut World, server: &Server) {
     assert!(spot.existing);
 }
 
+/// The line is cut while restic makes a repository: its key is there, and nothing else.
+fn what_a_cut_creation_left_is_cleared(world: &World, here: &Path) {
+    let cancel = Cancel::default();
+    let folder = world.path("server/cut [2] *");
+    let server = Server::parse("ada@nas.test", "", &folder.display().to_string()).unwrap();
+    let kind = DiskKind::AlwaysPlugged;
+    let destination = setup::destination("Cut".into(), server.clone(), kind).unwrap();
+    let create = || setup::create_repository(&world.places, &world.settings, &destination, &cancel);
+    let first = create().unwrap();
+    let keys = || names(&folder.join("keys"));
+    let key = keys();
+    fs::remove_file(folder.join("config")).unwrap();
+    let second = create().unwrap();
+    assert_ne!(first, second);
+    assert!(keys().len() == 1 && keys() != key);
+
+    // With data, the key may be the last way to it.
+    let key = keys();
+    fs::remove_file(folder.join("config")).unwrap();
+    fs::write(folder.join("data/0a/pack"), "files").unwrap();
+    let refused = create();
+    assert!(
+        matches!(refused, Err(Failure::Leftovers { .. })),
+        "{refused:?}"
+    );
+    // So does something that cannot be listed.
+    fs::remove_file(folder.join("data/0a/pack")).unwrap();
+    let hidden = folder.join("data/0b");
+    fs::set_permissions(&hidden, fs::Permissions::from_mode(0o000)).unwrap();
+    let refused = create();
+    fs::set_permissions(&hidden, fs::Permissions::from_mode(0o700)).unwrap();
+    // Nothing is hidden from root.
+    if !rustix::process::getuid().is_root() {
+        assert!(
+            matches!(refused, Err(Failure::Leftovers { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(keys(), key);
+    }
+    fs::remove_file(here.join("calls")).unwrap();
+}
+
 #[test]
 #[ignore = "started by a_server_that_answers_refuses_or_hangs_up"]
 fn with_a_false_ssh() {
@@ -116,6 +158,14 @@ fn with_a_false_ssh() {
     // A path with everything that a URL, a shell or ssh could read as something else.
     let folder = world.path("server/100% of l'été [1]/copies");
     let server = Server::parse("ada@nas.test:2222", "", &folder.display().to_string()).unwrap();
+    what_a_cut_creation_left_is_cleared(&world, &here);
+    // The folder is not there yet. The room is that of the disk it will be on, and not of
+    // the one with the folder of the user.
+    let elsewhere = Server::parse("ada@nas.test", "", "/dev/shm/none/copies").unwrap();
+    let room = ssh::probe(&elsewhere, &world.places.ssh(), &Cancel::default()).unwrap();
+    let there = disk::space(Path::new("/dev/shm")).unwrap();
+    assert_eq!(room.map(|room| room.total), Some(there.total));
+
     on_server(&mut world, &server);
     assert!(folder.join("config").is_file());
 

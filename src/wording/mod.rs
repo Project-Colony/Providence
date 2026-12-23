@@ -90,6 +90,13 @@ pub fn explain(failure: &Failure) -> Explanation {
                 detail,
             };
         }
+        Failure::Leftovers { folder } => {
+            return Explanation {
+                what: t_with("failure_leftovers", &[("folder", folder)]),
+                todo: t("failure_leftovers_todo").to_string(),
+                detail,
+            };
+        }
         Failure::SshMissing => ("failure_ssh_missing", "failure_ssh_missing_todo"),
         Failure::NothingWouldStay => ("failure_would_empty", "failure_would_empty_todo"),
         Failure::NoneMayGo { why } => {

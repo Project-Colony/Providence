@@ -285,6 +285,10 @@ fn room_left(app: &App, status: &Status, one: &DestinationStatus) -> Fact {
             "fact_free",
             t(match one.destination.address {
                 Address::Folder { .. } => "free_unknown",
+                // Nobody could ask it.
+                Address::Server { .. } if one.verdict.reason.is_some() || !app.is_here(id) => {
+                    "free_unknown_yet"
+                }
                 Address::Server { .. } => "free_unknown_server",
             }),
         );

@@ -8,17 +8,18 @@
 use super::disk::Space;
 use super::failure::Failure;
 use super::files;
-use super::patience;
 use super::restic::{Cancel, hide_console};
 use crate::NAME;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
-use std::time::Duration;
+use std::process::{Child, Command, Output, Stdio};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 /// The usual port of ssh.
 pub const PORT: u16 = 22;
@@ -345,8 +346,75 @@ fn fingerprint(line: &str, cancel: &Cancel) -> Result<HostKey, Failure> {
 
 /// Connects to a server and leaves. The room on its disk, when it tells.
 pub fn probe(server: &Server, keys: &Keys, cancel: &Cancel) -> Result<Option<Space>, Failure> {
-    // The folder does not exist before the first copy.
-    let asked = format!("-df {}\ndf .\n", quote(&server.path));
+    // The folder does not exist before the first copy. The nearest one around it that does
+    // is on the same disk, which may not be that of the user.
+    let around = around(&server.path);
+    let asked = around.map(|path| format!("-df {}\n", quote(path)));
+    let answer = converse(server, keys, &asked.collect::<String>(), cancel)?;
+    Ok(room(&String::from_utf8_lossy(&answer.stdout)))
+}
+
+/// A path, and the folders around it, up to the root or to the folder of the user.
+fn around(path: &str) -> impl Iterator<Item = &str> {
+    fn above<'a>(path: &&'a str) -> Option<&'a str> {
+        match path.rfind('/') {
+            Some(0) => (path.len() > 1).then_some("/"),
+            Some(end) => match path[..end].trim_end_matches('/') {
+                "" => Some("/"),
+                path => Some(path),
+            },
+            None => (*path != ".").then_some("."),
+        }
+    }
+    std::iter::successors(Some(path), above)
+}
+
+/// Removes the key that a creation cut short left on a server: with it, restic refuses to
+/// create copies there. Only when nothing but keys is there, so that no copy can ever be
+/// lost here.
+pub fn clear_unborn(server: &Server, keys: &Keys, cancel: &Cancel) -> Result<(), Failure> {
+    let folder = quote(&server.path);
+    // As deep as a repository goes.
+    let asked = ["/*", "/*/*", "/*/*/*"].map(|inside| format!("-ls -1 {folder}{inside}\n"));
+    let answer = converse(server, keys, &asked.concat(), cancel)?;
+    let leftovers = || Failure::Leftovers {
+        folder: server.path.clone(),
+    };
+    // What cannot be listed may be anything.
+    let said = String::from_utf8_lossy(&answer.stderr).to_lowercase();
+    let is_silence = |line: &str| line.contains("not found") || line.contains("no such file");
+    let is_whole = said.lines().all(|line| line.is_empty() || is_silence(line));
+    let listed = String::from_utf8_lossy(&answer.stdout).into_owned();
+    // `sftp` writes each question before its answer, and a slash behind a folder.
+    let is_file =
+        |line: &&str| !line.is_empty() && !line.starts_with("sftp>") && !line.ends_with('/');
+    let files: HashSet<&str> = listed.lines().map(str::trim_end).filter(is_file).collect();
+    let key = |file: &&str| {
+        let (_, name) = file.rsplit_once("/keys/")?;
+        let is_name = name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        (is_name && !name.is_empty()).then(|| name.to_string())
+    };
+    let found: Vec<String> = files.iter().filter_map(key).collect();
+    if found.is_empty() {
+        return Ok(());
+    }
+    if found.len() < files.len() || !is_whole {
+        return Err(leftovers());
+    }
+    let asked = found.iter().map(|name| {
+        let path = quote(&format!("{}/keys/{name}", server.path));
+        format!("rm {path}\n")
+    });
+    let answer = converse(server, keys, &asked.collect::<String>(), cancel)?;
+    if answer.status.success() {
+        Ok(())
+    } else {
+        Err(leftovers())
+    }
+}
+
+/// Connects to a server, asks these questions of `sftp`, and leaves.
+fn converse(server: &Server, keys: &Keys, asked: &str, cancel: &Cancel) -> Result<Output, Failure> {
     let mut sftp = program("sftp");
     sftp.args(["-b", "-", "-F", "none", "-P", &server.port.to_string()]);
     for option in keys.options() {
@@ -354,12 +422,12 @@ pub fn probe(server: &Server, keys: &Keys, cancel: &Cancel) -> Result<Option<Spa
     }
     let user = format!("User={}", server.user);
     sftp.args(["-o", &user, "--", &server.bracketed()]);
-    let answer = output(&mut sftp, &asked, cancel)?;
+    let answer = output(&mut sftp, asked, cancel)?;
     // Any other code comes from the questions, and so from inside the connection.
     if matches!(answer.status.code(), None | Some(255)) {
         return Err(refusal(&String::from_utf8_lossy(&answer.stderr)));
     }
-    Ok(room(&String::from_utf8_lossy(&answer.stdout)))
+    Ok(answer)
 }
 
 /// Quotes a path for the commands of `sftp`.
@@ -424,32 +492,74 @@ fn program(name: &str) -> Command {
     command
 }
 
-/// Runs a program to its end, with `input` on its standard input.
+/// Runs a program to its end, with `input` on its standard input. One that takes too long,
+/// or that nobody waits for any more, is ended with everything it started.
 fn output(command: &mut Command, input: &str, cancel: &Cancel) -> Result<Output, Failure> {
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     hide_console(command);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
     let mut child = command.spawn().map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => Failure::SshMissing,
         _ => error.into(),
     })?;
+    let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let input = input.to_string();
-    let run = move || {
-        if let Some(mut stdin) = child.stdin.take() {
-            // One that ends early says why on its own.
-            let _ = stdin.write_all(input.as_bytes());
+    thread::spawn(move || {
+        // One that ends early says why on its own.
+        stdin.map(|mut stdin| stdin.write_all(input.as_bytes()))
+    });
+    let (stdout, stderr) = (all_of(stdout), all_of(stderr));
+
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
         }
-        child.wait_with_output()
+        let is_stopped = cancel.is_stopped();
+        if is_stopped || start.elapsed() > PATIENCE {
+            end(&mut child);
+            return Err(if is_stopped {
+                Failure::Stopped
+            } else {
+                Failure::ServerAway {
+                    detail: String::new(),
+                }
+            });
+        }
+        thread::sleep(Duration::from_millis(20));
     };
-    match patience::within(PATIENCE, cancel, run) {
-        Some(output) => Ok(output?),
-        None if cancel.is_stopped() => Err(Failure::Stopped),
-        None => Err(Failure::ServerAway {
-            detail: String::new(),
-        }),
+    let read = |stream: JoinHandle<Vec<u8>>| stream.join().unwrap_or_default();
+    Ok(Output {
+        status,
+        stdout: read(stdout),
+        stderr: read(stderr),
+    })
+}
+
+/// Reads a stream to its end, on a thread of its own.
+fn all_of(stream: Option<impl Read + Send + 'static>) -> JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut all = Vec::new();
+        // What came before an error is worth having.
+        let _ = stream.map(|mut stream| stream.read_to_end(&mut all));
+        all
+    })
+}
+
+/// Ends a program, and the `ssh` that `sftp` has started.
+fn end(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        use rustix::process::{Pid, Signal, kill_process_group};
+        let _ = kill_process_group(Pid::from_child(child), Signal::KILL);
     }
+    // Too late when the line above has done it.
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// The answer of a program that has no reason to fail.
@@ -580,6 +690,53 @@ mod tests {
         let away = "ssh: connect to host nas port 22: No route to host";
         assert!(matches!(refusal(away), Failure::ServerAway { .. }));
         assert!(matches!(refusal(""), Failure::ServerAway { .. }));
+    }
+
+    #[test]
+    fn the_folders_around_a_path_lead_to_the_root_or_to_the_user() {
+        let all = |path| around(path).collect::<Vec<_>>();
+        assert_eq!(
+            all("/srv/disk/a"),
+            ["/srv/disk/a", "/srv/disk", "/srv", "/"]
+        );
+        assert_eq!(all("//srv//a"), ["//srv//a", "//srv", "/"]);
+        assert_eq!(all("a/b"), ["a/b", "a", "."]);
+        assert_eq!(all("a"), ["a", "."]);
+    }
+
+    /// "Back", while a server says nothing: what was started is not left behind.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_nobody_waits_for_ends_with_what_it_started() {
+        let folder = tempfile::tempdir().unwrap();
+        let note = folder.path().join("child");
+        let mut shell = program("sh");
+        shell.args([
+            "-c",
+            "sleep 60 & echo $! > \"$0.new\"; mv \"$0.new\" \"$0\"; wait",
+        ]);
+        shell.arg(&note);
+        let cancel = Cancel::default();
+        let ended = thread::scope(|scope| {
+            let waits = scope.spawn(|| output(&mut shell, "", &cancel));
+            while !note.exists() {
+                thread::sleep(Duration::from_millis(10));
+            }
+            cancel.stop();
+            waits.join().unwrap()
+        });
+        assert_eq!(ended.unwrap_err(), Failure::Stopped);
+        let child = fs::read_to_string(&note).unwrap();
+        let is_there = || {
+            let mut kill = Command::new("sh");
+            kill.args(["-c", "kill -0 \"$0\" 2>/dev/null", child.trim()]);
+            kill.status().unwrap().success()
+        };
+        let start = Instant::now();
+        while is_there() {
+            assert!(start.elapsed() < Duration::from_secs(10), "it goes on");
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]

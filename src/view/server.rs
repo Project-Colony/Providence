@@ -15,6 +15,25 @@ use iced::alignment::Vertical;
 use iced::widget::{column, container, row};
 use iced::{Element, Padding};
 
+/// The server is chosen and answers: the cards of the other places have nothing more to
+/// say, and would push what is left to answer out of sight.
+pub fn connected<'a>(look: &Look, form: &ServerForm) -> Option<Element<'a, Message>> {
+    let server = &form.met()?.server;
+    let address = format!("{}@{}", server.user, server.host);
+    let color = look.text_in(look.heading, look.ground);
+    let message = ServerMessage::Address(form.address.clone());
+    Some(
+        row![
+            words(look, address, 15, Weight::Bold, color),
+            pieces::button_on(look, t("server_change"), Some(message.into()), look.ground),
+        ]
+        .spacing(look.gap(14.0))
+        .align_y(Vertical::Center)
+        .wrap()
+        .into(),
+    )
+}
+
 /// The card beside those of the disks.
 pub fn card<'a>(look: &Look, setup: &Setup) -> Element<'a, Message> {
     let spot = setup.place.as_ref().map(|place| &place.spot);
@@ -104,16 +123,46 @@ pub fn introduce<'a>(look: &Look, met: &Met) -> Element<'a, Message> {
     let copied = Message::CopyText(met.line.clone());
     let command = command(&met.key.kind);
     let copy_command = Message::CopyText(command.clone());
+    // The copies that are made there already stop with a new key, or go on with whoever
+    // shows it.
+    let about = |text: String, color, weight| words(look, text, 13, weight, color);
+    let other = met
+        .before
+        .as_ref()
+        .filter(|_| met.is_stranger())
+        .map(|before| {
+            let muted = look.text_in(look.muted, look.ground);
+            let warning = look.text_in(look.error, look.ground);
+            column![
+                about(
+                    t_with("server_before", &[("fingerprint", before)]),
+                    muted,
+                    Weight::Plain
+                ),
+                about(t("server_is_other").to_string(), warning, Weight::Bold),
+            ]
+            .spacing(look.gap(7.0))
+        });
+    let is_known = met.before.is_some() && other.is_none();
+    let known = is_known.then(|| {
+        let safe = look.text_in(look.safe, look.ground);
+        about(t("server_is_known").to_string(), safe, Weight::Plain)
+    });
     column![
         line(t("server_compare"), Weight::Bold),
         sheet::code(look, &met.key.fingerprint, look.ground),
-        line(t("server_compare_how"), Weight::Plain),
+    ]
+    .push(other)
+    .push(known)
+    .extend([
+        line(t("server_compare_how"), Weight::Plain).into(),
         with_copy(look, &command, copy_command),
         container(line(t("server_give_key"), Weight::Bold))
-            .padding(Padding::ZERO.top(look.gap(6.0))),
-        line(t("server_give_key_how"), Weight::Plain),
+            .padding(Padding::ZERO.top(look.gap(6.0)))
+            .into(),
+        line(t("server_give_key_how"), Weight::Plain).into(),
         with_copy(look, &met.line, copied),
-    ]
+    ])
     .spacing(look.gap(7.0))
     .into()
 }
@@ -134,9 +183,13 @@ fn with_copy<'a>(look: &Look, text: &str, copy: Message) -> Element<'a, Message>
 /// The main button while the server is not known yet: what it says and does.
 pub fn next(form: &ServerForm) -> (&'static str, Option<Message>) {
     let is_free = !form.is_waiting();
-    if form.met().is_some() {
+    if let Some(met) = form.met() {
         return (
-            "server_connect",
+            if met.is_stranger() {
+                "server_trust"
+            } else {
+                "server_connect"
+            },
             is_free.then(|| ServerMessage::Recognise.into()),
         );
     }

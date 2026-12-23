@@ -896,7 +896,7 @@ fn the_setup_answers_next_to_its_button() {
             unreachable!()
         };
         setup.working = Some(Default::default());
-        seen(&mut driver, "Preparing the disk");
+        seen(&mut driver, "Preparing the copies");
     });
 }
 
@@ -1468,11 +1468,7 @@ mod with_restic {
             fs::remove_file(lost).unwrap();
             driver.send(CleaningMessage::Look(id.clone()));
             assert!(driver.app.home.cleaning.is_none());
-            assert!(
-                driver
-                    .find("Copies have disappeared from this disk")
-                    .is_some()
-            );
+            assert!(driver.find("Copies have disappeared.").is_some());
             let look = Presence::load(&places, &id).unwrap();
             assert_eq!(look.gone.len(), 1);
             // The question is on the page.
@@ -1829,6 +1825,7 @@ fn a_server_is_recognised_before_it_gets_anything() {
             server: Server::parse("ada@nas.local", "", "c").unwrap(),
             key: HostKey::sample("SHA256:abc"),
             line: "restrict ssh-ed25519 AAAA Providence".into(),
+            before: None,
         };
         driver.send(ServerMessage::Met(Ok(met.clone())));
         assert!(driver.find("SHA256:abc").is_some());
@@ -1838,6 +1835,29 @@ fn a_server_is_recognised_before_it_gets_anything() {
         assert!(form(&driver, &|setup| setup.step == Step::Disk
             && setup.server.is_some()));
         assert!(driver.find("SHA256:abc").is_none());
+
+        // A server that has copies already, and another key than then. Going on takes a
+        // yes to that, and not to a connection.
+        let changed = Met {
+            before: Some("SHA256:old".into()),
+            ..met.clone()
+        };
+        driver.send(ServerMessage::Met(Ok(changed)));
+        assert!(driver.find("Before, it was SHA256:old").is_some());
+        assert!(driver.find("This is another one.").is_some());
+        assert!(driver.find("Connect").is_none());
+        assert!(driver.find("It is my server").is_some());
+        let same = Met {
+            before: Some(met.key.fingerprint.clone()),
+            ..met.clone()
+        };
+        driver.send(ServerMessage::Met(Ok(same)));
+        assert!(
+            driver
+                .find("You have already recognised this one.")
+                .is_some()
+        );
+        assert!(driver.find("Connect").is_some());
 
         // Another address is another server.
         driver.send(ServerMessage::Met(Ok(met)));

@@ -104,7 +104,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "state_timer_none",
         "Nothing can start the copies on its own here. Only “Copy now” makes a copy.",
     ),
-    ("state_nothing", "No disk receives your copies"),
+    ("state_nothing", "Nothing receives your copies"),
     (
         "state_nothing_todo",
         "Add one in Preferences, under Copies.",
@@ -316,14 +316,14 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("setup_more", "One more place for your copies"),
     (
         "setup_more_what",
-        "The disks do not depend on each other. If one is lost, the other is enough.",
+        "Each place holds everything. If one is lost, the other is enough.",
     ),
     ("step_folders", "Your folders"),
-    ("step_disk", "The disk"),
+    ("step_disk", "The place"),
     ("step_sheet", "The recovery sheet"),
     ("step_first_copy", "First copy"),
     ("step_folders_short", "Folders"),
-    ("step_disk_short", "Disk"),
+    ("step_disk_short", "Place"),
     ("step_sheet_short", "Sheet"),
     ("step_first_copy_short", "Copy"),
     ("ask_folders", "What do you want to protect?"),
@@ -372,7 +372,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "disk_removable_what",
         "Copied within the hour once you plug it in, or at once when Providence knows it, with a reminder after a week. Providence mounts it for the copy and unmounts it after. Out of reach the rest of the time, it also survives malware.",
     ),
-    ("preparing", "Preparing the disk and its password"),
+    ("preparing", "Preparing the copies and their password"),
     ("ask_sheet", "Your recovery sheet"),
     (
         "ask_sheet_what",
@@ -469,9 +469,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("section_destinations", "Disks"),
     (
         "destinations_desc",
-        "Each disk holds all your folders and has its own password.",
+        "Each place holds all your folders and has its own password.",
     ),
-    ("destination_add", "Add a disk"),
+    ("destination_add", "Add a place"),
     ("destination_continue", "Finish setting it up"),
     (
         "destination_unfinished",
@@ -482,9 +482,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("remove", "Remove"),
     (
         "remove_sure",
-        "Providence stops copying to this disk. The copies on it stay there, and the recovery sheet still opens them.",
+        "Providence will no longer copy there. The copies that are there stay, and the recovery sheet still opens them.",
     ),
-    ("remove_yes", "Remove this disk"),
+    ("remove_yes", "Remove this place"),
     ("keep", "Keep it"),
     ("section_schedule", "Automatic copies"),
     (
@@ -808,7 +808,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("word_copying", "Copying"),
     ("word_checking", "Checking"),
     ("disk_only", "Click to see the copies of {name} only."),
-    ("disk_all", "Click to see the copies of all disks again."),
+    ("disk_all", "Click to see all your copies again."),
     ("disk_away", "not there, seen {when}"),
     ("disk_seen", "seen {when}"),
     ("none", "none"),
@@ -920,9 +920,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Their disk, their password, then the folders to copy from here.",
     ),
     ("repaired", "The timer is started again, and a pass begins."),
-    ("state_none_up_to_date", "No disk is up to date"),
+    ("state_none_up_to_date", "No place is up to date"),
     ("state_not_back", "Your folders are not back yet"),
-    ("last_copy_everywhere", "Last copy {when} on each disk."),
+    ("last_copy_everywhere", "Last copy {when} in each place."),
     (
         "last_copy_of_two",
         "Last copy {when} on {name}, {other_when} on {other}.",
@@ -933,8 +933,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("restore_tested_everywhere", "Restore tested on each one."),
     ("restore_not_tested_on", "Restore not tested yet on {name}."),
-    ("more_disks_one", "And {n} more disk to look at."),
-    ("more_disks_many", "And {n} more disks to look at."),
+    ("more_disks_one", "And {n} more place to look at."),
+    ("more_disks_many", "And {n} more places to look at."),
     (
         "copy_soon",
         "A copy starts within the hour, or at once if you ask for it.",
@@ -1588,7 +1588,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("show_nowhere", "No copy has {name}"),
     (
         "show_no_disk",
-        "No disk with your copies answers. Plug one in, and try again.",
+        "None of your disks or servers with copies answers. Plug in a disk, then try again.",
     ),
     (
         "show_not_chosen",
@@ -1691,7 +1691,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("day_kept", "kept for ever"),
     (
         "obstacle_gone",
-        "Copies have disappeared from this disk. Open the dates and checks, and answer that first.",
+        "Copies have disappeared. Open the dates and checks, and answer that first.",
     ),
     (
         "obstacle_drop",
@@ -1705,7 +1705,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "obstacle_different",
         "A file has changed without its date changing, and the good one may be in the old copies. Answer that first.",
     ),
-    ("obstacle_no_copy", "There is no copy on this disk yet."),
+    ("obstacle_no_copy", "There is no copy there yet."),
     (
         "obstacle_copy",
         "The last copy failed. A good one is needed first.",
@@ -1716,7 +1716,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "obstacle_check",
-        "The last check found a problem on this disk. Nothing goes from a disk that may be failing.",
+        "The last check found a problem in these copies. Nothing goes from a disk that may be failing.",
     ),
     (
         "obstacle_old_check",
@@ -1732,7 +1732,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "failure_would_empty_todo",
-        "Nothing was removed. Another program may have changed this disk.",
+        "Nothing was removed. Another program may have changed these copies.",
     ),
     (
         "notice_not_cleaned",
@@ -1743,7 +1743,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "cleaning_later_what",
         "Until then the banner says so, and you can change your mind.",
     ),
-    ("cleaning_at_once_what", "For a disk that is nearly full."),
+    (
+        "cleaning_at_once_what",
+        "For a disk that is nearly full. Removed copies do not come back.",
+    ),
     ("cleaning_why", "See why"),
     (
         "cleaning_needs",
@@ -1898,5 +1901,29 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("cleaning_withdrawn_rest", "No other copy will be removed."),
     ("cleaning_places", "Copies are to be removed in {n} places."),
     ("cleaning_see", "See when"),
-    ("cleaning_no_way_back", "Removed copies do not come back."),
+    // Servers: a key that changed, leftovers, and words for disks and servers alike
+    (
+        "ask_disk_server",
+        "On a server where you have an account with SFTP, at home or elsewhere.",
+    ),
+    (
+        "failure_leftovers",
+        "{folder} holds leftovers of copies that nothing can open any more.",
+    ),
+    (
+        "failure_leftovers_todo",
+        "Choose another folder, or remove that one if you are sure it holds nothing of value.",
+    ),
+    ("free_unknown_yet", "not known yet"),
+    ("server_change", "Another address"),
+    ("server_is_known", "You have already recognised this one."),
+    (
+        "server_is_other",
+        "This is another one. If nobody installed this server again, go no further: something else may be answering in its place.",
+    ),
+    (
+        "sheet_step_fingerprint",
+        "The first time, ssh shows the fingerprint of the server. Go on only if it is {fingerprint}.",
+    ),
+    ("cleaning_gives_at_once", "{size} more, with no way back"),
 ];

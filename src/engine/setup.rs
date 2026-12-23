@@ -245,9 +245,12 @@ pub fn create_repository(
             repository::clear_unborn(folder)?;
             repository.create(cancel)?;
         }
-        None => match repository.id(cancel) {
-            Err(Failure::NotOnServer) => repository.create(cancel)?,
-            number => return number,
+        None => match (repository.id(cancel), destination.address.server()) {
+            (Err(Failure::NotOnServer), Some(server)) => {
+                ssh::clear_unborn(server, &repository.keys, cancel)?;
+                repository.create(cancel)?;
+            }
+            (number, _) => return number,
         },
     }
     repository.id(cancel)

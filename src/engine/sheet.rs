@@ -72,6 +72,17 @@ impl Sheet {
         }
     }
 
+    /// The same with the fingerprint of the server: ssh asks on a new computer whether it
+    /// is the right one, and nothing else is left to compare it with.
+    pub fn with_fingerprint(mut self, fingerprint: &str) -> Self {
+        let check = t_with("sheet_step_fingerprint", &[("fingerprint", fingerprint)]);
+        // The step about the server, before the first connection.
+        if let Some(step) = self.steps.get_mut(1) {
+            step.what = format!("{} {check}", step.what);
+        }
+        self
+    }
+
     /// The sheet as plain text, for the printer.
     fn text(&self) -> String {
         let mut text = format!(
@@ -186,13 +197,14 @@ pub fn quote(address: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::address::Address;
     use crate::engine::settings::DiskKind;
 
-    fn sheet(path: &str) -> Sheet {
+    fn sheet(address: impl Into<Address>) -> Sheet {
         let destination = Destination {
             id: "d".into(),
             name: "Blue disk".into(),
-            address: path.into(),
+            address: address.into(),
             disk: DiskKind::Removable,
             added: jiff::Timestamp::UNIX_EPOCH,
             repository: None,
@@ -221,6 +233,16 @@ mod tests {
             text.lines()
                 .all(|line| line.starts_with(' ') || line.chars().count() <= 76)
         );
+    }
+
+    /// ssh asks about it at the first connection, which is the one with this command.
+    #[test]
+    fn the_fingerprint_of_a_server_comes_before_the_first_connection() {
+        let server = Server::parse("ada@nas:2222", "", "copies").unwrap();
+        let fingerprint = "SHA256:57U+/5R4OBxwm/VQ0WRuNJVkWBVLtjHd5Wtj2aPCfOA";
+        let text = sheet(server).with_fingerprint(fingerprint).text();
+        let at = |words: &str| text.find(words).unwrap();
+        assert!(at(fingerprint) < at("ssh-copy-id -p 2222"));
     }
 
     #[cfg(unix)]

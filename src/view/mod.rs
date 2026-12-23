@@ -128,22 +128,23 @@ fn home<'a>(app: &'a App, look: &Look, notice: Option<&'a Notice>) -> Element<'a
     .into()
 }
 
-/// The height of the timeline under one row of folders. `None` when the window is
-/// too small for both.
-fn height_of_days(app: &App, look: &Look, size: Size) -> Option<f32> {
+/// The height of the timeline under one row of folders, and how much of it the bars give
+/// up. `None` when the window is too small for both.
+fn height_of_days(app: &App, look: &Look, size: Size) -> Option<(f32, f32)> {
     let least = folders::least(app, look, size);
     let strip = past::height(look);
-    // The labels leave some room below them, which a banner of two lines may take
-    // before anything has to scroll.
     let missing = (least + strip - size.height).max(0.0);
-    let spare = look.gap(24.0);
+    // The labels leave some room below them, which a banner of two lines may take, and the
+    // bars give up a little of their height for its third line, before anything has to
+    // scroll.
+    let (spare, bars) = (look.gap(24.0), look.gap(20.0));
     // An old version needs every line there is.
     let given = if app.home.trace.is_some() {
-        spare
+        spare.max(missing)
     } else {
         missing
     };
-    (missing <= spare + 0.5).then_some(strip - given)
+    (missing <= spare + bars + 0.5).then_some((strip - given, (given - spare).max(0.0)))
 }
 
 /// When the window is too small for both, the two scroll together.
@@ -154,7 +155,7 @@ fn folders_and_days<'a>(
 ) -> Element<'a, Message> {
     let look = *look;
     responsive(move |size| {
-        let Some(strip) = height_of_days(app, &look, size) else {
+        let Some((strip, squeezed)) = height_of_days(app, &look, size) else {
             let strip = past::height(&look) - look.gap(24.0);
             let (plan, _) = folders::plan(app, &look, size, None);
             let content = column![
@@ -198,7 +199,7 @@ fn folders_and_days<'a>(
                 &look,
                 plan.side(),
                 (size.width, strip + extra),
-                extra,
+                extra - squeezed,
                 notice
             ))
             .height(strip + extra),

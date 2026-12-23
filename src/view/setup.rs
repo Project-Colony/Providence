@@ -382,15 +382,24 @@ fn disk<'a>(look: &Look, setup: &'a Setup) -> Element<'a, Message> {
 
     let (title, what) = if setup.has_copies {
         ("ask_copies", "ask_copies_what")
+    } else if server.is_some() {
+        ("ask_disk", "ask_disk_server")
     } else {
         ("ask_disk", "ask_disk_what")
     };
-    let what = if setup.disks.is_empty() && setup.unmounted.is_empty() {
+    let has_none = setup.disks.is_empty() && setup.unmounted.is_empty();
+    let what = if has_none && server.is_none() {
         format!("{} {}", t(what), t("no_disk"))
     } else {
         t(what).to_string()
     };
     let title = heading(look, t(title), &what);
+    let connected = server.and_then(|form| server::connected(look, form));
+    if let (Some(connected), Some(place)) = (connected, picked) {
+        return column![title, connected, questions(look, setup, place)]
+            .spacing(look.gap(18.0))
+            .into();
+    }
     column![title, grid(look, cards)]
         .push(server.map(|form| server::form(look, form)))
         .push(

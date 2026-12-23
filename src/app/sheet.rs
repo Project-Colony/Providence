@@ -46,7 +46,8 @@ pub enum Print {
 #[derive(Debug, Clone)]
 pub enum SheetMessage {
     Load(String),
-    Loaded(Result<Password, Failure>),
+    /// With the fingerprint of the server, for copies that are on one.
+    Loaded(Result<(Password, Option<String>), Failure>),
     Show,
     Typed(String),
     /// Refused: only someone who reads the sheet can type it.
@@ -95,9 +96,17 @@ impl App {
     /// Reads the password of a destination, for its sheet.
     pub(super) fn load_sheet(&mut self, destination: Destination) -> Task<Message> {
         let id = destination.id.clone();
+        let server = destination.address.server().cloned();
+        let known = self.places.clone().zip(server);
         self.sheet = Some(SheetView::new(destination));
-        background::once(move || keyring::load(&id, &Cancel::default()))
-            .map(|result| SheetMessage::Loaded(result).into())
+        background::once(move || {
+            let password = keyring::load(&id, &Cancel::default())?;
+            Ok((
+                password,
+                known.and_then(|(places, server)| places.ssh().known(&server)),
+            ))
+        })
+        .map(|result| SheetMessage::Loaded(result).into())
     }
 
     pub(super) fn update_sheet(&mut self, message: SheetMessage) -> Task<Message> {
@@ -119,8 +128,13 @@ impl App {
         match message {
             SheetMessage::Load(_) => {}
             SheetMessage::Loaded(result) => {
-                view.sheet =
-                    Some(result.map(|password| Sheet::new(&view.destination, password, &now)));
+                view.sheet = Some(result.map(|(password, fingerprint)| {
+                    let sheet = Sheet::new(&view.destination, password, &now);
+                    match fingerprint {
+                        Some(fingerprint) => sheet.with_fingerprint(&fingerprint),
+                        None => sheet,
+                    }
+                }));
             }
             SheetMessage::Show => view.shown = !view.shown,
             SheetMessage::Typed(text) => {

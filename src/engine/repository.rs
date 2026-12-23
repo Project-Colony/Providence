@@ -29,7 +29,6 @@ use serde::de::DeserializeOwned;
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 
 /// The weekly read check covers one part in this many, so all of it is read
@@ -715,11 +714,14 @@ pub fn askable(path: &str) -> &str {
 /// Removes what an interrupted creation left at `address`: a key and no
 /// repository, which restic refuses to create again. Only when nothing but keys
 /// is there, so that no copy can ever be lost here.
-pub fn clear_unborn(address: &Path) -> io::Result<()> {
+pub fn clear_unborn(address: &Path) -> Result<(), Failure> {
     if is_present(address) || !address.join("keys").is_dir() {
         return Ok(());
     }
     let keys = address.join("keys");
+    if fs::read_dir(&keys)?.next().is_none() {
+        return Ok(());
+    }
     let mut folders = vec![address.to_path_buf()];
     while let Some(folder) = folders.pop() {
         for entry in fs::read_dir(&folder)? {
@@ -727,7 +729,9 @@ pub fn clear_unborn(address: &Path) -> io::Result<()> {
             if entry.file_type()?.is_dir() {
                 folders.push(entry.path());
             } else if folder != keys {
-                return Ok(());
+                return Err(Failure::Leftovers {
+                    folder: address.display().to_string(),
+                });
             }
         }
     }
@@ -826,7 +830,8 @@ mod tests {
         fs::write(root.join("keys/one"), "key").unwrap();
         fs::write(root.join("data/00/pack"), "files").unwrap();
 
-        clear_unborn(root).unwrap();
+        let refused = clear_unborn(root);
+        assert!(matches!(refused, Err(Failure::Leftovers { .. })));
         assert!(root.join("keys/one").exists(), "there is data to save");
 
         fs::remove_file(root.join("data/00/pack")).unwrap();

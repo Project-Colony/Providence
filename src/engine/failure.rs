@@ -78,6 +78,11 @@ pub enum Failure {
     NotAllowedThere {
         folder: String,
     },
+    /// Copies were there, or began to be, and what opens them is gone. restic creates none
+    /// in such a folder.
+    Leftovers {
+        folder: String,
+    },
     /// There is no `ssh` on this computer.
     SshMissing,
     /// None of the chosen folders exists.

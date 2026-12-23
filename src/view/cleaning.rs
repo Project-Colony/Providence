@@ -83,8 +83,14 @@ pub fn button<'a>(look: &Look, cleaning: &Cleaning, width: Length) -> Under<'a> 
         Room::Asking => (false, Some(plain(t("cleaning_weighs").to_string(), muted))),
         Room::Known(0) if copies == 0 => (false, Some(plain(t("cleaning_no_room").into(), muted))),
         Room::Known(bytes) => {
-            let color = look.text_in(look.safe, look.ground);
-            let text = t_with("cleaning_gives", &[("size", &size_of(*bytes))]);
+            // A week leaves the time to change one's mind.
+            let (key, color) = if cleaning.at_once {
+                ("cleaning_gives_at_once", look.warning)
+            } else {
+                ("cleaning_gives", look.safe)
+            };
+            let color = look.text_in(color, look.ground);
+            let text = t_with(key, &[("size", &size_of(*bytes))]);
             (true, Some(plain(text, color)))
         }
         Room::Unknown(failure) => {
@@ -122,12 +128,6 @@ pub fn button<'a>(look: &Look, cleaning: &Cleaning, width: Length) -> Under<'a> 
     let below = column![]
         .push(room)
         .push(when)
-        .push((is_possible && cleaning.at_once).then(|| {
-            plain(
-                t("cleaning_no_way_back").into(),
-                look.text_in(look.warning, look.ground),
-            )
-        }))
         .push(never)
         .spacing(look.gap(2.0));
     (button.into(), below)

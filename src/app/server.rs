@@ -42,6 +42,17 @@ pub struct Met {
     pub key: HostKey,
     /// The line for its `authorized_keys`.
     pub line: String,
+    /// The fingerprint it had, when it was recognised before.
+    pub before: Option<String>,
+}
+
+impl Met {
+    /// It has another key than the one the user recognised, which copies may still be
+    /// made with.
+    pub fn is_stranger(&self) -> bool {
+        let before = self.before.as_ref();
+        before.is_some_and(|before| *before != self.key.fingerprint)
+    }
 }
 
 /// A server that shows another key than the one the user recognised.
@@ -237,9 +248,13 @@ impl App {
         let cancel = Cancel::default();
         form.step = Meeting::Calling(cancel.clone());
         background::once(move || {
-            let line = places.ssh().line_for_server()?;
-            let key = ssh::scan(&server, &cancel)?;
-            Ok(Met { server, key, line })
+            let keys = places.ssh();
+            Ok(Met {
+                line: keys.line_for_server()?,
+                key: ssh::scan(&server, &cancel)?,
+                before: keys.known(&server),
+                server,
+            })
         })
         .map(|met| ServerMessage::Met(met).into())
     }
