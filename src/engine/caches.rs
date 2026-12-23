@@ -470,7 +470,8 @@ mod tests {
     #[test]
     fn caches_are_listed_with_their_size() {
         let root = tempfile::tempdir().unwrap();
-        let root = root.path();
+        // As the settings have it. The temporary folder of Windows has a short name.
+        let root = files::real_path(root.path()).unwrap();
         let write = |path: &str, content: &[u8]| {
             let path = root.join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -600,9 +601,10 @@ mod tests {
     #[test]
     fn what_the_user_has_just_left_out_is_counted() {
         let rule = |text: &str| Exclusion::parse(text).unwrap();
+        let copied = |path: &str| path_in_copy(Path::new(path));
         let by_rule = |text: &str, source: &str, files| ByRule {
             files,
-            by_source: [(source.to_string(), files)].into(),
+            by_source: [(copied(source), files)].into(),
             ..ByRule::new(&rule(text))
         };
         let cache = |path: &str, files| SkippedCache {
@@ -622,7 +624,7 @@ mod tests {
         };
         let sources = ["/a".into(), "/b".into(), "/c".into()];
         let left_out = |before: &Wishes| scan.newly_left_out(before, &sources);
-        let of = |a, b| [("/a".to_string(), a), ("/b".to_string(), b)].into();
+        let of = |a, b| [(copied("/a"), a), (copied("/b"), b)].into();
         assert_eq!(left_out(&before), of(1000, 10));
         before.skip_caches = false;
         assert_eq!(left_out(&before), of(1100, 10));

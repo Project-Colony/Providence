@@ -9,7 +9,6 @@ use super::sheet::SheetView;
 use super::trace::{Seen, SeenContent, SeenPicture, Trace};
 use crate::engine::difference::{Altered, Change};
 use crate::engine::disk::Space;
-use crate::engine::exclusion::Exclusion;
 use crate::engine::files::Stamp;
 use crate::engine::history::{Copy, Entry, FolderCount, History, Outcome, RestoreTest, Task};
 use crate::engine::outside::{Place, Size, Subject, Why};
@@ -234,7 +233,8 @@ pub fn outside() -> Vec<Place> {
         inside: Vec::new(),
     };
     let folder = |path: &str| Subject::Folder(path.into());
-    let rule = |text: &str| Subject::Rule(Exclusion::parse(text).unwrap());
+    // Not parsed: on Windows, these are no paths.
+    let rule = |text: &str| Subject::Rule(serde_json::from_value(text.into()).unwrap());
     let hidden = [
         (".local", 214_033, 38_200_000_000),
         (".cache", 90_112, 11_400_000_000),
