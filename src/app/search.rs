@@ -1,12 +1,13 @@
 //! The search over all dates: what is typed, what was found, and the one result
 //! that is chosen.
 
-use super::home::{HomeMessage, Panel};
+use super::home::Panel;
 use super::{App, Message};
 use crate::background;
+use crate::engine::Places;
 use crate::engine::catalogue::{Catalogue, Found, Results};
 use crate::engine::repository::{NodeKind, parent};
-use crate::engine::request;
+use crate::engine::request::Request;
 use crate::ui::focus;
 use iced::Task;
 use iced::widget::operation;
@@ -38,10 +39,20 @@ pub struct Search {
 pub struct Answer {
     pub results: Vec<Hit>,
     pub is_cut: bool,
-    /// The newest copy all lists cover. `None` when one of them is missing.
-    pub covered: Option<Timestamp>,
+    /// The destinations with copies this search knows nothing about.
+    pub gaps: Vec<Gap>,
     /// There is no list at all.
     pub is_empty_handed: bool,
+}
+
+/// A destination whose list of names does not hold all its copies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gap {
+    /// The number of the destination.
+    pub id: String,
+    pub name: String,
+    /// The last copy in the list. `None` when there is no list.
+    pub until: Option<Timestamp>,
 }
 
 /// A name that was found, in the copies of one disk or of several.
@@ -67,7 +78,7 @@ pub enum SearchMessage {
     Open(String),
     /// From the field to the first result.
     Results,
-    /// Makes the missing list now.
+    /// Makes the missing lists now.
     Prepare,
     Close,
 }
@@ -146,12 +157,8 @@ impl App {
             }
             SearchMessage::Results => Task::none(),
             SearchMessage::Prepare => {
-                let Some(places) = self.places.clone() else {
-                    return Task::none();
-                };
-                self.home.asked = Some(iced::time::Instant::now());
-                background::once(move || request::wake(&places))
-                    .map(|result| HomeMessage::Asked(result).into())
+                let ids = self.gaps_here();
+                self.ask(ids, Request::Names)
             }
             SearchMessage::Close => {
                 self.close_search();
@@ -181,6 +188,14 @@ impl App {
         (self.home.trace.is_none() && self.home.panel == Panel::None).then_some(search)
     }
 
+    /// The destinations with a gap that a pass can fill now.
+    pub fn gaps_here(&self) -> Vec<String> {
+        let answer = self.search().and_then(|search| search.answer.as_ref());
+        let gaps = answer.into_iter().flat_map(|answer| &answer.gaps);
+        let ids = gaps.map(|gap| gap.id.clone());
+        ids.filter(|id| self.is_here(id)).collect()
+    }
+
     /// The names found for what is typed.
     pub fn results(&self) -> &[Hit] {
         let answer = self.search().and_then(|search| search.answer.as_ref());
@@ -195,17 +210,25 @@ impl App {
     /// Reads the lists of names for the search that is open, a moment after the last
     /// letter.
     pub(super) fn look_for(&mut self) -> Task<Message> {
-        let (Some(places), Some(settings), Some(search)) =
-            (self.places.clone(), self.settings(), &self.home.search)
+        let (Some(places), Some(status), Some(search)) =
+            (self.places.clone(), self.status(), &self.home.search)
         else {
             return Task::none();
         };
         let only = self.home.only.as_ref();
-        let repositories: Vec<(String, String)> = settings
-            .destinations
-            .iter()
-            .filter(|one| only.is_none_or(|only| one.id == *only))
-            .filter_map(|one| Some((one.id.clone(), one.repository.clone()?)))
+        let shown = status.destinations.iter();
+        let repositories: Vec<Wanted> = shown
+            .filter(|one| only.is_none_or(|only| one.destination.id == *only))
+            .filter_map(|one| {
+                let of = &one.destination;
+                Some(Wanted {
+                    id: of.id.clone(),
+                    name: of.name.clone(),
+                    repository: of.repository.clone()?,
+                    has_copies: one.had_copies || !self.home.listed(&of.id).is_empty(),
+                    newest: one.last_copy.as_ref().map(|(made, _)| *made),
+                })
+            })
             .collect();
         let asked = search.asked.clone();
         let rank = asked.fetch_add(1, Ordering::Relaxed) + 1;
@@ -215,18 +238,9 @@ impl App {
             if asked.load(Ordering::Relaxed) != rank {
                 return None;
             }
-            let lists: Vec<_> = repositories
-                .iter()
-                .map(|(id, number)| {
-                    let catalogue = Catalogue::read(&places, number)?;
-                    let results = catalogue.search(&text, LIMIT);
-                    let results = results
-                        .inspect_err(|failure| tracing::warn!("cannot search: {failure:?}"))
-                        .ok()?;
-                    Some((id.clone(), catalogue.coverage().newest, results))
-                })
-                .collect();
-            Some(together(lists))
+            let lists = repositories.into_iter();
+            let lists = lists.map(|wanted| wanted.search(&places, &text));
+            Some(together(lists.collect()))
         })
         .map(move |answer| SearchMessage::Answered(rank, answer).into())
     }
@@ -277,23 +291,66 @@ impl App {
     }
 }
 
+/// A destination whose names are searched.
+struct Wanted {
+    id: String,
+    name: String,
+    /// The number of its repository.
+    repository: String,
+    has_copies: bool,
+    /// When this computer made its last copy there.
+    newest: Option<Timestamp>,
+}
+
+/// What one list said. No results when there is no list.
+struct List {
+    id: String,
+    results: Option<Results>,
+    gap: Option<Gap>,
+}
+
+impl Wanted {
+    fn search(self, places: &Places, text: &str) -> List {
+        let catalogue = Catalogue::read(places, &self.repository).map(|one| one.hurried(true));
+        let results = catalogue.as_ref().and_then(|catalogue| {
+            let results = catalogue.search(text, LIMIT);
+            let results = results.inspect_err(|failure| {
+                tracing::warn!("cannot search: {failure:?}");
+            });
+            results.ok()
+        });
+        // A list that is behind on purpose, because the repository is slow, is behind.
+        let list = catalogue.filter(|_| results.is_some());
+        let is_behind = list
+            .as_ref()
+            .is_none_or(|list| list.is_behind(self.newest, Timestamp::now()));
+        let gap = (self.has_copies && is_behind).then(|| Gap {
+            id: self.id.clone(),
+            name: self.name,
+            until: list.and_then(|list| list.coverage().newest),
+        });
+        List {
+            id: self.id,
+            results,
+            gap,
+        }
+    }
+}
+
 /// The lists of several disks as one.
-fn together(lists: Vec<Option<(String, Option<Timestamp>, Results)>>) -> Answer {
-    let is_empty_handed = lists.iter().all(Option::is_none);
-    let covered = lists
-        .iter()
-        .map(|list| list.as_ref().and_then(|list| list.1))
-        .min()
-        .flatten();
+fn together(lists: Vec<List>) -> Answer {
     let mut answer = Answer {
-        covered,
-        is_empty_handed,
+        is_empty_handed: lists.iter().all(|list| list.results.is_none()),
         ..Answer::default()
     };
-    for (id, _, results) in lists.into_iter().flatten() {
+    for list in lists {
+        answer.gaps.extend(list.gap);
+        let Some(results) = list.results else {
+            continue;
+        };
         answer.is_cut |= results.is_cut;
         for found in results.found {
-            add(&mut answer.results, &id, found);
+            add(&mut answer.results, &list.id, found);
         }
     }
     // Each list has its best first. Together, what is gone stays first.
@@ -323,12 +380,11 @@ fn add(hits: &mut Vec<Hit>, disk: &str, found: Found) {
 
 /// The results in the order of the cards, for a test or a picture.
 #[cfg(test)]
-pub fn made_up(text: &str, results: Vec<Hit>, covered: Timestamp) -> Search {
+pub fn made_up(text: &str, results: Vec<Hit>) -> Search {
     Search {
         text: text.into(),
         answer: Some(Answer {
             results,
-            covered: Some(covered),
             ..Answer::default()
         }),
         ..Search::default()
@@ -362,14 +418,23 @@ mod tests {
             found,
             is_cut: false,
         };
+        let of = |id: &str, results, until: Option<Option<u32>>| List {
+            id: id.into(),
+            results,
+            gap: until.map(|until| Gap {
+                id: id.into(),
+                name: id.into(),
+                until: until.map(at),
+            }),
+        };
         let one = list(vec![found("/a", false, &[(1, "x1"), (3, "x3")])]);
         let two = list(vec![
             found("/b", true, &[(2, "y2")]),
             found("/a", false, &[(2, "y2")]),
         ]);
         let answer = together(vec![
-            Some(("x".into(), Some(at(3)), one.clone())),
-            Some(("y".into(), Some(at(2)), two)),
+            of("x", Some(one.clone()), None),
+            of("y", Some(two), Some(Some(2))),
         ]);
         let paths: Vec<_> = answer.results.iter().map(|one| one.path.as_str()).collect();
         assert_eq!(paths, ["/b", "/a"], "what is gone comes first");
@@ -379,10 +444,11 @@ mod tests {
             .map(|one| one.2.as_str())
             .collect();
         assert_eq!(numbers, ["x1", "y2", "x3"]);
-        assert_eq!(answer.covered, Some(at(2)));
+        let gaps: Vec<_> = answer.gaps.iter().map(|gap| gap.until).collect();
+        assert_eq!(gaps, [Some(at(2))], "the first list is whole");
 
-        let answer = together(vec![Some(("x".into(), Some(at(3)), one)), None]);
-        assert_eq!((answer.covered, answer.is_empty_handed), (None, false));
-        assert!(together(vec![None]).is_empty_handed);
+        let answer = together(vec![of("x", Some(one), None), of("y", None, Some(None))]);
+        assert_eq!((answer.gaps.len(), answer.is_empty_handed), (1, false));
+        assert!(together(vec![of("y", None, Some(None))]).is_empty_handed);
     }
 }

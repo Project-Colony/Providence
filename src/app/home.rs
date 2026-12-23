@@ -337,6 +337,11 @@ impl Home {
         self.snapshots.get(destination).map_or(&[], Vec::as_slice)
     }
 
+    /// Were the copies of a destination listed since the window opened?
+    pub(super) fn has_list(&self, destination: &str) -> bool {
+        self.snapshots.contains_key(destination)
+    }
+
     /// The repository of a destination, once it was opened.
     pub(super) fn opened(&self, destination: &str) -> Option<&Repository> {
         self.repositories.get(destination)
@@ -1157,6 +1162,8 @@ impl App {
         let job = match awaited.request {
             Request::Do(job) => job,
             Request::CopyAndEject => Job::Copy,
+            // What it changes is on the screen.
+            Request::Names => return,
         };
         let ended: Vec<_> = awaited
             .ids

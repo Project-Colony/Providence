@@ -466,7 +466,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "exclusion_refused",
         "Type the full path of a folder, or a name without a slash.",
     ),
-    ("section_destinations", "Disks"),
+    ("section_destinations", "Places"),
     (
         "destinations_desc",
         "Each place holds all your folders and has its own password.",
@@ -778,11 +778,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("sheet_target", "my-files"),
     // The proof behind the banner, the sheet asked again, copies from before
-    ("state_gone_one", "{n} copy has disappeared from the disk"),
-    (
-        "state_gone_many",
-        "{n} copies have disappeared from the disk",
-    ),
+    ("state_gone_one", "{n} copy has disappeared"),
+    ("state_gone_many", "{n} copies have disappeared"),
     ("state_different", "{name} changed and its date did not"),
     ("day_gone_one", "{n} copy gone"),
     ("day_gone_many", "{n} copies gone"),
@@ -796,7 +793,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("gone_between", "made between {from} and {to}"),
     (
         "gone_todo",
-        "Providence did not remove these. If you did not either, another program has touched this disk: make a copy elsewhere.",
+        "Providence did not remove these. If you did not either, another program has touched them: make a copy elsewhere.",
     ),
     ("gone_accept", "That was on purpose"),
     (
@@ -804,7 +801,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "The copy has the older content. A failing disk does this, and sometimes a program that kept the file open. If you do not know where the change comes from, get the old version back and put it in place of this one.",
     ),
     ("different_take", "Get the old version back"),
-    ("copy_gone", "This copy is no longer on the disk."),
+    ("copy_gone", "This copy is no longer there."),
     ("word_copying", "Copying"),
     ("word_checking", "Checking"),
     ("disk_only", "Click to see the copies of {name} only."),
@@ -1394,7 +1391,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("trace_versions_many", "{n} versions"),
     ("trace_reads", "Looking for this file in all copies"),
     ("trace_looks", "Reading this version"),
-    ("trace_none", "No copy on this disk has this file."),
+    ("trace_none", "No copy in this place has this file."),
     (
         "trace_no_name",
         "The name of this file is not plain text, so its versions cannot be listed. It can still be restored.",
@@ -1926,4 +1923,33 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "The first time, ssh shows the fingerprint of the server. Go on only if it is {fingerprint}.",
     ),
     ("cleaning_gives_at_once", "{size} more, with no way back"),
+    ("search_without", "without {name}"),
+    (
+        "search_none_yet",
+        "In the copies listed so far, no name has \"{text}\" in it.",
+    ),
+    ("search_gap_until", "listed up to the copy of {day}"),
+    ("search_gap_all", "not listed yet"),
+    (
+        "search_gap_away",
+        "The list is completed when this place can be reached. Until then, you can move the handle to a date and open the folders.",
+    ),
+    ("show_not_now", "{name} cannot be looked for now"),
+    (
+        "show_not_in_these",
+        "{name} is not in the copies that could be read",
+    ),
+    (
+        "show_away",
+        "The copies of {disk} could not be read, and may have it. Plug the disk in or check the connection, then try again.",
+    ),
+    ("day_added_short_one", "{n} added"),
+    ("day_added_short_many", "{n} added"),
+    ("day_keep_short", "Keep"),
+    ("day_keep_not_short", "Stop keeping"),
+    (
+        "obstacle_gone_here",
+        "Copies have disappeared. Answer that question first.",
+    ),
+    ("search_complete", "Complete the list"),
 ];

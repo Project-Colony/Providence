@@ -63,6 +63,7 @@ const TABLES: &str = "
 pub struct Catalogue {
     db: Connection,
     path: PathBuf,
+    is_hurried: bool,
 }
 
 /// A name that a search found.
@@ -160,7 +161,14 @@ impl Catalogue {
         Ok((format == FORMAT).then(|| Self {
             db,
             path: path.to_path_buf(),
+            is_hurried: false,
         }))
+    }
+
+    /// Someone asked for the names: a slow repository does not wait for its week.
+    #[must_use]
+    pub fn hurried(self, is_hurried: bool) -> Self {
+        Self { is_hurried, ..self }
     }
 
     /// Brings the catalogue up to the copies a repository lists, one copy at a time,
@@ -207,8 +215,12 @@ impl Catalogue {
         let (Some(covered), true) = (self.coverage().newest, is("whole")) else {
             return true;
         };
-        newest.is_some_and(|newest| newest > covered)
-            && (!is("slow") || is_a_week_old(covered, now))
+        newest.is_some_and(|newest| newest > covered) && (!is("slow") || self.is_time(covered, now))
+    }
+
+    /// Is it time to compare two copies of a slow repository again?
+    fn is_time(&self, covered: Timestamp, now: Timestamp) -> bool {
+        self.is_hurried || is_a_week_old(covered, now)
     }
 
     fn read_note(&self, note: &str) -> rusqlite::Result<u32> {
@@ -279,7 +291,8 @@ impl Catalogue {
         // Once a week, straight to the newest one.
         let due = late.into_iter().find_map(|(host, copy)| {
             let last = last_of[host].as_ref()?;
-            is_a_week_old(moment(last.made)?, now).then(|| (Some(last.clone()), copy))
+            self.is_time(moment(last.made)?, now)
+                .then(|| (Some(last.clone()), copy))
         });
         Ok(due)
     }
@@ -892,6 +905,13 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(next.id, "8");
+
+        // Someone asks for it now.
+        let catalogue = catalogue.hurried(true);
+        assert!(catalogue.is_behind(Some(all[2].time), early));
+        let (_, next) = catalogue.next(&all, early).unwrap().unwrap();
+        assert_eq!(next.id, "8");
+        let catalogue = catalogue.hurried(false);
 
         // It was the computer that was busy that day.
         note_pace(&catalogue.db, Duration::from_secs(3)).unwrap();

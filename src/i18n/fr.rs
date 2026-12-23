@@ -492,7 +492,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "exclusion_refused",
         "Tapez l’adresse complète d’un dossier, ou un nom sans barre oblique.",
     ),
-    ("section_destinations", "Disques"),
+    ("section_destinations", "Endroits"),
     (
         "destinations_desc",
         "Chaque endroit contient tous vos dossiers et a son propre mot de passe.",
@@ -837,8 +837,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("sheet_target", "mes-fichiers"),
     // The proof behind the banner, the sheet asked again, copies from before
-    ("state_gone_one", "{n} copie a disparu du disque"),
-    ("state_gone_many", "{n} copies ont disparu du disque"),
+    ("state_gone_one", "{n} copie a disparu"),
+    ("state_gone_many", "{n} copies ont disparu"),
     ("state_different", "{name} a changé sans que sa date change"),
     ("day_gone_one", "{n} copie disparue"),
     ("day_gone_many", "{n} copies disparues"),
@@ -852,7 +852,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("gone_between", "faites entre le {from} et le {to}"),
     (
         "gone_todo",
-        "Providence ne les a pas retirées. Si vous non plus, un autre programme a touché à ce disque\u{a0}: faites une copie ailleurs.",
+        "Providence ne les a pas retirées. Si vous non plus, un autre programme y a touché\u{a0}: faites une copie ailleurs.",
     ),
     ("gone_accept", "C’est voulu"),
     (
@@ -860,7 +860,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "La copie a l’ancien contenu. Un disque qui s’abîme fait cela, et parfois un programme qui a gardé le fichier ouvert. Si vous ne savez pas d’où vient ce changement, récupérez l’ancienne version et mettez-la à la place de celle-ci.",
     ),
     ("different_take", "Récupérer l’ancienne version"),
-    ("copy_gone", "Cette copie n’est plus sur le disque."),
+    ("copy_gone", "Cette copie n’existe plus."),
     ("word_copying", "Copie en cours"),
     ("word_checking", "Contrôle en cours"),
     (
@@ -1507,7 +1507,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Recherche de ce fichier dans toutes les copies",
     ),
     ("trace_looks", "Lecture de cette version"),
-    ("trace_none", "Aucune copie de ce disque n’a ce fichier."),
+    ("trace_none", "Aucune copie de cet endroit n’a ce fichier."),
     (
         "trace_no_name",
         "Le nom de ce fichier n’est pas du texte, ses versions ne peuvent donc pas être listées. Vous pouvez quand même le récupérer.",
@@ -2075,4 +2075,36 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "cleaning_gives_at_once",
         "{size} en plus, sans retour possible",
     ),
+    ("search_without", "sans {name}"),
+    (
+        "search_none_yet",
+        "Aucun nom ne contient «\u{a0}{text}\u{a0}» dans les copies déjà listées.",
+    ),
+    ("search_gap_until", "noms listés jusqu’à la copie du {day}"),
+    ("search_gap_all", "noms pas encore listés"),
+    (
+        "search_gap_away",
+        "La liste sera complétée quand cet endroit répondra. En attendant, vous pouvez choisir une date et ouvrir les dossiers.",
+    ),
+    (
+        "show_not_now",
+        "Impossible de chercher {name} pour le moment",
+    ),
+    (
+        "show_not_in_these",
+        "{name} n’est pas dans les copies qui ont pu être lues",
+    ),
+    (
+        "show_away",
+        "Les copies de {disk} n’ont pas pu être lues, et l’ont peut-être. Branchez le disque ou vérifiez la connexion, puis recommencez.",
+    ),
+    ("day_added_short_one", "{n} ajouté"),
+    ("day_added_short_many", "{n} ajoutés"),
+    ("day_keep_short", "Garder"),
+    ("day_keep_not_short", "Ne plus garder"),
+    (
+        "obstacle_gone_here",
+        "Des copies ont disparu. Répondez d’abord à cette question.",
+    ),
+    ("search_complete", "Compléter la liste"),
 ];

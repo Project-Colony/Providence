@@ -7,7 +7,7 @@ use providence::engine::difference::Change;
 use providence::engine::messages::Snapshot;
 use providence::engine::preview::{Content, Side, Today, preview};
 use providence::engine::put_back::{self, Choice, Step};
-use providence::engine::versions::Version;
+use providence::engine::versions::{Kept, Version};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -149,6 +149,23 @@ fn a_file_has_its_versions() {
     assert_eq!(lives("caf\u{fffd}"), [(5, 5, false)]);
     assert_eq!(lives("other"), [], "a folder has no versions");
     assert_eq!(lives("never"), []);
+
+    // A folder shows with the last copy that has it, there or not, whatever is left
+    // around it.
+    let newest = &all[4].id;
+    let kept = |name: &str, copies: &[&Snapshot]| {
+        let path = path(&world, name);
+        repository.kept(&path, copies, &cancel()).unwrap()
+    };
+    assert_eq!(kept("other", &all), Kept::Folder(newest.clone()));
+    fs::remove_dir_all(world.files().join("other")).unwrap();
+    copied(world.copy());
+    let after = snapshots(&world);
+    let after: Vec<&Snapshot> = after.iter().collect();
+    let name = "other/[Group] Title $1 x.cbz";
+    assert_eq!(kept("other", &after), Kept::Folder(newest.clone()));
+    assert!(matches!(kept(name, &after), Kept::File(lives) if lives[0].is_deleted));
+    assert_eq!(kept("other/never/there", &after), Kept::Nothing);
 }
 
 #[test]
@@ -377,6 +394,18 @@ fn a_pass_keeps_the_search_ready() {
     world.pass();
     assert_eq!(covered(&world), Some(2));
     assert_eq!(progress::activity(&world.places), Activity::Idle);
+
+    // A very large folder is compared once a week, unless someone asks.
+    let list = world.places.catalogues().join(format!("{number}.sqlite"));
+    let slow = rusqlite::Connection::open(list).unwrap();
+    slow.execute("UPDATE notes SET slow = 1", []).unwrap();
+    drop(slow);
+    world.copy();
+    world.pass();
+    assert_eq!(covered(&world), Some(2));
+    request::ask(&world.places, &world.destination().id, Request::Names).unwrap();
+    world.pass();
+    assert_eq!(covered(&world), Some(3));
 
     world.settings.search = false;
     world.save();

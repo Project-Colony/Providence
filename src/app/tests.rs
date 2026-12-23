@@ -411,7 +411,7 @@ fn the_old_version_of_a_file_is_chosen_where_it_lies() {
             path: "/home/ada/Projets/LICENSE".into(),
         });
         assert!(driver.app.home.ticks.is_empty());
-        assert!(driver.find("This copy is no longer on the disk").is_some());
+        assert!(driver.find("This copy is no longer there").is_some());
     });
 }
 
@@ -1104,6 +1104,13 @@ fn what_a_day_changed_filters_the_folders() {
         driver.key(Named::Escape);
         assert!(driver.find("Musique").is_some());
         assert!(driver.find("2 removed").is_some());
+        // A day can be kept in a window of any width.
+        assert!(driver.find("Keep for ever").is_some());
+        for width in [520.0, 700.0] {
+            driver.resize(Size::new(width, 900.0));
+            assert!(driver.find("Keep").is_some(), "{width}");
+        }
+        driver.resize(DESIGN);
         driver.key(Named::Escape);
         assert!(driver.find("2 removed").is_none());
     });
@@ -1617,6 +1624,35 @@ mod with_restic {
                     .as_ref()
                     .is_some_and(|why| why.contains("newer"))
             );
+
+            // A folder that is gone, and that two of the copies have.
+            fs::remove_dir_all(files.join("old")).unwrap();
+            copy(&places);
+            driver.key(Named::F5);
+            driver.app.to_show = Some(files.join("old"));
+            let shown = driver.app.show_file();
+            driver.carry_out(shown);
+            assert!(driver.find("kept.txt").is_some(), "{:?}", driver.app.notice);
+            assert!(
+                driver.find("lost.txt").is_none(),
+                "the last copy that has it"
+            );
+
+            // The list of names is a copy behind. The last one may have what is looked for.
+            let status = driver.app.status.as_mut().unwrap().as_mut().unwrap();
+            let one = &mut status.destinations[0];
+            let next = Timestamp::now() + jiff::SignedDuration::from_hours(1);
+            one.last_copy.as_mut().unwrap().0 = next;
+            let name = one.destination.name.clone();
+            driver.send(HomeMessage::GoTo(None));
+            type_letter(&mut driver, "zzz");
+            assert!(driver.find("In the copies listed so far").is_some());
+            let listed = format!("{name}: listed up to the copy of");
+            assert!(driver.find(&listed).is_some());
+            assert!(driver.find("Complete the list").is_some());
+            driver.send(SearchMessage::Typed("dear".into()));
+            assert!(driver.find("1 name found, up to the copy of").is_some());
+            driver.send(SearchMessage::Close);
 
             // Without the search, no list stays on the disk.
             assert!(places.catalogues().exists());

@@ -555,8 +555,7 @@ pub fn searched(text: &str) -> App {
     } else {
         Vec::new()
     };
-    let covered = night(date("2026-12-22"));
-    app.home.search = Some(search::made_up(text, results, covered));
+    app.home.search = Some(search::made_up(text, results));
     app
 }
 

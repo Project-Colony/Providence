@@ -5,13 +5,14 @@ use super::home::HomeMessage;
 use super::{App, Message, Notice, Page};
 use crate::background;
 use crate::engine::messages::Snapshot;
-use crate::engine::repository::{NodeKind, parent, path_in_copy};
+use crate::engine::repository::path_in_copy;
 use crate::engine::restic::Cancel;
 use crate::engine::settings::Settings;
-use crate::engine::versions::Version;
+use crate::engine::versions::{Kept, Version};
 use crate::engine::{Failure, caches::Scan, files};
 use crate::i18n::{t, t_with};
-use crate::wording::state::last_name;
+use crate::wording::state::{last_name, lower_first};
+use crate::wording::{about, explain_here};
 use iced::Task;
 use std::path::{Path, PathBuf};
 
@@ -26,7 +27,17 @@ pub enum Place {
         destination: String,
         snapshot: String,
     },
-    Nowhere,
+    /// The copies of these destinations could not be read, each with the reason. With
+    /// none, no copy has it.
+    Nowhere(Vec<Unread>),
+}
+
+/// A destination whose copies were not looked at.
+#[derive(Debug, Clone)]
+pub struct Unread {
+    name: String,
+    /// `None` when it was not there.
+    failure: Option<Failure>,
 }
 
 #[derive(Debug, Clone)]
@@ -47,16 +58,22 @@ impl App {
         let path = plain(&path);
         let status = self.status();
         let destinations = status.into_iter().flat_map(|status| &status.destinations);
-        let here: Vec<_> = destinations
-            .map(|one| one.destination.id.clone())
-            .filter(|id| self.is_here(id))
-            .filter_map(|id| Some((self.access(&id)?, self.home.listed(&id).to_vec(), id)))
-            .filter(|(_, copies, _)| !copies.is_empty())
-            .collect();
-        if here.is_empty() {
+        let (mut here, mut unread) = (Vec::new(), Vec::new());
+        for one in destinations.map(|one| &one.destination) {
+            let copies = self.home.listed(&one.id).to_vec();
+            match self.access(&one.id).filter(|_| self.is_here(&one.id)) {
+                Some(access) if !copies.is_empty() => here.push((access, copies, one.clone())),
+                Some(_) if self.home.has_list(&one.id) => {}
+                _ => unread.push(Unread {
+                    name: one.name.clone(),
+                    failure: None,
+                }),
+            }
+        }
+        if here.is_empty() && !unread.is_empty() {
             self.notice = Some(Notice {
                 todo: Some(t("show_no_disk").to_string()),
-                ..Notice::warning(&t_with("show_nowhere", &[("name", &name(&path))]))
+                ..Notice::warning(&t_with("show_not_now", &[("name", &name(&path))]))
             });
             return Task::none();
         }
@@ -69,39 +86,36 @@ impl App {
             for (access, copies, destination) in here {
                 let reading = access.reading();
                 let opened = reading.and_then(|reading| Ok((reading, access.open(&cancel)?)));
-                let found = opened.and_then(|(_reading, repository)| {
+                let kept = opened.and_then(|(_reading, repository)| {
                     let copies: Vec<&Snapshot> = copies.iter().collect();
-                    let versions = repository.versions(&wanted, &copies, &cancel)?;
-                    let newest = copies.last().map(|one| one.id.clone());
-                    if let (true, Some(snapshot)) = (versions.is_empty(), newest) {
-                        let around = parent(&wanted).unwrap_or("/");
-                        let nodes = repository.list(&snapshot, around, &cancel)?;
-                        let is_it = |kind| {
-                            nodes
-                                .iter()
-                                .any(|one| one.path == wanted && one.kind == kind)
-                        };
-                        if is_it(NodeKind::Folder) {
-                            return Ok(Place::Folder {
-                                destination: destination.clone(),
-                                snapshot,
-                            });
-                        }
-                        return Ok(Place::Nowhere);
-                    }
-                    Ok(Place::File {
-                        destination: destination.clone(),
-                        versions,
-                    })
+                    repository.kept(&wanted, &copies, &cancel)
                 });
-                match found {
-                    Ok(Place::Nowhere) => {}
-                    Ok(place) => return Some(place),
+                let (destination, name) = (destination.id, destination.name);
+                match kept {
+                    Ok(Kept::File(versions)) => {
+                        return Some(Place::File {
+                            destination,
+                            versions,
+                        });
+                    }
+                    Ok(Kept::Folder(snapshot)) => {
+                        return Some(Place::Folder {
+                            destination,
+                            snapshot,
+                        });
+                    }
+                    Ok(Kept::Nothing) => {}
                     Err(Failure::Stopped) => return None,
-                    Err(failure) => tracing::warn!("cannot look for a file: {failure:?}"),
+                    Err(failure) => {
+                        tracing::warn!("cannot look for a file: {failure:?}");
+                        unread.push(Unread {
+                            name,
+                            failure: Some(failure),
+                        });
+                    }
                 }
             }
-            Some(Place::Nowhere)
+            Some(Place::Nowhere(unread))
         })
         .and_then(move |place| Task::done(ShowMessage::Found(path.clone(), place).into()))
     }
@@ -129,7 +143,15 @@ impl App {
                 }
                 .into(),
             ),
-            Place::Nowhere => {
+            Place::Nowhere(unread) if !unread.is_empty() => {
+                let why: Vec<_> = unread.iter().map(why_unread).collect();
+                self.notice = Some(Notice {
+                    todo: Some(why.join(" ")),
+                    ..Notice::warning(&t_with("show_not_in_these", &[("name", &name(&path))]))
+                });
+                Task::none()
+            }
+            Place::Nowhere(_) => {
                 let settings = self.settings();
                 let why = settings.map(|settings| why_not(&path, settings, &self.around.scan));
                 self.notice = Some(Notice {
@@ -155,6 +177,16 @@ fn plain(path: &Path) -> PathBuf {
 
 fn name(path: &Path) -> String {
     last_name(&path_in_copy(path)).to_string()
+}
+
+/// Why the copies of a destination say nothing, and what to do.
+fn why_unread(unread: &Unread) -> String {
+    let Some(failure) = &unread.failure else {
+        return t_with("show_away", &[("disk", &unread.name)]);
+    };
+    let explained = explain_here(failure);
+    let what = about(&unread.name, &lower_first(&explained.what));
+    format!("{what} {}", explained.todo)
 }
 
 /// Why no copy has this file.
@@ -189,8 +221,34 @@ impl From<ShowMessage> for Message {
 mod tests {
     use super::*;
     use crate::app::driver::with_globals;
+    use crate::app::sample::of_the_design;
     use crate::engine::caches::SkippedCache;
     use crate::engine::exclusion::Exclusion;
+
+    #[test]
+    fn copies_nobody_read_are_not_called_empty() {
+        with_globals(|| {
+            let mut app = of_the_design();
+            let mut said = |unread| {
+                let place = Place::Nowhere(unread);
+                let found = ShowMessage::Found("/home/ada/Documents/old".into(), place);
+                drop(app.update_show(found));
+                let notice = app.notice.take().unwrap();
+                (notice.what, notice.todo.unwrap())
+            };
+            let unread = |name: &str, failure| Unread {
+                name: name.into(),
+                failure,
+            };
+            let (what, why) = said(vec![
+                unread("Archive", None),
+                unread("Safe", Some(Failure::WrongPassword)),
+            ]);
+            assert_eq!(what, "old is not in the copies that could be read");
+            assert!(why.contains("Archive") && why.contains("Safe: "), "{why}");
+            assert_eq!(said(Vec::new()).0, "No copy has old");
+        });
+    }
 
     #[test]
     fn the_reason_is_the_one_the_user_can_change() {

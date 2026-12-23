@@ -55,6 +55,7 @@ use colony_ui::preferences::{Change as ThemeChange, StandardPreferences};
 use colony_ui::{FontSize, TextSize};
 use iced::keyboard::key::Named;
 use iced::{Point, Size};
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 const DESIGN: Size = Size::new(1160.0, 560.0);
@@ -1405,6 +1406,7 @@ fn past_answers(shots: &Shots) {
     shots.of("100d-day-away", app);
     shots.sized("100e-day-520", day(), 520.0, 760.0);
     shots.sized("100f-day-1920", day(), 1920.0, 1080.0);
+    shots.sized("100g-day-870", day(), 870.0, 1000.0);
 
     let sifted = |change, folder: Option<&str>| {
         let mut driver = Driver::new(day(), DESIGN);
@@ -1471,6 +1473,42 @@ fn past_answers(shots: &Shots) {
     shots.save("103b-search-chosen", &mut driver);
     shots.of("103c-search-none", search("zzz"));
     shots.of("103d-search-empty", search(""));
+    let gap = |name: &str, until: Option<&str>| search::Gap {
+        id: "games".into(),
+        name: name.into(),
+        until: until.map(|day| format!("{day}T03:00:00Z").parse().unwrap()),
+    };
+    let behind = |text: &str, gaps: Vec<search::Gap>, away: bool| {
+        let mut app = search(text);
+        if let Some(Ok(status)) = &app.status {
+            let here = status.destinations.iter();
+            let here = here.map(|one| one.destination.id.clone()).collect();
+            app.around.here = Some(if away { HashSet::default() } else { here });
+        }
+        if let Some(answer) = app.home.search.as_mut().and_then(|one| one.answer.as_mut()) {
+            answer.gaps = gaps;
+        }
+        app
+    };
+    let late = || vec![gap("Jeux", Some("2026-11-20"))];
+    let two = || vec![gap("Jeux", Some("2026-11-20")), gap("Serveur", None)];
+    shots.of("103h-search-behind", behind("zzz", late(), false));
+    shots.of("103i-search-two-behind", behind("zzz", two(), false));
+    shots.of("103j-search-behind-away", behind("zzz", late(), true));
+    shots.of("103k-search-found-behind", behind("rapport", late(), false));
+    shots.of("103l-search-without", behind("rapport", two(), false));
+    shots.sized(
+        "103m-search-behind-520",
+        behind("zzz", two(), false),
+        520.0,
+        760.0,
+    );
+    shots.sized(
+        "103n-search-found-behind-520",
+        behind("rapport", late(), false),
+        520.0,
+        760.0,
+    );
     let mut app = search("rapport");
     if let Some(search) = &mut app.home.search {
         search.answer = Some(search::Answer {

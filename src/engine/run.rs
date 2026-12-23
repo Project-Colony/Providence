@@ -353,10 +353,11 @@ impl<'a> OnePass<'a> {
         let must_clean = asked.has(id, Task::Cleaning) || (!waits && must_clean(self));
         if !must_copy && !must_check && !must_clean {
             // A search that is not ready is no reason to mount a disk.
-            if !waits && destination.address.is_there() {
+            let is_asked = asked.wants_names(id);
+            if (!waits || is_asked) && destination.address.is_there() {
                 let mut repository = None;
                 self.settle(destination, &mut repository);
-                self.list_names(destination, &mut repository);
+                self.list_names(destination, &mut repository, is_asked);
             }
             self.let_go(destination);
             return;
@@ -396,7 +397,7 @@ impl<'a> OnePass<'a> {
 
         // The copy is safe, and the rest of the visit is for the search.
         if reached.is_there() {
-            self.list_names(&reached.destination, &mut repository);
+            self.list_names(&reached.destination, &mut repository, asked.wants_names(id));
         }
 
         // What was asked for meanwhile is for this visit too. The disk must not be
@@ -416,6 +417,9 @@ impl<'a> OnePass<'a> {
             if late.has(id, Task::Cleaning) && !done.contains(&Task::Cleaning) {
                 self.make_room(&reached, &mut repository);
                 done.push(Task::Cleaning);
+            }
+            if late.wants_names(id) && reached.is_there() {
+                self.list_names(&reached.destination, &mut repository, true);
             }
             asked.add(late);
         }
@@ -554,8 +558,13 @@ impl<'a> OnePass<'a> {
 
     /// Adds the names of the copied files to the search. Whatever goes wrong here
     /// is worth a line in the log and no more: the copies are made, and the next
-    /// pass goes on.
-    fn list_names(&mut self, destination: &Destination, open_repository: &mut Option<Repository>) {
+    /// pass goes on. Someone who asked waits for the whole list, and gets it.
+    fn list_names(
+        &mut self,
+        destination: &Destination,
+        open_repository: &mut Option<Repository>,
+        is_asked: bool,
+    ) {
         let (id, now) = (&destination.id, Timestamp::now());
         let known = self.still_there(id);
         let Some(number) = destination.repository.as_deref() else {
@@ -564,13 +573,15 @@ impl<'a> OnePass<'a> {
         let newest = known.last_copy(id).map(|(made, _)| made);
         let is_wanted = self.settings.search
             && !self.cancel.is_stopped()
-            && Catalogue::read(self.places, number).is_none_or(|one| one.is_behind(newest, now));
+            && Catalogue::read(self.places, number)
+                .is_none_or(|one| one.hurried(is_asked).is_behind(newest, now));
         if !is_wanted {
             return;
         }
         // Someone may be waiting to take this disk away.
         let patience = Duration::from_mins(match destination.disk {
             DiskKind::AlwaysPlugged => 15,
+            DiskKind::Removable if is_asked => 15,
             DiskKind::Removable => 2,
         });
         let reporter = Reporter::start(self.places, id, None, now);
@@ -581,7 +592,7 @@ impl<'a> OnePass<'a> {
         let listed = open.and_then(|open| {
             let snapshots = open.snapshots(self.cancel);
             let listed = snapshots.and_then(|snapshots| {
-                let mut catalogue = Catalogue::open(self.places, number)?;
+                let mut catalogue = Catalogue::open(self.places, number)?.hurried(is_asked);
                 catalogue.update(&open, &snapshots, now, patience, self.cancel)
             });
             *open_repository = Some(open);

@@ -19,6 +19,8 @@ pub enum Request {
     Do(Task),
     /// A copy, and then the disk may be taken away.
     CopyAndEject,
+    /// The names of the files for the search, all copies included.
+    Names,
 }
 
 /// Everything that was asked for since the last look.
@@ -43,6 +45,10 @@ impl Asked {
         self.contains(destination, Request::CopyAndEject)
     }
 
+    pub fn wants_names(&self, destination: &str) -> bool {
+        self.contains(destination, Request::Names)
+    }
+
     /// Takes out what was asked for at one destination.
     pub fn take_of(&mut self, destination: &str) -> Self {
         let of_it = self.requests.extract_if(.., |(one, _)| one == destination);
@@ -62,6 +68,7 @@ impl Asked {
         self.requests.retain(|(_, request)| match request {
             Request::Do(task) => *task != Task::Copy,
             Request::CopyAndEject => !eject,
+            Request::Names => true,
         });
         self
     }
@@ -150,12 +157,13 @@ pub fn take(places: &Places) -> io::Result<Asked> {
     Ok(asked)
 }
 
-const ALL: [Request; 5] = [
+const ALL: [Request; 6] = [
     Request::Do(Task::Copy),
     Request::Do(Task::RestoreTest),
     Request::Do(Task::ReadCheck),
     Request::Do(Task::Cleaning),
     Request::CopyAndEject,
+    Request::Names,
 ];
 
 fn word(request: Request) -> &'static str {
@@ -165,6 +173,7 @@ fn word(request: Request) -> &'static str {
         Request::Do(Task::ReadCheck) => "read-check",
         Request::Do(Task::Cleaning) => "make-room",
         Request::CopyAndEject => "eject",
+        Request::Names => "names",
     }
 }
 
@@ -190,11 +199,13 @@ mod tests {
 
         ask(&places, "ab12", Request::Do(Task::ReadCheck)).unwrap();
         ask(&places, "cd34", Request::CopyAndEject).unwrap();
+        ask(&places, "ab12", Request::Names).unwrap();
         fs::write(places.requests().join("ab12.nonsense"), "").unwrap();
         let asked = take(&places).unwrap();
         assert!(asked.has("ab12", Task::ReadCheck) && !asked.has("ab12", Task::Copy));
         assert!(asked.has("cd34", Task::Copy) && asked.must_eject("cd34"));
-        assert_eq!((asked.requests.len(), asked.again), (2, false));
+        assert!(asked.wants_names("ab12") && !asked.wants_names("cd34"));
+        assert_eq!((asked.requests.len(), asked.again), (3, false));
         assert!(take(&places).unwrap().is_empty());
 
         ask_again(&places).unwrap();

@@ -1,8 +1,11 @@
-//! One file through time: the versions the copies have of it.
+//! One file through time: the versions the copies have of it. And one folder, which has
+//! none: the last copy that has it.
 
 use super::failure::Failure;
 use super::messages::{FoundIn, Match, Snapshot};
-use super::repository::{Repository, is_inside, path_in_copy, pattern_in_copy};
+use super::repository::{
+    Node, NodeKind, Repository, is_inside, parent, path_in_copy, pattern_in_copy,
+};
 use super::restic::Cancel;
 use jiff::Timestamp;
 use std::collections::HashMap;
@@ -21,6 +24,16 @@ pub struct Version {
     pub copies: Vec<String>,
     /// The copy after the last of them does not have the file.
     pub is_deleted: bool,
+}
+
+/// What the copies have at an address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kept {
+    /// Never empty, the oldest first.
+    File(Vec<Version>),
+    /// The number of the last copy that has it.
+    Folder(String),
+    Nothing,
 }
 
 impl Version {
@@ -50,6 +63,41 @@ impl Repository {
     ) -> Result<Vec<Version>, Failure> {
         let found: Vec<FoundIn> = self.document(&["find", &pattern_in_copy(path)], cancel)?;
         Ok(versions(path, &found, snapshots))
+    }
+
+    /// What was at `path`, also when it was deleted long ago. Its last copy tells
+    /// whether it is a file or a folder.
+    pub fn kept(
+        &self,
+        path: &str,
+        snapshots: &[&Snapshot],
+        cancel: &Cancel,
+    ) -> Result<Kept, Failure> {
+        let Some(newest) = snapshots.last() else {
+            return Ok(Kept::Nothing);
+        };
+        // `find` names everything a folder holds, once for each copy. A folder that is
+        // still there needs no such list.
+        let around = self.list(&newest.id, parent(path).unwrap_or("/"), cancel)?;
+        let is_it = |one: &Node| one.path == path && one.kind == NodeKind::Folder;
+        if around.iter().any(is_it) {
+            return Ok(Kept::Folder(newest.id.clone()));
+        }
+        let found: Vec<FoundIn> = self.document(&["find", &pattern_in_copy(path)], cancel)?;
+        Ok(kept(path, &found, snapshots))
+    }
+}
+
+fn kept(path: &str, found: &[FoundIn], snapshots: &[&Snapshot]) -> Kept {
+    let kind_in = |copy: &Snapshot| {
+        let of_it = found.iter().find(|one| one.snapshot == copy.id)?;
+        let node = of_it.matches.iter().find(|one| one.path == path)?;
+        Some((copy.id.clone(), node.kind == "dir"))
+    };
+    match snapshots.iter().rev().find_map(|copy| kind_in(copy)) {
+        Some((copy, true)) => Kept::Folder(copy),
+        Some((_, false)) => Kept::File(versions(path, found, snapshots)),
+        None => Kept::Nothing,
     }
 }
 
@@ -130,6 +178,13 @@ mod tests {
         assert_eq!(told, [(8, "1", "2", true), (9, "5", "5", false)]);
 
         assert_eq!(versions("/home/a/z", &found, &all), []);
+
+        // The last copy that has something there decides, whatever came before.
+        let of = |path: &str, copies: &[&Snapshot]| kept(path, &found, copies);
+        assert_eq!(of("/home/a/x", &all), Kept::File(lives));
+        assert_eq!(of("/home/a/x", &all[..5]), Kept::Folder("4".into()));
+        assert_eq!(of("/home/a/x", &all[..1]), Kept::Nothing);
+        assert_eq!(of("/home/a/z", &all), Kept::Nothing);
         let without_the_fourth: Vec<_> = all[..4].to_vec();
         let lives = versions("/home/a/x", &found, &without_the_fourth);
         assert!(!lives[0].is_deleted, "nothing says so");
