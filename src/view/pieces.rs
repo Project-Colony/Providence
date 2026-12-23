@@ -1,5 +1,6 @@
 //! The parts several screens share: texts, buttons, fields, the notice.
 
+use crate::app::day::DayMessage;
 use crate::app::{Message, Notice};
 use crate::i18n::t;
 use crate::ui::fit::measure;
@@ -279,7 +280,12 @@ pub fn notice_height(look: &Look, notice: &Notice, room: f32) -> f32 {
         .detail
         .as_ref()
         .map_or(0.0, |_| width("copy_details"));
-    let room = room - look.gap(36.0) - copy - width("close");
+    let undo = if notice.left_out.is_empty() {
+        0.0
+    } else {
+        width("take_in_again")
+    };
+    let room = room - look.gap(36.0) - copy - undo - width("close");
     let what = measure(&notice.what, look.typo.bold, look.typo.sz(13), room);
     let todo = notice.todo.as_ref().map_or(0.0, |todo| {
         look.gap(3.0) + measure(todo, look.typo.regular, look.typo.sz(12), room).height
@@ -311,6 +317,10 @@ pub fn notice<'a>(look: &Look, notice: &'a Notice, room: f32) -> Element<'a, Mes
             Some(Message::CopyText(detail.clone())),
         )
     });
+    let undo = (!notice.left_out.is_empty()).then(|| {
+        let undo = DayMessage::TakeIn(notice.left_out.clone()).into();
+        link_with_line(look, t("take_in_again"), 12, color, Some(undo), 0.6)
+    });
     let close = link(look, t("close"), 12, color, Some(Message::DismissNotice));
     // Texts that wrap would leave no room for the words on their right.
     let longest = [Some(&notice.what), notice.todo.as_ref()]
@@ -326,6 +336,7 @@ pub fn notice<'a>(look: &Look, notice: &'a Notice, room: f32) -> Element<'a, Mes
     container(
         row![container(lines).width(width)]
             .push(copy)
+            .push(undo)
             .push(close)
             .spacing(look.gap(14.0))
             .align_y(Vertical::Center),

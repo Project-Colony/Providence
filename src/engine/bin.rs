@@ -36,6 +36,9 @@ impl Binned {
 /// is on has no bin, and the file is then still where it was. `home` is the bin of
 /// the home folder.
 pub fn send(home: &Path, file: &Path, place: &Path) -> io::Result<Binned> {
+    /// Thousands of files may have the same name, such as `index.html`. Trying one
+    /// number after the other would take longer for each of them.
+    const TRIED: u32 = 50;
     let device = fs::symlink_metadata(file)?.dev();
     let (bin, written) = if device_of(home)? == device {
         (home.to_path_buf(), place.to_path_buf())
@@ -58,12 +61,17 @@ pub fn send(home: &Path, file: &Path, place: &Path) -> io::Result<Binned> {
     }
 
     let name = place.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-    let mut number = 1;
+    let mut number: u32 = 1;
     let binned = loop {
         // The note comes first: it reserves the name.
         let mut taken = name.to_os_string();
-        if number > 1 {
-            taken.push(format!(".{number}"));
+        match number {
+            1 => {}
+            2..=TRIED => taken.push(format!(".{number}")),
+            _ => {
+                let any = getrandom::u32().map_err(io::Error::other)?;
+                taken.push(format!(".{any}"));
+            }
         }
         let mut note = taken.clone();
         note.push(".trashinfo");
@@ -89,13 +97,13 @@ pub fn send(home: &Path, file: &Path, place: &Path) -> io::Result<Binned> {
                 }
                 break binned;
             }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && number < 10_000 => {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && number < 2 * TRIED => {
                 number += 1;
             }
             Err(error) => return Err(error),
         }
     };
-    let moved = files::rename_new(file, &binned.file);
+    let moved = files::move_new(file, &binned.file);
     if moved.is_err() {
         let _ = binned.forget();
     }
@@ -194,6 +202,18 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
+    fn there_is_a_place_for_any_number_of_files_of_one_name() {
+        let root = tempfile::tempdir().unwrap();
+        let (home, file) = (root.path().join("Trash"), root.path().join("index.html"));
+        for _ in 0..70 {
+            fs::write(&file, "x").unwrap();
+            send(&home, &file, &file).unwrap();
+        }
+        let all = fs::read_dir(home.join("files")).unwrap().count();
+        assert_eq!(all, 70);
     }
 
     #[test]

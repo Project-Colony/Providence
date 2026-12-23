@@ -262,6 +262,7 @@ impl App {
                 todo: Some(t("cannot_exclude_todo").to_string()),
                 detail: None,
                 until: None,
+                left_out: Vec::new(),
             });
             return Task::none();
         }

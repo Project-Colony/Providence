@@ -1,22 +1,24 @@
 //! What one copy changed next to the copy before it: the line under the axis, and
 //! the cards of the files that came, changed or went.
 
+use super::rescue::{Doubt, Rescue};
 use super::{App, Message, Notice};
 use crate::background::{self, Event};
 use crate::engine::Failure;
 use crate::engine::difference::{Altered, Change, previous};
 use crate::engine::exclusion::Exclusion;
 use crate::engine::reach;
-use crate::engine::repository::{NodeKind, is_inside, path_on_disk};
+use crate::engine::repository::{NodeKind, is_inside, parent, path_on_disk};
 use crate::engine::restic::Cancel;
 use crate::engine::setup::path_to_leave_out;
-use crate::i18n::t;
+use crate::i18n::{t, t_with};
 use crate::wording;
-use crate::wording::amount::count;
-use crate::wording::state::last_name;
+use crate::wording::amount::number;
+use crate::wording::state::{Mood, last_name};
 use iced::Task;
 use jiff::civil::Date;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::iter::successors;
 
 /// The answers that are kept. Two copies of a large folder may differ by a
 /// hundred thousand names.
@@ -78,6 +80,21 @@ pub enum DayMessage {
     Close,
     /// Leaves what is ticked out of the copies to come.
     LeaveOut,
+    /// How many files the ticked folders hold in all.
+    Weighed(Result<u64, Failure>),
+    /// The user knows that whole folders go.
+    LeaveOutAll,
+    /// Takes rules away again.
+    TakeIn(Vec<Exclusion>),
+}
+
+/// How many files whole folders hold.
+#[derive(Debug)]
+pub enum Weight {
+    Asking(Cancel),
+    Known(u64),
+    /// The copy cannot be read.
+    Unknown,
 }
 
 impl Changes {
@@ -96,7 +113,7 @@ impl Changes {
     }
 
     /// What `folder` holds of the files of one kind, the largest first.
-    fn inside(&self, folder: &str, change: Change) -> Vec<Sifted> {
+    pub fn inside(&self, folder: &str, change: Change) -> Vec<Sifted> {
         let start = folder.trim_end_matches('/').len() + 1;
         let mut cards: HashMap<&str, Sifted> = HashMap::new();
         let of_it = |one: &&Altered| one.change == change && one.kind != NodeKind::Folder;
@@ -116,6 +133,37 @@ impl Changes {
             card.bytes = card.bytes.zip(one.size).map(|(all, size)| all + size);
         }
         sorted(cards.into_values().collect())
+    }
+
+    /// How many of these files are somewhere in `folder`.
+    pub fn files_in(&self, folder: &str, change: Change) -> u64 {
+        let all = self.altered.iter();
+        let of_it = |one: &&Altered| one.change == change && one.kind != NodeKind::Folder;
+        all.filter(of_it)
+            .filter(|one| is_inside(&one.path, folder))
+            .count() as u64
+    }
+
+    /// The fewest paths that stand for these files. A folder that came or went as a whole
+    /// holds nothing else, and stands for all of its files.
+    pub fn paths_in(&self, folder: &str, change: Change) -> BTreeSet<String> {
+        let of_it = |one: &&Altered| one.change == change && is_inside(&one.path, folder);
+        let is_whole = |one: &&Altered| {
+            one.kind == NodeKind::Folder && matches!(change, Change::Added | Change::Removed)
+        };
+        let all = || self.altered.iter().filter(of_it);
+        let whole: HashSet<&str> = all()
+            .filter(is_whole)
+            .map(|one| one.path.as_str())
+            .collect();
+        let files = all().filter(|one| one.kind != NodeKind::Folder);
+        let outermost = |one: &Altered| {
+            let around = successors(Some(one.path.as_str()), |path| parent(path));
+            let around = around.take_while(|path| is_inside(path, folder));
+            let last = around.filter(|path| whole.contains(path)).last();
+            last.unwrap_or(&one.path).to_string()
+        };
+        files.map(outermost).collect()
     }
 
     /// The same for the folders of the first level, without the empty ones.
@@ -199,6 +247,28 @@ impl App {
                 }
             }
             DayMessage::LeaveOut => return self.leave_out_ticked(),
+            DayMessage::Weighed(result) => {
+                if let Rescue::Unsure(Doubt::LeaveOut { files, .. }) = &mut self.home.rescue {
+                    *files = result.map_or(Weight::Unknown, Weight::Known);
+                }
+            }
+            DayMessage::LeaveOutAll => {
+                if let Rescue::Unsure(Doubt::LeaveOut { rules, .. }) = &self.home.rescue {
+                    let rules = rules.clone();
+                    self.forget_rescue();
+                    return self.leave_out(rules, Mood::Warning);
+                }
+            }
+            DayMessage::TakeIn(rules) => {
+                self.notice = None;
+                let changed = self.change(move |settings| {
+                    settings.exclusions.retain(|rule| !rules.contains(rule));
+                });
+                if self.notice.is_none() {
+                    self.notice = Some(Notice::information(t("taken_in_again")));
+                }
+                return changed;
+            }
         }
         Task::none()
     }
@@ -309,6 +379,13 @@ impl App {
         Task::none()
     }
 
+    /// What the cards show of the copy under the handle, when they show a part of it.
+    pub(super) fn sieve(&self) -> Option<(&Changes, Change)> {
+        let day = &self.home.day;
+        let changes = day.changes(&self.home.past.copy()?.snapshot)?;
+        Some((changes, day.filter?))
+    }
+
     /// Works out the cards of the open folder again.
     pub(super) fn sift(&mut self) {
         let snapshot = self.home.past.copy().map(|copy| copy.snapshot.clone());
@@ -331,13 +408,16 @@ impl App {
         self.home.day.sifted = sifted;
     }
 
-    /// Adds what is ticked to the rules of the user.
+    /// Adds what is ticked to the rules of the user. A folder goes as a whole, and the
+    /// cards show a few of its files only: the user hears how many there are first.
     fn leave_out_ticked(&mut self) -> Task<Message> {
-        let Some(settings) = self.settings() else {
+        let Some(settings) = self.settings().filter(|_| !self.home.is_rescuing()) else {
             return Task::none();
         };
-        let paths = self.home.ticks.paths().into_iter();
-        let rules = paths.map(|path| path_to_leave_out(&path_on_disk(&path), settings));
+        let paths = self.home.ticks.paths();
+        let rules = paths
+            .iter()
+            .map(|path| path_to_leave_out(&path_on_disk(path), settings));
         let rules: Vec<Exclusion> = match rules.collect() {
             Ok(rules) => rules,
             Err(refusal) => {
@@ -345,21 +425,53 @@ impl App {
                 return Task::none();
             }
         };
-        let number = rules.len() as u64;
+        let folders = self.home.ticks.iter();
+        let folders = folders.filter(|(_, kind)| *kind == NodeKind::Folder);
+        let folders: Vec<String> = folders.map(|(path, _)| self.name_of_card(path)).collect();
+        if folders.is_empty() {
+            return self.leave_out(rules, Mood::Safe);
+        }
+
+        let cancel = Cancel::default();
+        let source = self.access_shown().zip(self.source());
+        self.notice = None;
+        self.home.rescue = Rescue::Unsure(Doubt::LeaveOut {
+            rules,
+            folders,
+            files: match source {
+                Some(_) => Weight::Asking(cancel.clone()),
+                None => Weight::Unknown,
+            },
+        });
+        let Some((access, (snapshot, _))) = source else {
+            return Task::none();
+        };
+        background::once(move || {
+            let _reading = access.reading();
+            let counts = access.open(&cancel)?.count(&snapshot, &paths, &cancel)?;
+            Ok(counts.iter().map(|one| one.files).sum())
+        })
+        .map(|result| DayMessage::Weighed(result).into())
+    }
+
+    fn leave_out(&mut self, mut rules: Vec<Exclusion>, mood: Mood) -> Task<Message> {
+        let known = self.settings().map(|settings| &settings.exclusions);
+        rules.retain(|rule| known.is_none_or(|known| !known.contains(rule)));
+        let what = match rules.as_slice() {
+            [rule] => t_with("left_out_later_one", &[("name", last_name(rule.as_str()))]),
+            _ => t_with("left_out_later_many", &[("n", &number(rules.len() as u64))]),
+        };
         self.home.ticks.clear();
         self.notice = None;
-        let changed = self.change(move |settings| {
-            for rule in &rules {
-                if !settings.exclusions.contains(rule) {
-                    settings.exclusions.push(rule.clone());
-                }
-            }
-        });
+        let new = rules.clone();
+        let changed = self.change(move |settings| settings.exclusions.extend(new.iter().cloned()));
         // A failure to save has a notice of its own.
         if self.notice.is_none() {
             self.notice = Some(Notice {
+                mood,
                 todo: Some(t("left_out_later_todo").to_string()),
-                ..Notice::information(&count("left_out_later", number))
+                left_out: rules,
+                ..Notice::warning(&what)
             });
         }
         changed
@@ -435,6 +547,23 @@ mod tests {
         assert_eq!(
             told(changes.in_each(roots.into_iter(), Change::Added)),
             [("/a".into(), 4, Some(1905)), ("/ab".into(), 1, Some(1))]
+        );
+
+        // A folder that came as a whole stands for its files, one that was there does not.
+        let paths = |folder: &str, change| {
+            let paths = changes.paths_in(folder, change).into_iter();
+            paths.collect::<Vec<_>>()
+        };
+        assert_eq!(
+            paths("/a", Change::Added),
+            ["/a/films", "/a/large.iso", "/a/small"]
+        );
+        assert_eq!(changes.files_in("/a", Change::Added), 4);
+        assert_eq!(paths("/a", Change::Removed), ["/a/old"]);
+        assert_eq!(
+            paths("/a/films/two.mkv", Change::Added),
+            ["/a/films/two.mkv"],
+            "never more than what is ticked"
         );
 
         // Before the sizes: folders first, then the names.

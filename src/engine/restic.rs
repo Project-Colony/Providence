@@ -12,8 +12,10 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::{Duration, Instant};
 
 /// The first version with the exit codes 10 and 11 and with JSON errors.
 pub const OLDEST: Version = Version(0, 17, 0);
@@ -400,6 +402,32 @@ impl Cancel {
         }
     }
 
+    /// Hands `work` a [`Cancel`] of its own, which stops with this one, and also after
+    /// `patience`.
+    pub fn within<T>(&self, patience: Duration, work: impl FnOnce(&Self) -> T) -> T {
+        const PACE: Duration = Duration::from_millis(200);
+        let limited = Self::default();
+        let start = Instant::now();
+        let (done, wait) = mpsc::channel::<()>();
+        thread::scope(|scope| {
+            let limited = &limited;
+            scope.spawn(move || {
+                loop {
+                    let left = patience.saturating_sub(start.elapsed());
+                    if left.is_zero() || self.is_stopped() {
+                        return limited.stop();
+                    }
+                    if wait.recv_timeout(left.min(PACE)) != Err(RecvTimeoutError::Timeout) {
+                        return;
+                    }
+                }
+            });
+            let result = work(limited);
+            drop(done);
+            result
+        })
+    }
+
     pub fn is_stopped(&self) -> bool {
         self.0.stopped.load(Ordering::SeqCst)
     }
@@ -544,6 +572,23 @@ fn install_command_for(os_release: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn work_ends_when_its_time_is_over() {
+        let whole = Cancel::default();
+        let wait = |limited: &Cancel| {
+            let start = Instant::now();
+            while !limited.is_stopped() && start.elapsed() < Duration::from_secs(20) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            limited.is_stopped()
+        };
+        assert!(whole.within(Duration::from_millis(30), wait));
+        assert!(!whole.is_stopped(), "the rest goes on");
+        assert!(!whole.within(Duration::from_secs(60), Cancel::is_stopped));
+        whole.stop();
+        assert!(whole.within(Duration::from_secs(60), wait));
+    }
 
     #[test]
     fn versions_are_read_and_compared() {

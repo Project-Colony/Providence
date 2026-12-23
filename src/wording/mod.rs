@@ -12,6 +12,11 @@ use crate::engine::setup::Refusal;
 use crate::engine::sheet::quote;
 use crate::i18n::{t, t_with};
 
+/// `Jeux : à jour`, or `Jeux: up to date`: each language has its own space there.
+pub fn about(name: &str, what: &str) -> String {
+    t_with("about", &[("name", name), ("what", what)])
+}
+
 /// A problem and the way out of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Explanation {

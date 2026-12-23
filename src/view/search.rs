@@ -9,14 +9,15 @@ use crate::app::{App, Message};
 use crate::engine::progress::Activity;
 use crate::engine::repository::{NodeKind, parent};
 use crate::i18n::{t, t_with};
-use crate::ui::fit::measure;
+use crate::ui::fit::{fit, measure};
 use crate::ui::shape::{self, Card, Kind};
 use crate::ui::{Look, Press};
 use crate::wording::amount::count;
 use crate::wording::date;
 use crate::wording::state::last_name;
 use iced::alignment::Vertical;
-use iced::widget::{column, row, space};
+use iced::widget::text::Wrapping;
+use iced::widget::{column, container, row, space};
 use iced::{Element, Length, Padding};
 use jiff::Timestamp;
 
@@ -93,6 +94,7 @@ pub fn link<'a>(app: &App, look: &Look, narrow: bool) -> Option<Element<'a, Mess
 /// The field, and how much was found.
 pub fn heading<'a>(app: &App, look: &Look, search: &'a Search, room: f32) -> Element<'a, Message> {
     let muted = look.text_in(look.muted, look.ground);
+    let field_width = look.px(330.0).min(room * 0.5);
     let field = pieces::field(look, t("search_hint"), &search.text, |text| {
         SearchMessage::Typed(text).into()
     })
@@ -100,7 +102,7 @@ pub fn heading<'a>(app: &App, look: &Look, search: &'a Search, room: f32) -> Ele
     .on_submit(SearchMessage::Results.into())
     // The title above the folders has this height.
     .padding(Padding::from([look.px(5.0), look.px(12.0)]))
-    .width(look.px(330.0).min(room * 0.5));
+    .width(field_width);
     let found = search
         .answer
         .as_ref()
@@ -119,13 +121,24 @@ pub fn heading<'a>(app: &App, look: &Look, search: &'a Search, room: f32) -> Ele
         what
     });
     let close = SearchMessage::Close.into();
+    let close = pieces::link(look, t("close"), 12, muted, Some(close));
+    let close = close.padding(Padding { right: 0.0, ..LINK });
+    // A card has the name of one folder only. The choice deserves the whole address, for
+    // someone without a pointer too.
+    let (font, size) = (look.typo.regular, look.typo.sz(12));
+    let left = room - field_width - 2.0 * look.gap(12.0);
+    let left = left - measure(t("close"), font, size, f32::INFINITY).width - LINK.left;
+    let words = match app.chosen_result() {
+        Some(hit) => {
+            let path = fit(&hit.path, font, size, left, 2);
+            let color = look.text_in(look.heading, look.ground);
+            Some(words(look, path, 12, Weight::Plain, color).wrapping(Wrapping::WordOrGlyph))
+        }
+        None => found.map(|what| words(look, what, 12, Weight::Plain, muted)),
+    };
     row![field]
-        .push(found.map(|what| words(look, what, 12, Weight::Plain, muted)))
-        .push(space().width(Length::Fill))
-        .push(
-            pieces::link(look, t("close"), 12, muted, Some(close))
-                .padding(Padding { right: 0.0, ..LINK }),
-        )
+        .push(container(words).width(Length::Fill))
+        .push(close)
         .spacing(look.gap(12.0))
         .align_y(Vertical::Center)
         .into()

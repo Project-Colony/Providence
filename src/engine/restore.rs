@@ -67,16 +67,17 @@ pub fn measure(
 ) -> Result<(u64, u64), Failure> {
     let (mut files, mut bytes) = (0, 0);
     let mut found = HashSet::new();
+    let wanted: HashSet<&str> = items.iter().map(String::as_str).collect();
     repository.walk(snapshot, items, cancel, |node: Node| {
         if node.kind == NodeKind::File {
             files += 1;
             bytes += node.size;
         }
-        if items.contains(&node.path) {
+        if wanted.contains(node.path.as_str()) {
             found.insert(node.path);
         }
     })?;
-    if found.len() < items.len() {
+    if found.len() < wanted.len() {
         return Err(Failure::Incomplete {
             expected: items.len() as u64,
             found: found.len() as u64,

@@ -4,7 +4,8 @@
 //! compared with the copy, and only then with what is there now. What is missing
 //! moves in. What differs is a question, asked before anything is touched. What
 //! exists only today is never touched. Everything can be undone until the next
-//! time.
+//! time, and what came back then goes to the bin: the copy it came from may be gone
+//! by then.
 
 use super::bin::{self, Binned};
 use super::disk;
@@ -17,9 +18,11 @@ use super::restic::Cancel;
 use super::restore::{Unfinished, common_folder, count, first_free, flush, measure};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File, Metadata};
+use std::collections::{BTreeMap, HashSet};
+use std::fs::{self, File, Metadata, TryLockError};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// What to put back.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +63,13 @@ pub struct Conflict {
     from: PathBuf,
     /// What stood there when the question was asked.
     seen: Mark,
+}
+
+impl Conflict {
+    /// The old version, on this computer until the question is answered.
+    pub fn old_file(&self) -> &Path {
+        &self.from
+    }
 }
 
 #[cfg(test)]
@@ -119,6 +129,10 @@ pub struct Prepared {
     /// What could not be put back, still in its work folder.
     stuck: Vec<PathBuf>,
     done: Summary,
+    /// A first answer was carried out.
+    has_begun: bool,
+    /// Keeps others from cleaning the work folders, see [`hold`].
+    _held: Option<Arc<File>>,
 }
 
 /// What became of the files.
@@ -132,6 +146,8 @@ pub struct Summary {
     pub beside: u64,
     /// Those of them that were to replace a file: this disk has no bin.
     pub without_bin: u64,
+    /// And those that were to replace something that forbids it.
+    pub protected: u64,
     /// Files that were already the same.
     pub same: u64,
     pub skipped: u64,
@@ -141,8 +157,15 @@ pub struct Summary {
     pub rest: Option<PathBuf>,
     /// A folder that got files.
     pub folder: Option<PathBuf>,
-    /// All of it was written down.
-    pub can_undo: bool,
+    /// What can be undone. `None` when it could not be written down.
+    pub undo: Option<Last>,
+}
+
+/// The last put back, as long as it can be undone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Last {
+    pub files: u64,
+    pub at: Option<Timestamp>,
 }
 
 impl Summary {
@@ -164,7 +187,8 @@ pub enum Step {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Undone {
     pub files: u64,
-    /// Changed since, or no longer in the bin: left as they are.
+    /// Changed since, no longer in the bin, or on a disk without one: left as they
+    /// are.
     pub refused: u64,
 }
 
@@ -172,6 +196,8 @@ pub struct Undone {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Journal {
+    /// When the files went to their place.
+    at: Option<Timestamp>,
     /// The work folders that may still be there.
     works: Vec<ExactPath>,
     /// The swaps that were about to begin.
@@ -208,22 +234,42 @@ impl Journal {
     }
 
     fn save(&self, places: &Places) -> io::Result<()> {
-        files::save(&places.put_back(), self)
+        files::save_compact(&places.put_back(), self)
     }
 
-    fn can_undo(&self) -> bool {
-        !self.came.is_empty() || !self.swapped.is_empty()
+    /// Without a bin nothing is taken away again: it would be gone for good.
+    fn last(&self) -> Option<Last> {
+        let files = (self.came.len() + self.swapped.len()) as u64;
+        (files > 0 && can_replace()).then_some(Last { files, at: self.at })
     }
 }
 
-/// Can the file of today give its place to an old version here?
+/// Can the file of today give its place to an old version here? It takes a bin.
 pub fn can_replace() -> bool {
     cfg!(target_os = "linux")
 }
 
-/// Is there something to undo?
-pub fn can_undo(places: &Places) -> bool {
-    Journal::load(places).is_ok_and(|journal| journal.can_undo())
+/// What there is to undo.
+pub fn last(places: &Places) -> Option<Last> {
+    Journal::load(places).ok()?.last()
+}
+
+/// Work folders and their journal belong to one process at a time: a pass that found
+/// them would take them for what a killed window left.
+fn hold(places: &Places) -> io::Result<File> {
+    let path = places.put_back_lock();
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    files::open_private(File::options().create(true).write(true), &path)
+}
+
+/// [`hold`], once nobody else does. A lock that cannot be taken is no reason to give
+/// nothing back.
+fn wait_to_hold(places: &Places) -> Option<File> {
+    let held = hold(places).and_then(|file| file.lock().map(|()| file));
+    held.inspect_err(|error| tracing::warn!("cannot lock the journal: {error}"))
+        .ok()
 }
 
 /// Brings the files of `order` back beside their place, and compares them with
@@ -242,6 +288,8 @@ pub fn prepare(
         moves: Vec::new(),
         stuck: Vec::new(),
         done: Summary::default(),
+        has_begun: false,
+        _held: wait_to_hold(places).map(Arc::new),
     };
     let result = prepared.fill(places, repository, cancel, &mut on_progress);
     match result {
@@ -262,12 +310,13 @@ impl Prepared {
         on_progress: &mut impl FnMut(Amount),
     ) -> Result<(), Unfinished> {
         let mut journal = Journal::load(places).map_err(Failure::from)?;
-        for (beside, items) in by_disk(&self.order.items) {
+        for (folders, items) in by_disk(&self.order.items) {
             let (files, bytes) = measure(repository, &self.order.snapshot, &items, cancel)?;
-            if disk::free_space(&beside).is_some_and(|free| free < bytes) {
+            let is_full = |one: &PathBuf| disk::free_space(one).is_some_and(|free| free < bytes);
+            if folders.first().is_some_and(is_full) {
                 return Err(Failure::DiskFull.into());
             }
-            let work = work_folder(&beside).map_err(Failure::from)?;
+            let work = work_folder(&folders).map_err(Failure::from)?;
             // Written before anything is in it.
             self.works.push(work.clone());
             journal.works.push(work.clone().into());
@@ -309,7 +358,7 @@ impl Prepared {
     ) -> Result<(), Failure> {
         // It goes away with the work folder. In a copy it may forbid writing, and
         // then nothing could be taken out of it.
-        allow(from)?;
+        files::allow(from)?;
         let mut names: Vec<_> = fs::read_dir(from)?
             .map(|entry| entry.map(|entry| entry.file_name()))
             .collect::<io::Result<_>>()?;
@@ -379,11 +428,11 @@ impl Prepared {
     /// Does what was chosen. What changed on the disk since the question is asked
     /// once more; everything else is done.
     pub fn carry_out(mut self, places: &Places) -> Result<Step, Failure> {
-        let is_first = !self.done.has_acted();
         let mut journal = Journal::load(places)?;
-        if is_first {
+        if !std::mem::replace(&mut self.has_begun, true) {
             // The last time can no longer be undone.
             journal = Journal {
+                at: Some(Timestamp::now()),
                 works: journal.works,
                 ..Journal::default()
             };
@@ -391,15 +440,12 @@ impl Prepared {
         journal.mark.clone_from(&self.order.mark);
         let conflicts = std::mem::take(&mut self.conflicts);
         let wants_swap = |one: &&Conflict| one.choice == Choice::Replace;
-        journal.swaps = conflicts
-            .iter()
-            .filter(wants_swap)
-            .map(|one| Swap {
-                from: one.from.clone().into(),
-                place: one.place.clone().into(),
-                inode: one.seen.inode,
-            })
-            .collect();
+        let swaps = conflicts.iter().filter(wants_swap).map(|one| Swap {
+            from: one.from.clone().into(),
+            place: one.place.clone().into(),
+            inode: one.seen.inode,
+        });
+        journal.swaps.extend(swaps);
         // The swaps are known before the first one begins.
         journal.save(places)?;
 
@@ -409,18 +455,25 @@ impl Prepared {
         for one in conflicts {
             match one.choice {
                 Choice::Skip => self.done.skipped += 1,
-                Choice::KeepBoth => self.keep_beside(&one, &mut journal),
+                Choice::KeepBoth => {
+                    self.keep_beside(&one, &mut journal);
+                }
                 Choice::Replace => self.replace(places, &one, &mut journal),
             }
         }
-        journal.swaps.clear();
+        // A file of today that could not leave its work folder must not be taken for
+        // one of the copy, if this ends here.
+        journal
+            .swaps
+            .retain(|swap| self.stuck.contains(&swap.from.0));
         if self.conflicts.is_empty() && self.moves.is_empty() {
             self.set_the_rest_aside();
             self.remove_works();
             journal.works.clear();
+            journal.swaps.clear();
             // What was done is done, even when nothing more can be written.
             let saved = journal.save(places);
-            self.done.can_undo = saved.is_ok() && journal.can_undo();
+            self.done.undo = journal.last().filter(|_| saved.is_ok());
             if let Err(error) = saved {
                 tracing::warn!("cannot save the journal: {error}");
             }
@@ -432,7 +485,7 @@ impl Prepared {
 
     /// Something for a place where nothing was.
     fn move_in(&mut self, from: &Path, place: &Path, journal: &mut Journal) {
-        let moved = make_folders(place, journal).and_then(|()| move_new(from, place));
+        let moved = make_folders(place, journal).and_then(|()| files::move_new(from, place));
         match moved {
             Ok(()) => {
                 let (marks, folders) = marks(place);
@@ -456,8 +509,9 @@ impl Prepared {
         }
     }
 
-    /// The old version gets the name of the file with the date of its copy.
-    fn keep_beside(&mut self, one: &Conflict, journal: &mut Journal) {
+    /// The old version gets the name of the file with the date of its copy. `false`
+    /// when it could not.
+    fn keep_beside(&mut self, one: &Conflict, journal: &mut Journal) -> bool {
         match beside(&one.from, &one.place, &self.order.mark) {
             Ok(path) => {
                 let (marks, folders) = marks(&path);
@@ -465,8 +519,12 @@ impl Prepared {
                 self.done.folder = path.parent().map(Path::to_path_buf);
                 journal.came.extend(marks);
                 journal.folders.extend(folders.into_iter().map(ExactPath));
+                true
             }
-            Err(error) => self.fail(&one.from, &one.place, &error),
+            Err(error) => {
+                self.fail(&one.from, &one.place, &error);
+                false
+            }
         }
     }
 
@@ -480,8 +538,13 @@ impl Prepared {
         }
         if let Err(error) = files::swap(from, place) {
             tracing::info!("no swap at {}: {error}", place.display());
-            self.done.without_bin += 1;
-            self.keep_beside(one, journal);
+            if self.keep_beside(one, journal) {
+                if error.kind() == io::ErrorKind::PermissionDenied {
+                    self.done.protected += 1;
+                } else {
+                    self.done.without_bin += 1;
+                }
+            }
             return;
         }
         // It may have been saved in the instant before the swap.
@@ -507,8 +570,9 @@ impl Prepared {
                 tracing::info!("no bin for {}: {error}", place.display());
                 match files::swap(from, place) {
                     Ok(()) => {
-                        self.done.without_bin += 1;
-                        self.keep_beside(one, journal);
+                        if self.keep_beside(one, journal) {
+                            self.done.without_bin += 1;
+                        }
                     }
                     Err(error) => self.fail(from, place, &error),
                 }
@@ -533,7 +597,7 @@ impl Prepared {
             let kept = rest.and_then(|rest| {
                 for one in of_it {
                     let name = one.file_name().unwrap_or_default().to_string_lossy();
-                    first_free(&rest, &name, |path| move_new(one, path))?;
+                    first_free(&rest, &name, |path| files::move_new(one, path))?;
                 }
                 Ok(rest)
             });
@@ -560,10 +624,16 @@ impl Prepared {
     }
 
     /// The user gave up: what came back and has no place yet is removed.
-    pub fn abandon(&self, places: &Places) {
+    fn abandon(&mut self, places: &Places) {
+        let works = self.works.clone();
+        // After a first answer, a file of today may be in there too.
+        if self.has_begun {
+            self.set_the_rest_aside();
+        }
         self.remove_works();
         let cleared = Journal::load(places).and_then(|mut journal| {
-            journal.works.retain(|work| !self.works.contains(&work.0));
+            journal.works.retain(|work| !works.contains(&work.0));
+            journal.swaps.clear();
             journal.save(places)
         });
         if let Err(error) = cleared {
@@ -575,9 +645,12 @@ impl Prepared {
     /// undone.
     pub fn stop_here(mut self, places: &Places) -> Option<Summary> {
         self.abandon(places);
+        if !self.has_begun {
+            return None;
+        }
         self.done.skipped += self.conflicts.len() as u64;
-        self.done.can_undo = can_undo(places);
-        self.done.has_acted().then_some(self.done)
+        self.done.undo = last(places);
+        Some(self.done)
     }
 
     #[cfg(test)]
@@ -603,13 +676,26 @@ impl Prepared {
             moves: Vec::new(),
             stuck: Vec::new(),
             done: Summary::default(),
+            has_begun: false,
+            _held: None,
         }
     }
 }
 
 /// Cleans up after a put back that was cut short, by a power cut for instance. A
-/// file of today that was on its way to the bin goes there.
+/// file of today that was on its way to the bin goes there. Nothing is done while
+/// another process holds the journal: its work is not over.
 pub fn recover(places: &Places) -> io::Result<()> {
+    // Most passes have nothing to clean, and must not leave a file for it.
+    if !places.put_back().exists() {
+        return Ok(());
+    }
+    let held = hold(places)?;
+    match held.try_lock() {
+        Err(TryLockError::WouldBlock) => return Ok(()),
+        Err(TryLockError::Error(error)) => tracing::warn!("cannot lock the journal: {error}"),
+        Ok(()) => {}
+    }
     let mut journal = Journal::load(places)?;
     if journal.works.is_empty() {
         return Ok(());
@@ -637,9 +723,10 @@ pub fn recover(places: &Places) -> io::Result<()> {
     journal.save(places)
 }
 
-/// Takes the last put back away: what came goes, and what went to the bin comes
+/// Takes the last put back away: what came goes to the bin, and what went there comes
 /// back. A file that changed since is left alone.
 pub fn undo(places: &Places) -> Result<Undone, Failure> {
+    let _held = wait_to_hold(places);
     let mut journal = Journal::load(places)?;
     let mut undone = Undone::default();
     for one in std::mem::take(&mut journal.swapped) {
@@ -652,9 +739,10 @@ pub fn undo(places: &Places) -> Result<Undone, Failure> {
         match result {
             Ok(()) => {
                 undone.files += 1;
-                // The old version, which is still in the copies.
-                if let Err(error) = remove(&one.bin.file).and_then(|()| one.bin.forget()) {
-                    tracing::warn!("something is left in the bin: {error}");
+                // The old version is in the bin now, under the note of the other one.
+                let sent = bin::send(places.bin(), &one.bin.file, &one.place);
+                if let Err(error) = sent.and_then(|_| one.bin.forget()) {
+                    tracing::warn!("the bin has a wrong date: {error}");
                 }
             }
             Err(error) => {
@@ -663,20 +751,59 @@ pub fn undo(places: &Places) -> Result<Undone, Failure> {
             }
         }
     }
-    for (path, mark) in std::mem::take(&mut journal.came) {
-        let is_untouched = fs::symlink_metadata(&path).is_ok_and(|there| Mark::of(&there) == mark);
-        if is_untouched && fs::remove_file(&path).is_ok() {
+    take_away(places, &mut journal, &mut undone);
+    journal.save(places)?;
+    Ok(undone)
+}
+
+/// Sends what came to the bin. A folder that holds nothing else goes as one thing, and
+/// not as thousands of files.
+fn take_away(places: &Places, journal: &mut Journal, undone: &mut Undone) {
+    let came = std::mem::take(&mut journal.came).into_iter();
+    let came: BTreeMap<PathBuf, Mark> = came.map(|(path, mark)| (path.0, mark)).collect();
+    let folders = std::mem::take(&mut journal.folders).into_iter();
+    let mut folders: Vec<PathBuf> = folders.map(|one| one.0).collect();
+    // The outer ones first, each before what it holds.
+    folders.sort();
+    folders.dedup();
+    let ours: HashSet<&Path> = folders.iter().map(PathBuf::as_path).collect();
+    let send = |path: &Path| {
+        bin::send(places.bin(), path, path)
+            .inspect_err(|error| tracing::info!("{} stays: {error}", path.display()))
+            .is_ok()
+    };
+
+    let mut sent: Option<&Path> = None;
+    for folder in &folders {
+        if sent.is_some_and(|sent| folder.starts_with(sent)) {
+            continue;
+        }
+        let (files, inside) = marks(folder);
+        let is_ours = !files.is_empty()
+            && inside.iter().all(|one| ours.contains(one.as_path()))
+            && files
+                .iter()
+                .all(|(path, mark)| came.get(&path.0) == Some(mark));
+        if is_ours && send(folder) {
+            undone.files += files.len() as u64;
+            sent = Some(folder);
+        }
+    }
+    for (path, mark) in &came {
+        // Those that went with their folder are not there any more.
+        let Ok(there) = fs::symlink_metadata(path) else {
+            continue;
+        };
+        if Mark::of(&there) == *mark && send(path) {
             undone.files += 1;
-        } else if path.symlink_metadata().is_ok() {
+        } else {
             undone.refused += 1;
         }
     }
-    for folder in std::mem::take(&mut journal.folders).iter().rev() {
+    for folder in folders.iter().rev() {
         // One that got something else since is not empty, and stays.
         let _ = fs::remove_dir(folder);
     }
-    journal.save(places)?;
-    Ok(undone)
 }
 
 impl Mark {
@@ -731,22 +858,32 @@ fn inode(_metadata: &Metadata) -> u64 {
     0
 }
 
-/// The items on each disk, with an existing folder of that disk to work in.
+/// The items on each disk, with the folders of that disk to work in, the best first.
 /// Nothing can be moved from one disk to another in one step.
-fn by_disk(items: &[String]) -> Vec<(PathBuf, Vec<String>)> {
-    let mut disks: Vec<(Option<u64>, PathBuf, Vec<String>)> = Vec::new();
+fn by_disk(items: &[String]) -> Vec<(Vec<PathBuf>, Vec<String>)> {
+    let mut disks: Vec<(Option<u64>, Vec<PathBuf>, Vec<String>)> = Vec::new();
+    let mut places: HashSet<PathBuf> = HashSet::new();
     for item in items {
         let folder = path_on_disk(parent(item).unwrap_or("/"));
         let there = folder.ancestors().find(|one| one.is_dir());
         let there = there.unwrap_or(&folder).to_path_buf();
         let device = fs::metadata(&there).ok().and_then(|one| device(&one));
+        let is_new = places.insert(there.clone());
         match disks.iter_mut().find(|(other, ..)| *other == device) {
-            Some((.., items)) => items.push(item.clone()),
-            None => disks.push((device, there, vec![item.clone()])),
+            Some((_, folders, items)) => {
+                folders.extend(is_new.then_some(there));
+                items.push(item.clone());
+            }
+            None => disks.push((device, vec![there], vec![item.clone()])),
         }
     }
+    for (_, folders, _) in &mut disks {
+        // One folder that forbids writing must not keep the others from getting
+        // their files back.
+        folders.sort_by_cached_key(|one| !files::may_write_in(one));
+    }
     let disks = disks.into_iter();
-    disks.map(|(_, there, items)| (there, items)).collect()
+    disks.map(|(_, folders, items)| (folders, items)).collect()
 }
 
 #[cfg(unix)]
@@ -760,48 +897,43 @@ fn device(_metadata: &Metadata) -> Option<u64> {
 }
 
 const WORK: &str = ".providence-";
+/// The letters of the number that follows.
+const DIGITS: usize = 16;
 
-fn work_folder(beside: &Path) -> io::Result<PathBuf> {
-    let number = getrandom::u64().map_err(io::Error::other)?;
-    let work = beside.join(format!("{WORK}{number:016x}"));
-    files::create_private_folder(&work)?;
-    Ok(work)
-}
-
-fn is_work_folder(path: &Path) -> bool {
-    path.file_name()
-        .is_some_and(|name| name.to_string_lossy().starts_with(WORK))
-}
-
-/// [`files::rename_new`], for folders that forbid writing too: going to another
-/// folder is a change to them.
-fn move_new(from: &Path, to: &Path) -> io::Result<()> {
-    match files::rename_new(from, to) {
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            let there = fs::symlink_metadata(from)?;
-            if !there.is_dir() {
-                return Err(error);
-            }
-            allow(from)?;
-            let moved = files::rename_new(from, to);
-            fs::set_permissions(if moved.is_ok() { to } else { from }, there.permissions())?;
-            moved
+/// A work folder in the first of `folders` that takes one.
+fn work_folder(folders: &[PathBuf]) -> io::Result<PathBuf> {
+    let mut refused = io::ErrorKind::NotFound.into();
+    for beside in folders {
+        let number = getrandom::u64().map_err(io::Error::other)?;
+        let work = beside.join(format!("{WORK}{number:0DIGITS$x}"));
+        match files::create_private_folder(&work) {
+            Ok(()) => return Ok(work),
+            Err(error) => refused = error,
         }
-        moved => moved,
     }
+    Err(refused)
 }
 
-/// Lets this user do everything in a folder.
-#[cfg(unix)]
-fn allow(folder: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let mode = fs::metadata(folder)?.permissions().mode();
-    fs::set_permissions(folder, fs::Permissions::from_mode(mode | 0o700))
+fn is_work_name(name: &str) -> bool {
+    name.strip_prefix(WORK).is_some_and(|number| {
+        number.len() == DIGITS && number.bytes().all(|one| one.is_ascii_hexdigit())
+    })
 }
 
-#[cfg(not(unix))]
-fn allow(_folder: &Path) -> io::Result<()> {
-    Ok(())
+/// Is this a folder where files wait to be put back? The copies leave it out.
+pub fn is_work_folder(path: &Path) -> bool {
+    let name = path.file_name().and_then(|name| name.to_str());
+    name.is_some_and(is_work_name)
+}
+
+/// Is this path of a copy in such a folder?
+pub fn is_in_work_folder(path: &str) -> bool {
+    path.contains(WORK) && path.split('/').any(is_work_name)
+}
+
+/// The name of every work folder, in the pattern language of restic.
+pub fn work_pattern() -> String {
+    format!("{WORK}{}", "[0-9a-f]".repeat(DIGITS))
 }
 
 /// Makes the folders around `place` that do not exist, and writes them down.
@@ -860,7 +992,7 @@ fn beside(from: &Path, place: &Path, mark: &str) -> io::Result<PathBuf> {
             name.push(extension);
         }
         let path = folder.join(name);
-        match move_new(from, &path) {
+        match files::move_new(from, &path) {
             Ok(()) => return Ok(path),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists && number < 1000 => {
                 number += 1;
@@ -902,14 +1034,6 @@ fn is_same(
     }
 }
 
-fn remove(path: &Path) -> io::Result<()> {
-    if fs::symlink_metadata(path)?.is_dir() {
-        files::remove_tree(path)
-    } else {
-        fs::remove_file(path)
-    }
-}
-
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
@@ -929,7 +1053,7 @@ mod tests {
             let places = Places::inside(root.path().join("providence"));
             let home = root.path().join("home");
             fs::create_dir(&home).unwrap();
-            let work = work_folder(&home).unwrap();
+            let work = work_folder(&[home]).unwrap();
             Self { root, places, work }
         }
 
@@ -979,12 +1103,18 @@ mod tests {
             names
         }
 
+        /// What the files of the bin hold, and the names of its folders.
         fn in_bin(&self) -> Vec<String> {
             let files = fs::read_dir(self.places.bin().join("files"));
-            let names = files.into_iter().flatten().flatten();
-            names
-                .map(|one| fs::read_to_string(one.path()).unwrap())
-                .collect()
+            let all = files.into_iter().flatten().flatten();
+            let mut all: Vec<String> = all
+                .map(|one| {
+                    fs::read_to_string(one.path())
+                        .unwrap_or_else(|_| one.file_name().into_string().unwrap())
+                })
+                .collect();
+            all.sort();
+            all
         }
     }
 
@@ -1046,7 +1176,9 @@ mod tests {
         assert_eq!(world.in_bin(), ["today 2"]);
         assert_eq!(world.names(""), ["docs"], "the work folder is gone");
 
-        assert!(can_undo(&world.places));
+        let known = last(&world.places).unwrap();
+        assert_eq!((known.files, known.at.is_some()), (3, true));
+        assert_eq!(summary.undo, Some(known));
         let undone = undo(&world.places).unwrap();
         assert_eq!((undone.files, undone.refused), (3, 0));
         assert_eq!(
@@ -1060,14 +1192,27 @@ mod tests {
             ]
         );
         assert_eq!(world.read("docs/gone.txt"), "today 2");
-        assert_eq!(world.in_bin(), Vec::<String>::new());
-        assert_eq!(
-            fs::read_dir(world.places.bin().join("info"))
-                .unwrap()
-                .count(),
-            0
-        );
-        assert!(!can_undo(&world.places));
+        // Nothing is lost: the copy these came from may be gone by now. The new folder
+        // is there as one thing.
+        assert_eq!(world.in_bin(), ["missing", "old", "old 2"]);
+        let notes = fs::read_dir(world.places.bin().join("info")).unwrap();
+        assert_eq!(notes.count(), 3, "one for each, and none for what left");
+        assert_eq!(last(&world.places), None);
+        assert_eq!(undo(&world.places).unwrap(), Undone::default());
+    }
+
+    #[test]
+    fn what_cannot_go_to_the_bin_is_not_taken_away() {
+        let world = World::new();
+        world.write("a", None, Some("old"));
+        world.write("folder/b", None, Some("old b"));
+        done(world.prepared().carry_out(&world.places).unwrap());
+        fs::create_dir_all(world.places.bin().parent().unwrap()).unwrap();
+        fs::write(world.places.bin(), "not a folder").unwrap();
+        let undone = undo(&world.places).unwrap();
+        assert_eq!((undone.files, undone.refused), (0, 2));
+        assert_eq!(world.read("a"), "old");
+        assert_eq!(world.read("folder/b"), "old b");
     }
 
     #[test]
@@ -1095,9 +1240,7 @@ mod tests {
         assert_eq!(world.read("b"), "worked on");
         assert_eq!(world.names("folder"), ["new"]);
         assert_eq!(world.read("d"), "old d");
-        let mut in_bin = world.in_bin();
-        in_bin.sort();
-        assert_eq!(in_bin, ["another d", "today b"], "still there to be found");
+        assert_eq!(world.in_bin(), ["another d", "old c", "today b"]);
     }
 
     #[test]
@@ -1238,6 +1381,114 @@ mod tests {
         assert_eq!(world.read("a (12 December)"), "old");
     }
 
+    /// The disk has a bin. It is the folder that forbids writing.
+    #[test]
+    fn a_locked_folder_is_not_a_disk_without_a_bin() {
+        let world = World::new();
+        world.write("locked/a", Some("today"), Some("old"));
+        let locked = world.home("locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        let mut prepared = world.prepared();
+        prepared.choose_all(Choice::Replace);
+        let summary = done(prepared.carry_out(&world.places).unwrap());
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!((summary.without_bin, summary.beside), (0, 0));
+        assert_eq!(summary.failed.len(), 1);
+        assert_eq!(world.read("locked/a"), "today");
+        assert_eq!(world.read("Files of 12 December/a"), "old");
+    }
+
+    #[test]
+    fn the_work_goes_on_in_a_folder_that_can_be_written() {
+        let world = World::new();
+        world.write("locked/a", Some("x"), None);
+        world.write("open/b", Some("x"), None);
+        let locked = world.home("locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        let items = ["locked/a", "open/b", "locked/c"];
+        let items = items.map(|item| world.home(item).display().to_string());
+        let disks = by_disk(&items);
+        assert_eq!(disks.len(), 1);
+        assert_eq!(disks[0].0, [world.home("open"), locked.clone()]);
+        assert_eq!(disks[0].1, items);
+        let work = work_folder(&disks[0].0).unwrap();
+        assert!(is_work_folder(&work) && work.starts_with(world.home("open")));
+        work_folder(std::slice::from_ref(&locked)).unwrap_err();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn only_a_work_folder_has_the_name_of_one() {
+        let is_one = |path| is_in_work_folder(path);
+        assert!(is_one("/a/.providence-6d5d4bc356b977d2/docs/a.txt"));
+        assert!(is_one("/a/.providence-6d5d4bc356b977d2"));
+        for mine in [
+            "/a/.providence-notes/x",
+            "/a/.providence-6d5d4bc356b977d2.txt",
+            "/a/my.providence-6d5d4bc356b977d2",
+        ] {
+            assert!(!is_one(mine), "{mine}");
+        }
+        assert_eq!(work_pattern().matches("[0-9a-f]").count(), DIGITS);
+    }
+
+    /// Neither the bin nor the way back worked: the file of today is in the work
+    /// folder, and there is a second question.
+    #[test]
+    fn a_file_of_today_in_a_work_folder_survives_whatever_comes_next() {
+        for is_killed in [false, true] {
+            let world = World::new();
+            world.write("a", Some("today"), Some("old"));
+            world.write("b", Some("today b"), Some("old b"));
+            let mut prepared = world.prepared();
+            prepared.choose_all(Choice::Replace);
+            fs::write(world.home("b"), "saved a second ago").unwrap();
+            let first = prepared.conflicts.remove(0);
+            let Step::Ask(mut again) = prepared.carry_out(&world.places).unwrap() else {
+                panic!("b changed");
+            };
+            // What `replace` leaves then.
+            files::swap(&first.from, &first.place).unwrap();
+            again.fail(&first.from, &first.place, &io::ErrorKind::Other.into());
+            let mut journal = Journal::load(&world.places).unwrap();
+            journal.swaps.push(Swap {
+                from: first.from.clone().into(),
+                place: first.place.clone().into(),
+                inode: first.seen.inode,
+            });
+            journal.save(&world.places).unwrap();
+            if is_killed {
+                recover(&world.places).unwrap();
+                assert_eq!(world.in_bin(), ["today"]);
+            } else {
+                let summary = again.stop_here(&world.places).unwrap();
+                assert_eq!(summary.rest, Some(world.home("Files of 12 December")));
+                assert_eq!(world.read("Files of 12 December/a"), "today");
+            }
+            assert!(!world.work.exists());
+            assert_eq!(world.read("a"), "old");
+            assert_eq!(world.read("b"), "saved a second ago");
+        }
+    }
+
+    /// The window asks a question, and the hourly pass comes by.
+    #[test]
+    fn a_pass_leaves_the_work_of_the_window_alone() {
+        let world = World::new();
+        world.write("a", Some("today"), Some("old"));
+        let mut prepared = world.prepared();
+        prepared._held = wait_to_hold(&world.places).map(Arc::new);
+        recover(&world.places).unwrap();
+        assert!(world.work.join("a").exists());
+        let copy = prepared.clone();
+        drop(prepared);
+        recover(&world.places).unwrap();
+        assert!(world.work.join("a").exists(), "one of them still holds it");
+        drop(copy);
+        recover(&world.places).unwrap();
+        assert!(!world.work.exists(), "the window was killed");
+    }
+
     #[test]
     fn what_cannot_be_put_back_is_kept_aside() {
         let world = World::new();
@@ -1274,6 +1525,6 @@ mod tests {
         let prepared = world.prepared();
         assert_eq!(prepared.stop_here(&world.places), None);
         assert_eq!(world.names(""), ["a"]);
-        assert!(!can_undo(&world.places));
+        assert_eq!(last(&world.places), None);
     }
 }

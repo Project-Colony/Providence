@@ -151,7 +151,7 @@ impl Needs {
         let below = look.gap(50.0).max(look.px(24.0) + look.gap(16.0));
         let button = if narrow {
             look.px(58.0)
-                + rescue::below_when_narrow(look, size.width - 2.0 * side)
+                + rescue::below_when_narrow(app, look, size.width - 2.0 * side)
                 + look.gap(14.0)
         } else {
             0.0

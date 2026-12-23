@@ -16,6 +16,7 @@ use super::notice::{self, Notice};
 use super::places::Places;
 use super::presence::{self, Presence};
 use super::progress::{self, Reporter};
+use super::put_back;
 use super::reach::{self, Left, Reached};
 use super::reading;
 use super::repository::{self, Extras, Repository};
@@ -149,6 +150,11 @@ fn run_alone(places: &Places, session: Session<'_>) -> Result<Pass, Failure> {
         return Ok(Pass::AlreadyRunning);
     };
 
+    // What a window that was killed left among the files of the user. The next one may
+    // be days away.
+    if let Err(error) = put_back::recover(places) {
+        tracing::warn!("cannot clean up after the last put back: {error}");
+    }
     let mut history = History::open(places).map_err(of_this_computer)?;
     let mut unsaved = None;
     if let Err(error) = note_cut_short(places, &mut history) {

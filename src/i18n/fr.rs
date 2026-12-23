@@ -245,6 +245,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Chaque jour avec une copie aura sa barre ici.",
     ),
     ("day_note", "{day}\u{a0}: {what}"),
+    ("about", "{name}\u{a0}: {what}"),
     ("day_failed", "pas de copie, elle a échoué"),
     // The facts behind the banner
     ("fact_copy", "Dernière copie"),
@@ -1472,7 +1473,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "left_out_later_one",
-        "{n} élément exclu des prochaines copies",
+        "{name} est exclu des prochaines copies",
     ),
     (
         "left_out_later_many",
@@ -1482,6 +1483,20 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "left_out_later_todo",
         "Vous le retrouvez sur la carte «\u{a0}Pas dans la copie\u{a0}».",
     ),
+    (
+        "leave_whole_one",
+        "Tout le dossier {name} ({files}) ne sera plus copié, y compris les fichiers qui ne sont pas montrés ici.",
+    ),
+    (
+        "leave_whole_many",
+        "{n} dossiers entiers ({files}) ne seront plus copiés, y compris les fichiers qui ne sont pas montrés ici.",
+    ),
+    ("leave_whole_counts", "je compte les fichiers"),
+    ("leave_whole_unknown", "nombre de fichiers inconnu"),
+    ("leave_whole_go", "Ne plus copier"),
+    ("leave_whole_no", "Continuer à copier"),
+    ("take_in_again", "Annuler"),
+    ("taken_in_again", "L’exclusion est annulée"),
     // One file through time
     ("trace_open", "Ses versions"),
     ("trace_title", "{name}, {versions}"),
@@ -1498,7 +1513,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Le nom de ce fichier n’est pas du texte, ses versions ne peuvent donc pas être listées. Vous pouvez quand même le récupérer.",
     ),
     ("trace_version", "Version {n} sur {all}\u{a0}: {size}"),
-    ("trace_last_day", "dernière copie qui l’a"),
+    ("trace_last_day", "dernière copie qui le contient"),
     ("today_missing", "N’est plus sur cet ordinateur."),
     ("today_same", "Aujourd’hui\u{a0}: identique."),
     (
@@ -1528,6 +1543,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "look_unknown",
         "Pas d’aperçu pour ce genre de fichier, ou il est trop gros.",
+    ),
+    (
+        "look_link",
+        "Un lien vers {target}. Il n’a pas de contenu à lui.",
     ),
     ("look_old", "cette version, {width} × {height}"),
     ("look_today", "aujourd’hui, {width} × {height}"),
@@ -1602,16 +1621,28 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("put_skipped_many", "{n} laissés tels quels"),
     ("put_undo", "Annuler"),
     ("put_undo_last", "Annuler la dernière remise en place"),
+    ("put_take_away_one", "Retirer {n} fichier"),
+    ("put_take_away_many", "Retirer {n} fichiers"),
+    (
+        "put_undo_sure",
+        "Ce qui a été remis en place {when} ira à la corbeille. Ce qui avait été remplacé reviendra.",
+    ),
+    (
+        "put_undo_sure_undated",
+        "Ce qui a été remis en place ira à la corbeille. Ce qui avait été remplacé reviendra.",
+    ),
+    ("never_mind", "Ne rien changer"),
     ("put_undone_one", "{n} fichier est comme avant"),
     ("put_undone_many", "{n} fichiers sont comme avant"),
     (
         "put_undone_not_one",
-        "{n} fichier a changé depuis, ou a quitté la corbeille. Il reste tel quel.",
+        "{n} fichier a changé depuis, ou la corbeille ne l’a pas. Il reste tel quel.",
     ),
     (
         "put_undone_not_many",
-        "{n} fichiers ont changé depuis, ou ont quitté la corbeille. Ils restent tels quels.",
+        "{n} fichiers ont changé depuis, ou la corbeille ne les a pas. Ils restent tels quels.",
     ),
+    ("put_undone_todo", "Ce qui était revenu est à la corbeille."),
     ("put_given_up", "Rien n’a été remis en place."),
     (
         "put_changed_meanwhile",
@@ -1630,10 +1661,14 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "put_failed_todo",
         "C’est toujours dans les copies. Récupérez-le dans un nouveau dossier.",
     ),
-    ("put_without_bin", "Les deux versions sont gardées"),
+    ("put_both_kept", "Les deux versions sont gardées"),
     (
         "put_without_bin_todo",
         "Ce disque n’a pas de corbeille pour les fichiers d’aujourd’hui, donc rien n’a été remplacé.",
+    ),
+    (
+        "put_protected_todo",
+        "Ce qui est là aujourd’hui est protégé contre l’écriture, donc rien n’a été remplacé.",
     ),
     ("put_ask_one", "{n} fichier n’est plus le même aujourd’hui"),
     (
@@ -1644,11 +1679,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("put_ask_again_many", "{n} fichiers ont changé entre-temps"),
     (
         "put_ask_what",
-        "Rien n’a encore été touché. Gardée à côté, l’ancienne version prend la date de sa copie dans son nom. Remplacé, le fichier d’aujourd’hui va à la corbeille.",
+        "Rien n’a encore été touché. Garder les deux\u{a0}: l’ancienne version est posée à côté, avec sa date dans le nom. Remplacer\u{a0}: le fichier d’aujourd’hui va à la corbeille.",
     ),
     (
         "put_ask_what_no_bin",
-        "Rien n’a encore été touché. Gardée à côté, l’ancienne version prend la date de sa copie dans son nom.",
+        "Rien n’a encore été touché. Garder les deux\u{a0}: l’ancienne version est posée à côté, avec sa date dans le nom.",
     ),
     ("put_for_all", "Pour tous\u{a0}:"),
     ("put_keep_both", "Garder les deux"),
@@ -1670,8 +1705,15 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("put_nothing", "Ne rien remettre"),
     ("put_old", "Dans la copie"),
     ("put_today", "Aujourd’hui"),
+    ("put_compare", "Comparer"),
+    (
+        "put_compare_what",
+        "Voir ce qui diffère entre les deux versions.",
+    ),
+    ("put_back_to_all", "Revenir aux autres"),
+    ("put_back_to_one", "Revenir"),
     // providence show
-    ("show_nowhere", "Aucune copie n’a {name}"),
+    ("show_nowhere", "Aucune copie ne contient {name}"),
     (
         "show_no_disk",
         "Aucun disque avec vos copies ne répond. Branchez-en un, puis recommencez.",

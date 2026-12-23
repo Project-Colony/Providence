@@ -96,6 +96,9 @@ pub struct Match {
     pub mtime: Option<Timestamp>,
     #[serde(default)]
     pub ctime: Option<Timestamp>,
+    /// Where a symbolic link leads.
+    #[serde(default)]
+    pub linktarget: Option<String>,
 }
 
 /// A line of any command, on standard error. Some are plain text instead.

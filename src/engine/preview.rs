@@ -3,12 +3,13 @@
 //! purpose must not come back in a temporary folder.
 
 use super::failure::Failure;
-use super::files::Stamp;
+use super::files::{self, Stamp};
 use super::repository::{Repository, path_on_disk};
 use super::restic::Cancel;
+use super::versions::Version;
 use image::{ImageDecoder, ImageFormat, ImageReader, Limits, metadata::Orientation};
 use similar::{ChangeTag, TextDiff};
-use std::fs::File;
+use std::fs;
 use std::io::{self, Cursor, Read};
 use std::path::Path;
 use std::time::Duration;
@@ -47,6 +48,8 @@ pub enum Content {
         old: Picture,
         today: Option<Picture>,
     },
+    /// A symbolic link, and where it leads.
+    Link(String),
     /// Anything else, or too large.
     Unknown,
 }
@@ -87,17 +90,21 @@ impl std::fmt::Debug for Picture {
 }
 
 /// Reads one version of a file, and compares it with the one on this computer.
-/// `size` is the one of that version.
 pub fn preview(
     repository: &Repository,
-    snapshot: &str,
     path: &str,
-    size: u64,
+    version: &Version,
     cancel: &Cancel,
 ) -> Result<Preview, Failure> {
     let here = path_on_disk(path);
-    let is_picture = ImageFormat::from_path(&here).is_ok_and(|format| format.can_read());
-    if size > TEXT && !(is_picture && size <= PICTURE) {
+    if let Some(target) = &version.link {
+        return Ok(Preview {
+            today: compare_link(target, &here),
+            content: Content::Link(target.clone()),
+        });
+    }
+    let (snapshot, size) = (version.first(), version.size);
+    if !is_shown(&here, size) {
         return Ok(Preview {
             content: Content::Unknown,
             today: compare(repository, snapshot, path, size, &here, cancel)?,
@@ -109,31 +116,64 @@ pub fn preview(
         old.extend_from_slice(bytes);
         old.len() as u64 <= PICTURE
     })?;
-    let now = read_here(&here);
-    let today = match (&now, Stamp::of(&here)) {
+    Ok(against(&old, &here))
+}
+
+/// The same for an old version that is on this computer, at another place than the
+/// file of today. They are known to differ.
+pub fn preview_here(old: &Path, here: &Path) -> Result<Preview, Failure> {
+    let size = fs::metadata(old)?.len();
+    if is_shown(here, size) {
+        let old = read_here(old)?.ok_or(io::Error::from(io::ErrorKind::NotFound))?;
+        return Ok(against(&old, here));
+    }
+    Ok(Preview {
+        content: Content::Unknown,
+        today: Stamp::of(here).map_or(Today::Missing, Today::Different),
+    })
+}
+
+/// Is a file of this name and size worth reading for a look at it?
+fn is_shown(here: &Path, size: u64) -> bool {
+    let is_picture = ImageFormat::from_path(here).is_ok_and(|format| format.can_read());
+    size <= if is_picture { PICTURE } else { TEXT }
+}
+
+fn against(old: &[u8], here: &Path) -> Preview {
+    let now = read_here(here);
+    let today = match (&now, Stamp::of(here)) {
         (Ok(None), _) => Today::Missing,
         (Err(_), _) => Today::Unreadable,
-        (Ok(Some(now)), _) if *now == old => Today::Same,
+        (Ok(Some(now)), _) if now == old => Today::Same,
         (Ok(Some(_)), Some(stamp)) => Today::Different(stamp),
         (Ok(Some(_)), None) => Today::Missing,
     };
     let now = now.ok().flatten().filter(|_| today != Today::Same);
-    Ok(Preview {
-        content: content(&old, now.as_deref()),
+    Preview {
+        content: content(old, now.as_deref()),
         today,
-    })
+    }
+}
+
+fn compare_link(target: &str, here: &Path) -> Today {
+    let Ok(there) = fs::symlink_metadata(here) else {
+        return Today::Missing;
+    };
+    let is_same = fs::read_link(here).is_ok_and(|now| now.to_string_lossy() == target);
+    if is_same {
+        Today::Same
+    } else {
+        Today::Different(Stamp::from(&there))
+    }
 }
 
 /// The file on this computer, `None` when there is none. One that is too large to
 /// be shown is cut, and then differs from any old version read here.
 fn read_here(here: &Path) -> io::Result<Option<Vec<u8>>> {
-    let file = match File::open(here) {
+    let file = match files::open_plain(here) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         file => file?,
     };
-    if !file.metadata()?.is_file() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
     let mut content = Vec::new();
     file.take(PICTURE + 1).read_to_end(&mut content)?;
     Ok(Some(content))
@@ -155,7 +195,7 @@ fn compare(
     if stamp.size != size {
         return Ok(Today::Different(stamp));
     }
-    let Ok(mut file) = File::open(here) else {
+    let Ok(mut file) = files::open_plain(here) else {
         return Ok(Today::Unreadable);
     };
     let mut is_same = true;
@@ -352,6 +392,37 @@ mod tests {
         };
         assert_eq!((lines.len(), is_cut), (LINES, true));
         assert_eq!(tidy(&"x".repeat(LETTERS + 9)).chars().count(), LETTERS + 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn two_files_of_this_computer_are_compared() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name: &str| folder.path().join(name);
+        fs::write(path("old"), "one\ntwo\n").unwrap();
+        fs::write(path("notes.txt"), "one\n2\n").unwrap();
+        let look = |name: &str| preview_here(&path("old"), &path(name)).unwrap();
+        let Preview {
+            content: Content::Text { lines, .. },
+            today: Today::Different(_),
+        } = look("notes.txt")
+        else {
+            panic!("a text that differs");
+        };
+        let told = told(&lines);
+        assert_eq!(told[1..], [(Side::Old, "two"), (Side::Today, "2")]);
+        assert_eq!(look("gone").today, Today::Missing);
+
+        // A pipe under the name of the file, which nobody writes to.
+        let made = std::process::Command::new("mkfifo")
+            .arg(path("pipe"))
+            .status();
+        assert!(made.unwrap().success());
+        assert_eq!(look("pipe").today, Today::Unreadable);
+
+        fs::write(path("old"), vec![b'x'; TEXT as usize + 1]).unwrap();
+        assert_eq!(look("notes.txt").content, Content::Unknown);
+        assert!(preview_here(&path("nothing"), &path("notes.txt")).is_err());
     }
 
     fn png(width: u32, height: u32) -> Vec<u8> {

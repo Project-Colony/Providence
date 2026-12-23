@@ -7,6 +7,7 @@ use providence::engine::difference::Change;
 use providence::engine::messages::Snapshot;
 use providence::engine::preview::{Content, Side, Today, preview};
 use providence::engine::put_back::{self, Choice, Step};
+use providence::engine::versions::Version;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -161,7 +162,15 @@ fn an_old_version_is_read_without_touching_the_disk() {
     let copy = copied(world.copy()).snapshot;
     let repository = world.repository();
     let look = |name: &str, size| {
-        preview(&repository, &copy, &path(&world, name), size, &cancel()).unwrap()
+        let version = Version {
+            size,
+            modified: None,
+            changed: None,
+            link: None,
+            copies: vec![copy.clone()],
+            is_deleted: false,
+        };
+        preview(&repository, &path(&world, name), &version, &cancel()).unwrap()
     };
     let before = tree(world.root.path()).len();
 
@@ -206,6 +215,34 @@ fn an_old_version_is_read_without_touching_the_disk() {
     fs::remove_file(world.files().join("film.mkv")).unwrap();
     assert_eq!(look("film.mkv", 1_500_000).today, Today::Missing);
     assert_eq!(tree(world.root.path()).len(), before - 1);
+}
+
+/// restic refuses to read a link. Where it leads is all there is to say.
+#[test]
+fn the_versions_of_a_link_say_where_it_leads() {
+    let mut world = World::new();
+    world.write("target", "x");
+    let link = world.files().join("link");
+    symlink("target", &link).unwrap();
+    world.add_destination();
+    world.copy();
+    fs::remove_file(&link).unwrap();
+    symlink("elsewhere", &link).unwrap();
+    world.copy();
+
+    let all = snapshots(&world);
+    let all: Vec<&Snapshot> = all.iter().collect();
+    let (repository, path) = (world.repository(), path(&world, "link"));
+    let versions = repository.versions(&path, &all, &cancel()).unwrap();
+    let looks: Vec<_> = versions
+        .iter()
+        .map(|version| preview(&repository, &path, version, &cancel()).unwrap())
+        .collect();
+    assert_eq!(looks.len(), 2);
+    assert_eq!(looks[0].content, Content::Link("target".into()));
+    assert!(matches!(looks[0].today, Today::Different(_)));
+    assert_eq!(looks[1].content, Content::Link("elsewhere".into()));
+    assert_eq!(looks[1].today, Today::Same);
 }
 
 /// A stream of numbers that is the same at each run.
@@ -348,6 +385,39 @@ fn a_pass_keeps_the_search_ready() {
     assert!(!world.places.catalogues().exists());
 }
 
+/// A disk that is about to be taken away must not wait for a list that has no end.
+#[test]
+fn a_list_of_names_ends_with_its_time() {
+    let mut world = World::ready();
+    world.copy();
+    let number = world.destination().repository.clone().unwrap();
+    catalogue::remove(&world.places, &number).unwrap();
+    let all = snapshots(&world);
+    let update = |world: &World, seconds| {
+        let mut catalogue = Catalogue::open(&world.places, &number).unwrap();
+        let (now, patience) = (jiff::Timestamp::now(), Duration::from_secs(seconds));
+        let start = Instant::now();
+        let is_whole = catalogue.update(&world.repository(), &all, now, patience, &cancel());
+        (is_whole.unwrap(), start.elapsed().as_secs())
+    };
+    world.wrap_restic(
+        r#"case "$*" in *" ls "*) exec sleep 60;; esac
+exec "$RESTIC" "$@""#,
+    );
+    assert_eq!(update(&world, 1), (false, 1));
+    assert_eq!(
+        update(&world, 1),
+        (false, 2),
+        "more time after a try in vain"
+    );
+    world.settings.restic = None;
+    assert!(update(&world, 60).0);
+    assert_eq!(
+        catalogued(&world, &all[0], "letter"),
+        BTreeSet::from(["letter.txt".to_string()])
+    );
+}
+
 fn put_back_order(world: &World, snapshot: &str, items: &[&str]) -> put_back::Order {
     put_back::Order {
         snapshot: snapshot.into(),
@@ -399,6 +469,10 @@ fn files_go_back_where_they_were() {
 
     let undone = put_back::undo(&world.places).unwrap();
     assert_eq!((undone.files, undone.refused), (10, 0));
+    let bin = world.places.bin().join("files");
+    let in_bin = fs::read_dir(&bin).unwrap().count();
+    assert_eq!(in_bin, 10, "what came back can still be found");
+    assert!(bin.join("deep/er/letter.txt").exists(), "in one piece");
     assert_eq!(tree(&world.files()), today);
 
     // One file, into a folder that is gone.
@@ -427,6 +501,91 @@ fn files_go_back_where_they_were() {
         Failure::Incomplete { .. }
     ));
     assert_eq!(names(&world.files()), ["odd"]);
+}
+
+/// The question may wait for hours, and the hourly pass does not.
+#[test]
+fn files_that_wait_for_an_answer_are_in_no_copy() {
+    let mut world = World::new();
+    world.write("docs/a.txt", "old");
+    world.write("docs/b.txt", "old b");
+    world.add_destination();
+    let first = copied(world.copy()).snapshot;
+    world.write("docs/a.txt", "today");
+    fs::remove_file(world.files().join("docs/b.txt")).unwrap();
+
+    let order = put_back_order(&world, &first, &["docs/a.txt", "docs/b.txt"]);
+    let repository = world.repository();
+    let prepare =
+        || put_back::prepare(&world.places, &repository, &order, &cancel(), |_| {}).unwrap();
+    let prepared = prepare();
+    let docs = world.files().join("docs");
+    assert_eq!(names(&docs).len(), 2, "a.txt and the work folder");
+    let second = copied(world.copy());
+    assert_eq!((second.files, second.changed_files), (1, 1));
+    assert_eq!(Scan::load(&world.places).unwrap().files, 1);
+    let copies = snapshots(&world);
+    assert_eq!(
+        listed(&world, &copies[1]),
+        BTreeSet::from(["docs".into(), "docs/a.txt".into()])
+    );
+    assert_eq!(catalogued(&world, &copies[1], "txt").len(), 1);
+    assert_eq!(names(&docs).len(), 2, "the window still needs it");
+    let old = prepared.conflicts[0].old_file();
+    assert_eq!(fs::read(old).unwrap(), b"old");
+
+    // The window is killed: nothing holds the folder any more, and the next pass
+    // removes it.
+    drop(prepared);
+    world.pass();
+    assert_eq!(names(&docs), ["a.txt"]);
+
+    // Someone may have a copy that took such a folder before.
+    let left = docs.join(".providence-6d5d4bc356b977d2");
+    fs::create_dir(&left).unwrap();
+    fs::write(left.join("a.txt"), "old").unwrap();
+    let by_hand = Command::new(which("restic"))
+        .args(["backup", "--tag", "providence", "--quiet", "--repo"])
+        .arg(&world.destination().path)
+        .arg(world.files())
+        .env("RESTIC_PASSWORD", world.password().reveal())
+        .status();
+    assert!(by_hand.unwrap().success());
+    fs::remove_dir_all(&left).unwrap();
+    world.copy();
+    let copies = snapshots(&world);
+    assert!(listed(&world, &copies[2]).len() > 3, "restic took it");
+    assert_eq!(catalogued(&world, &copies[2], "txt").len(), 1);
+    let nothing = difference(&world, &copies[2].id, &copies[3].id);
+    assert!(nothing.iter().all(Vec::is_empty), "{nothing:?}");
+}
+
+/// More names than one command line should hold.
+#[test]
+fn a_thousand_files_among_others_come_back() {
+    let mut world = World::new();
+    for number in 0..2300 {
+        world.write(&format!("many/{number}"), number.to_string());
+    }
+    world.add_destination();
+    let copy = copied(world.copy()).snapshot;
+    let wanted: Vec<String> = (0..2300).step_by(2).map(|n| format!("many/{n}")).collect();
+    for name in &wanted {
+        fs::remove_file(world.files().join(name)).unwrap();
+    }
+    let items: Vec<&str> = wanted.iter().map(String::as_str).collect();
+    let order = put_back_order(&world, &copy, &items);
+    let repository = world.repository();
+    let mut parts = Vec::new();
+    let prepared = put_back::prepare(&world.places, &repository, &order, &cancel(), |amount| {
+        parts.push(amount.part);
+    });
+    assert!(parts.is_sorted(), "{parts:?}");
+    let Step::Done(summary) = prepared.unwrap().carry_out(&world.places).unwrap() else {
+        panic!("nothing is there");
+    };
+    assert_eq!((summary.came, summary.same), (1150, 0));
+    assert_eq!(names(&world.files().join("many")).len(), 2300);
 }
 
 #[test]

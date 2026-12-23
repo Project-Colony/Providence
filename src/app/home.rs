@@ -1,9 +1,9 @@
 //! The main screen: the folders of a date, what is ticked, and the restore.
 
-use super::day::{Answer, DayView};
+use super::day::{Answer, DayView, Weight};
 use super::past::{self, Past};
-use super::put_back::{ASKED, PutBackMessage};
-use super::rescue::Rescue;
+use super::put_back::{ASKED, Comparison, PutBackMessage};
+use super::rescue::{Doubt, Rescue};
 use super::search::Search;
 use super::ticks::{Tick, Ticks};
 use super::trace::Trace;
@@ -14,6 +14,7 @@ use crate::engine::history::{FolderCount, History, Outcome, Task as Job};
 use crate::engine::messages::Snapshot;
 use crate::engine::presence::Presence;
 use crate::engine::progress::{Activity, Amount};
+use crate::engine::put_back::Last;
 use crate::engine::reach::Left;
 use crate::engine::reading::Reading;
 use crate::engine::repository::{self, Node, NodeKind, Repository, is_inside, parent};
@@ -26,6 +27,7 @@ use crate::engine::volume::{Standing, Volume};
 use crate::engine::{Failure, Places, disk, files, request, run, steam, udisks};
 use crate::i18n::{t, t_with};
 use crate::ui::focus;
+use crate::wording::about;
 use crate::wording::state::{Mood, folder_name, last_name, lower_first};
 use iced::advanced::widget::operation::scrollable::AbsoluteOffset;
 use iced::time::Instant;
@@ -73,13 +75,20 @@ pub struct Home {
     pub rescue: Rescue,
     /// How many files of the question about them are drawn.
     pub asked_files: usize,
-    /// The last files that were put back can be taken away again.
-    pub can_undo: bool,
+    /// The file of that question whose versions are compared.
+    pub comparison: Option<Comparison>,
+    /// The last files that were put back, which can be taken away again.
+    pub undo: Option<Last>,
     /// What the copies changed, day by day.
     pub day: DayView,
     /// The one file whose versions are on the timeline.
     pub trace: Option<Trace>,
     pub search: Option<Search>,
+    /// The letter that opened or closed the versions of a file, and when. It may be the
+    /// first one of a word.
+    pub(super) held_letter: Option<(Instant, String)>,
+    /// The search for a file someone asked to see.
+    pub(super) showing: Option<Cancel>,
     /// The window to close when the restore has stopped.
     pub(super) closing: Option<window::Id>,
     /// The repositories changed, or may have.
@@ -144,10 +153,13 @@ impl Default for Home {
             in_place: false,
             rescue: Rescue::Idle,
             asked_files: ASKED,
-            can_undo: false,
+            comparison: None,
+            undo: None,
             day: DayView::default(),
             trace: None,
             search: None,
+            held_letter: None,
+            showing: None,
             closing: None,
             stale: false,
             limit: PAGE,
@@ -231,6 +243,8 @@ pub enum HomeMessage {
     },
     StopRescue,
     ShowRescued,
+    /// Not that, after all: the button has its place again.
+    NeverMind,
     CopyNow,
     Ask(String, Request),
     /// Mounts the disk of a destination. The system may ask for a password.
@@ -701,6 +715,10 @@ impl App {
                 }
                 Task::none()
             }
+            HomeMessage::NeverMind => {
+                self.forget_rescue();
+                Task::none()
+            }
             HomeMessage::CopyNow => {
                 let ids = self.status().map_or_else(Vec::new, |status| {
                     let ready = status.destinations.iter().map(|one| &one.destination);
@@ -982,13 +1000,22 @@ impl App {
         let Some(snapshot) = self.home.snapshot().map(str::to_string) else {
             return;
         };
-        let listings = &self.home.listings;
-        self.home.ticks.toggle(path, kind, |folder| {
-            match listings.get(&(snapshot.clone(), folder.to_string()))? {
-                Listing::Ready(nodes) => Some(nodes),
+        let mut ticks = std::mem::take(&mut self.home.ticks);
+        ticks.toggle(path, kind, |folder| {
+            if let Some((changes, filter)) = self.sieve() {
+                let cards = changes.inside(folder, filter).into_iter();
+                return Some(cards.map(|one| (one.path, one.kind)).collect());
+            }
+            let listing = (snapshot.clone(), folder.to_string());
+            match self.home.listings.get(&listing)? {
+                Listing::Ready(nodes) => {
+                    let nodes = nodes.iter();
+                    Some(nodes.map(|node| (node.path.clone(), node.kind)).collect())
+                }
                 Listing::Loading | Listing::Failed(_) => None,
             }
         });
+        self.home.ticks = ticks;
     }
 
     fn toggle_panel(&mut self, panel: Panel) -> Task<Message> {
@@ -1054,6 +1081,13 @@ impl App {
     /// A finished restore gives its place back to the button at the next
     /// choice.
     pub(super) fn forget_rescue(&mut self) {
+        if let Rescue::Unsure(Doubt::LeaveOut {
+            files: Weight::Asking(asking),
+            ..
+        }) = &self.home.rescue
+        {
+            asking.stop();
+        }
         if !self.home.is_rescuing() {
             self.home.rescue = Rescue::Idle;
         }
@@ -1111,6 +1145,7 @@ impl App {
                     todo: Some(t("not_started_todo").to_string()),
                     detail: None,
                     until: None,
+                    left_out: Vec::new(),
                 });
             } else {
                 // Read before the pass wrote it down.
@@ -1139,7 +1174,7 @@ impl App {
                 let notice = Notice::failure(failure);
                 Notice {
                     mood: Mood::Warning,
-                    what: format!("{name}\u{a0}: {}", lower_first(&notice.what)),
+                    what: about(name, &lower_first(&notice.what)),
                     ..notice
                 }
             });
@@ -1207,6 +1242,7 @@ pub(super) fn may_leave(name: &str, how: Left) -> Notice {
             ),
             detail: None,
             until: None,
+            left_out: Vec::new(),
         },
     }
 }

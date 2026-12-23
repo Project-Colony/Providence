@@ -3,6 +3,7 @@
 
 use super::failure::Failure;
 use super::messages::{DiffLine, Snapshot};
+use super::put_back::is_in_work_folder;
 use super::repository::{NodeKind, Repository, askable, is_own_settings, parent};
 use super::restic::Cancel;
 use std::collections::{BTreeSet, HashMap};
@@ -65,8 +66,9 @@ impl Repository {
             };
             let is_folder = path.len() > 1 && path.ends_with('/');
             let path = path.strip_suffix('/').filter(|_| is_folder).unwrap_or(path);
-            // The settings of Providence are not a file of the user.
-            if is_own_settings(path) {
+            // The settings of Providence are not a file of the user, and what waits to
+            // be put back is one a second time.
+            if is_own_settings(path) || is_in_work_folder(path) {
                 return;
             }
             // Several letters when several things changed.

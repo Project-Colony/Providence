@@ -29,6 +29,7 @@ use crate::background;
 use crate::engine::caches::Scan;
 use crate::engine::disk::Space;
 use crate::engine::due;
+use crate::engine::exclusion::Exclusion;
 use crate::engine::history::History;
 use crate::engine::outside::{Place, Sizes, Surroundings};
 use crate::engine::presence::Presence;
@@ -229,6 +230,8 @@ pub struct Notice {
     pub detail: Option<String>,
     /// When it leaves on its own. `None` for what must be read.
     pub until: Option<Instant>,
+    /// The rules this is about, which can be taken away again.
+    pub left_out: Vec<Exclusion>,
 }
 
 impl Notice {
@@ -241,6 +244,7 @@ impl Notice {
             todo: None,
             detail: None,
             until: Some(Instant::now() + LASTS),
+            left_out: Vec::new(),
         }
     }
 
@@ -261,6 +265,7 @@ impl Notice {
             todo: Some(explanation.todo),
             detail: explanation.detail,
             until: None,
+            left_out: Vec::new(),
         }
     }
 
@@ -271,6 +276,7 @@ impl Notice {
             todo: Some(t("change_not_saved_todo").to_string()),
             detail: Some(error.to_string()),
             until: None,
+            left_out: Vec::new(),
         }
     }
 
@@ -391,6 +397,7 @@ impl App {
                     todo: None,
                     detail: Some(error),
                     until: None,
+                    left_out: Vec::new(),
                 }
             }),
             prefs,
@@ -513,21 +520,29 @@ impl App {
         matches!(self.page, Page::Home) && !self.preferences_open && self.home.panel == Panel::None
     }
 
-    /// `H` shows the versions of the file that is chosen. Any other letter begins a
-    /// search.
+    /// `H` shows the versions of the file that is chosen, or closes them. Any other letter
+    /// begins a search, and takes along an `H` typed just before it: that was the first
+    /// letter of a word.
     fn type_on_screen(&mut self, text: String) -> Task<Message> {
+        const MOMENT: Duration = Duration::from_millis(1200);
         if !self.is_home() {
             return Task::none();
         }
+        let held = self.home.held_letter.take();
         if text.eq_ignore_ascii_case("h") {
-            if self.home.trace.is_some() {
-                return self.close_trace();
-            }
-            if self.ticked_file().is_some() {
-                return self.update(TraceMessage::Open.into());
+            let is_open = self.home.trace.is_some();
+            if is_open || self.ticked_file().is_some() {
+                self.home.held_letter = Some((Instant::now(), text));
+                return if is_open {
+                    self.close_trace()
+                } else {
+                    self.update(TraceMessage::Open.into())
+                };
             }
         }
-        self.update(SearchMessage::Begin(text).into())
+        let held = held.filter(|(at, _)| at.elapsed() < MOMENT);
+        let word = held.map_or_else(String::new, |(_, letter)| letter) + &text;
+        self.update(SearchMessage::Begin(word).into())
     }
 
     /// Closes what is on top, one thing at a time. It never stops a copy.
@@ -541,6 +556,10 @@ impl App {
                 setup.caches_open = false;
             }
             Task::none()
+        } else if self.home.comparison.is_some() {
+            self.update(PutBackMessage::EndComparison.into())
+        } else if matches!(self.home.rescue, Rescue::Unsure(_)) && self.is_home() {
+            self.update(HomeMessage::NeverMind.into())
         } else if matches!(self.home.rescue, Rescue::Asking(_)) {
             self.update(PutBackMessage::GiveUp.into())
         } else if self.home.panel == Panel::Outside {
@@ -765,6 +784,7 @@ impl App {
                 todo: None,
                 detail: Some(error.to_string()),
                 until: None,
+                left_out: Vec::new(),
             });
         }
     }
@@ -851,7 +871,7 @@ fn key_message(event: &keyboard::Event) -> Option<Message> {
         // The character, not the position: these are named after a letter.
         return match key.to_latin(*physical_key) {
             Some('f') => Some(SearchMessage::Begin(String::new()).into()),
-            Some('z') => Some(PutBackMessage::Undo.into()),
+            Some('z') => Some(PutBackMessage::UndoKey.into()),
             Some('b') => Some(Message::Shortcut(HomeMessage::CopyNow)),
             Some('r') => Some(Message::Shortcut(HomeMessage::Rescue)),
             Some('i') => Some(Message::Shortcut(HomeMessage::Panel(Panel::Proof))),

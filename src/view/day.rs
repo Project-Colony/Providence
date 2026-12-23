@@ -69,7 +69,7 @@ pub fn line<'a>(app: &App, look: &Look, room: f32) -> Option<Element<'a, Message
             // A narrow window keeps the numbers.
             let font = look.typo.regular;
             let width = measure(&since, font, look.typo.sz(13), f32::INFINITY).width;
-            line.push((room > width + look.px(520.0)).then(|| plain(since)))
+            line.push((room > width + look.px(550.0)).then(|| plain(since)))
         }
     };
     let close = pieces::link(look, t("close"), 12, muted, Some(DayMessage::Close.into()));
@@ -80,7 +80,8 @@ pub fn line<'a>(app: &App, look: &Look, room: f32) -> Option<Element<'a, Message
     });
     line = line.push(space().width(Length::Fill)).push(close);
     Some(
-        line.spacing(look.gap(4.0))
+        // A number that is on has a plate, which must not touch its neighbours.
+        line.spacing(look.gap(10.0))
             .align_y(Vertical::Center)
             .height(height(look))
             .into(),

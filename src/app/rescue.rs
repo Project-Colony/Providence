@@ -1,12 +1,14 @@
 //! Taking back what is ticked, into a new folder. [`super::put_back`] puts it where
 //! it was.
 
+use super::day::Weight;
 use super::home::HomeMessage;
 use super::{App, Message, Notice};
 use crate::background::{self, Event};
 use crate::engine::Failure;
+use crate::engine::exclusion::Exclusion;
 use crate::engine::progress::Amount;
-use crate::engine::put_back::{Prepared, Summary};
+use crate::engine::put_back::{Last, Prepared, Summary};
 use crate::engine::repository::{self, NodeKind, parent};
 use crate::engine::restic::Cancel;
 use crate::engine::restore::{self, Order, Restored, Unfinished};
@@ -31,6 +33,22 @@ pub enum Rescue {
     Done(Restored),
     Placed(Summary),
     Failed(Unfinished),
+    /// A second word is asked for, in the place of the button.
+    Unsure(Doubt),
+}
+
+/// Something that reaches further than it seems.
+#[derive(Debug)]
+pub enum Doubt {
+    /// Taking away what was put back a while ago.
+    Undo(Last),
+    /// Leaving whole folders out of the copies, while the cards show a part of them.
+    LeaveOut {
+        rules: Vec<Exclusion>,
+        /// The names of these folders.
+        folders: Vec<String>,
+        files: Weight,
+    },
 }
 
 impl Rescue {
@@ -38,7 +56,9 @@ impl Rescue {
     pub fn is_under_way(&self) -> bool {
         match self {
             Self::Counting(_) | Self::Running(..) | Self::Asking(_) | Self::Placing => true,
-            Self::Idle | Self::Done(_) | Self::Placed(_) | Self::Failed(_) => false,
+            Self::Idle | Self::Done(_) | Self::Placed(_) | Self::Failed(_) | Self::Unsure(_) => {
+                false
+            }
         }
     }
 }
@@ -52,6 +72,34 @@ impl App {
         let before = self.home.day.changes(&copy.snapshot);
         let before = before.filter(|before| before.before == source);
         Some((source.to_string(), before.map_or(copy.date, |one| one.date)))
+    }
+
+    /// The paths the button takes back. Among the cards of what a day changed, a ticked
+    /// folder stands for the files it shows and for no other.
+    pub(super) fn wanted(&self) -> Vec<String> {
+        let ticks = &self.home.ticks;
+        let Some((changes, filter)) = self.sieve() else {
+            return ticks.paths();
+        };
+        let mut wanted: Vec<String> = Vec::new();
+        for (path, kind) in ticks.iter() {
+            match kind {
+                NodeKind::Folder => wanted.extend(changes.paths_in(path, filter)),
+                _ => wanted.push(path.to_string()),
+            }
+        }
+        wanted
+    }
+
+    /// How many files that is, when a ticked folder is not taken whole.
+    pub fn files_wanted(&self) -> Option<u64> {
+        let (changes, filter) = self.sieve()?;
+        let ticks = self.home.ticks.iter();
+        let files = ticks.map(|(path, kind)| match kind {
+            NodeKind::Folder => changes.files_in(path, filter),
+            _ => 1,
+        });
+        Some(files.sum())
     }
 
     /// `Files of 12 December`.
@@ -80,7 +128,7 @@ impl App {
         };
         let order = Order {
             snapshot,
-            items: self.home.ticks.paths(),
+            items: self.wanted(),
             into,
             name: self.name_of_rescue(day),
             unfinished: t("rescue_unfinished").to_string(),

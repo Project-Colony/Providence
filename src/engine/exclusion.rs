@@ -70,16 +70,18 @@ impl Exclusion {
         }
         // restic reads `[` as a set and `\` as an escape. Here they are
         // characters like any other.
-        let name = escape(&self.0, &['[', '\\']);
-        folders
-            .iter()
-            .filter_map(|folder| folder.to_str())
-            .map(|folder| {
-                let folder = literal(folder.trim_end_matches(MAIN_SEPARATOR));
-                format!("{folder}{MAIN_SEPARATOR}**{MAIN_SEPARATOR}{name}")
-            })
-            .collect()
+        below_each(folders, &escape(&self.0, &['[', '\\'])).collect()
     }
+}
+
+/// The restic patterns that match a `name`, itself a pattern, anywhere below each of
+/// these folders.
+pub fn below_each(folders: &[PathBuf], name: &str) -> impl Iterator<Item = String> {
+    let folders = folders.iter().filter_map(|folder| folder.to_str());
+    folders.map(move |folder| {
+        let folder = literal(folder.trim_end_matches(MAIN_SEPARATOR));
+        format!("{folder}{MAIN_SEPARATOR}**{MAIN_SEPARATOR}{name}")
+    })
 }
 
 /// The restic pattern that matches exactly `path`.

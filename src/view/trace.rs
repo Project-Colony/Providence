@@ -89,8 +89,7 @@ pub fn view<'a>(app: &'a App, look: &Look, trace: &'a Trace) -> Element<'a, Mess
         })
     };
     let seen = trace.look(version);
-    let has_content =
-        matches!(seen, Some(Peek::Ready(seen)) if !matches!(seen.content, SeenContent::Unknown));
+    let has_content = matches!(seen, Some(Peek::Ready(seen)) if !matches!(seen.content, SeenContent::Unknown | SeenContent::Link(_)));
     let facts = words(
         look,
         facts(app, version, (rank, versions.len()), seen),
@@ -174,7 +173,8 @@ pub fn moment(app: &App, at: Timestamp) -> String {
     t_with("moment", &[("day", &day), ("time", &time)])
 }
 
-fn content<'a>(look: &Look, seen: &'a Seen) -> Element<'a, Message> {
+/// The two versions next to each other.
+pub fn content<'a>(look: &Look, seen: &'a Seen) -> Element<'a, Message> {
     let frame = |content: Element<'a, Message>, padding: Padding| {
         let look = *look;
         container(content)
@@ -206,6 +206,11 @@ fn content<'a>(look: &Look, seen: &'a Seen) -> Element<'a, Message> {
             let old = picture(look, old, "look_old");
             let both = row![old].push(today).spacing(look.gap(16.0));
             frame(both.into(), Padding::new(look.gap(8.0)))
+        }
+        SeenContent::Link(target) => {
+            let muted = look.text_in(look.muted, look.ground);
+            let what = t_with("look_link", &[("target", target)]);
+            words(look, what, 13, Weight::Plain, muted).into()
         }
         SeenContent::Unknown => {
             let muted = look.text_in(look.muted, look.ground);

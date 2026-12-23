@@ -9,7 +9,7 @@ use crate::engine::repository::{NodeKind, parent, path_in_copy};
 use crate::engine::restic::Cancel;
 use crate::engine::settings::Settings;
 use crate::engine::versions::Version;
-use crate::engine::{caches::Scan, files};
+use crate::engine::{Failure, caches::Scan, files};
 use crate::i18n::{t, t_with};
 use crate::wording::state::last_name;
 use iced::Task;
@@ -61,8 +61,11 @@ impl App {
             return Task::none();
         }
         let wanted = path_in_copy(&path);
+        let cancel = Cancel::default();
+        if let Some(before) = self.home.showing.replace(cancel.clone()) {
+            before.stop();
+        }
         background::once(move || {
-            let cancel = Cancel::default();
             for (access, copies, destination) in here {
                 let _reading = access.reading();
                 let opened = access.open(&cancel);
@@ -93,17 +96,19 @@ impl App {
                 });
                 match found {
                     Ok(Place::Nowhere) => {}
-                    Ok(place) => return place,
+                    Ok(place) => return Some(place),
+                    Err(Failure::Stopped) => return None,
                     Err(failure) => tracing::warn!("cannot look for a file: {failure:?}"),
                 }
             }
-            Place::Nowhere
+            Some(Place::Nowhere)
         })
-        .map(move |place| ShowMessage::Found(path.clone(), place).into())
+        .and_then(move |place| Task::done(ShowMessage::Found(path.clone(), place).into()))
     }
 
     pub(super) fn update_show(&mut self, message: ShowMessage) -> Task<Message> {
         let ShowMessage::Found(path, place) = message;
+        self.home.showing = None;
         self.preferences_open = false;
         self.sheet = None;
         self.practice = None;

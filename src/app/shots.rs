@@ -7,21 +7,23 @@
 //! With `PROVIDENCE_RENDERER=wgpu`, the graphics card draws them. With
 //! `PROVIDENCE_ONLY=72,80b`, only those whose name starts like this.
 
-use super::day::{Answer, DayMessage};
+use super::day::{Answer, DayMessage, Weight};
 use super::driver::{Driver, with_globals};
 use super::home::{HomeMessage, Listing, Panel, may_leave};
 use super::practice::PracticeMessage;
-use super::rescue::Rescue;
+use super::put_back::Comparison;
+use super::rescue::{Doubt, Rescue};
 use super::sample::{self, destination, entry, of_the_design, settings, status};
 use super::setup::{Counting, Drive, Setup, Step};
 use super::sheet::SheetMessage;
-use super::trace::Versions;
+use super::trace::{Look, Seen, SeenContent, Versions};
 use super::{App, Message, Notice, Page, outside, search};
 use crate::engine::Failure;
 use crate::engine::caches::{Scan, SkippedCache};
 use crate::engine::difference::Change;
 use crate::engine::disk::Space;
 use crate::engine::due::State;
+use crate::engine::exclusion::Exclusion;
 use crate::engine::files::Stamp;
 use crate::engine::history::{
     Copy, Different, Drop, FolderCount, History, Outcome, RestoreTest, Task,
@@ -29,7 +31,7 @@ use crate::engine::history::{
 use crate::engine::outside::{Place, Subject, Why};
 use crate::engine::presence::{Gone, Presence};
 use crate::engine::progress::{Activity, Amount, Running};
-use crate::engine::put_back::Summary;
+use crate::engine::put_back::{Last, Summary};
 use crate::engine::reach::Left;
 use crate::engine::repository::NodeKind;
 use crate::engine::restore::Restored;
@@ -1407,6 +1409,21 @@ fn past_answers(shots: &Shots) {
     let mut driver = sifted(Change::Added, Some("/home/ada/Projets"));
     driver.click_on("vm.qcow2");
     shots.save("101b-added-inside", &mut driver);
+    let mut driver = sifted(Change::Added, Some("/home/ada/Projets"));
+    driver.click_on("site");
+    shots.save("101d-folder-of-a-day", &mut driver);
+    driver.click_on("Exclure à l’avenir");
+    driver.app.home.rescue = Rescue::Unsure(Doubt::LeaveOut {
+        rules: vec![Exclusion::parse("/home/ada/Projets/site").unwrap()],
+        folders: vec!["site".into()],
+        files: Weight::Known(512),
+    });
+    shots.save("101e-whole-folder", &mut driver);
+    driver.resize(Size::new(520.0, 760.0));
+    shots.save("101g-whole-folder-520", &mut driver);
+    driver.resize(DESIGN);
+    driver.click_on("Ne plus copier");
+    shots.save("101f-folder-left-out", &mut driver);
     shots.save(
         "101c-removed",
         &mut sifted(Change::Removed, Some("/home/ada/Documents")),
@@ -1427,6 +1444,11 @@ fn past_answers(shots: &Shots) {
     app.home.panel = Panel::Look;
     shots.of("102g-pictures-large", app);
     shots.of("102h-same", sample::traced(sample::same_file()));
+    let link = Seen {
+        content: SeenContent::Link("../Partage/notes.md".into()),
+        ..sample::same_file()
+    };
+    shots.of("102j-link", sample::traced(link));
     let mut app = text();
     if let Some(trace) = &mut app.home.trace {
         trace.versions = Versions::Loading;
@@ -1468,9 +1490,23 @@ fn past_answers(shots: &Shots) {
     shots.save("104b-question", &mut asking(3, 1160.0, 560.0));
     shots.save("104c-question-one", &mut asking(1, 1160.0, 560.0));
     shots.save("104d-question-many-520", &mut asking(60, 520.0, 760.0));
+    let compared = |width, height| {
+        let mut driver = asking(3, width, height);
+        driver.app.home.comparison = Some(Comparison {
+            rank: 1,
+            look: Look::Ready(Box::new(sample::old_text())),
+        });
+        driver
+    };
+    shots.save("104j-comparison", &mut compared(1160.0, 560.0));
+    shots.save("104k-comparison-520", &mut compared(520.0, 760.0));
     let mut app = of_the_design();
     app.home.ticks.clear();
-    app.home.can_undo = true;
+    let last = Last {
+        files: 13,
+        at: "2026-12-03T10:00:00Z".parse().ok(),
+    };
+    app.home.undo = Some(last);
     app.home.rescue = Rescue::Placed(Summary {
         came: 12,
         replaced: 1,
@@ -1482,8 +1518,13 @@ fn past_answers(shots: &Shots) {
     shots.of("104e-put-back", app);
     let mut app = of_the_design();
     app.home.ticks.clear();
-    app.home.can_undo = true;
-    shots.of("104f-undo-later", app);
+    app.home.undo = Some(last);
+    let mut driver = Driver::new(app, DESIGN);
+    shots.save("104f-undo-later", &mut driver);
+    driver.click_on("Annuler la dernière");
+    shots.save("104h-undo-sure", &mut driver);
+    driver.resize(Size::new(520.0, 760.0));
+    shots.save("104i-undo-sure-520", &mut driver);
     shots.sized("104g-in-place-520", of_the_design(), 520.0, 760.0);
 
     let look = Change::Added;
@@ -1505,6 +1546,13 @@ fn past_answers(shots: &Shots) {
             let mut driver = Driver::new(search("rapport"), DESIGN);
             driver.click_on("rapport final.odt");
             shots.save(&format!("105c-search-{name}"), &mut driver);
+            let mut app = of_the_design();
+            app.home.rescue = Rescue::Unsure(Doubt::LeaveOut {
+                rules: Vec::new(),
+                folders: vec!["Projets".into()],
+                files: Weight::Known(2104),
+            });
+            shots.of(&format!("105e-whole-folder-{name}"), app);
             shots.save(
                 &format!("105d-question-{name}"),
                 &mut asking(3, 1160.0, 560.0),

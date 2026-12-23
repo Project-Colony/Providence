@@ -4,7 +4,7 @@
 //! scheduled pass.
 
 use super::caches::{self, Wishes};
-use super::exclusion::{escape, literal};
+use super::exclusion::{below_each, escape, literal};
 use super::failure::Failure;
 use super::files;
 use super::history::{Copy, FolderCount};
@@ -12,6 +12,7 @@ use super::messages::{BackupLine, Config, DiffLine, ListLine, RestoreLine, Snaps
 use super::password::Password;
 use super::places::SETTINGS_FILE;
 use super::progress::Amount;
+use super::put_back;
 use super::restic::{Cancel, Ending, Restic};
 use super::settings::Settings;
 use super::sources::Sources;
@@ -128,7 +129,10 @@ impl Repository {
             .exclusions
             .iter()
             .flat_map(|rule| rule.patterns(&present));
-        for pattern in own.chain(chosen).chain(skipped) {
+        // Files on their way back to their place, until the user has answered.
+        let work = put_back::work_pattern();
+        let waiting = below_each(&present, &work);
+        for pattern in own.chain(chosen).chain(skipped).chain(waiting) {
             arguments.push("--exclude".into());
             arguments.push(pattern.into());
         }
@@ -404,43 +408,57 @@ impl Repository {
         cancel: &Cancel,
         mut on_progress: impl FnMut(Amount),
     ) -> Result<Ending, Failure> {
+        /// More than this, and the command line could become too long.
+        const NAMED: usize = 1000;
         let source = match root {
             "/" => snapshot.to_string(),
             _ => format!("{snapshot}:{root}"),
         };
-        let mut arguments: Vec<OsString> =
-            ["--no-lock", "restore", &source, "--verify", "--target"]
-                .map(OsString::from)
-                .into();
-        arguments.push(target.into());
-        for item in items {
-            let inside = item
-                .strip_prefix(root.trim_end_matches('/'))
-                .unwrap_or(item);
-            arguments.push("--include".into());
-            arguments.push(pattern_in_copy(inside).into());
-        }
-
-        self.run(&arguments, cancel, |line| {
-            if let Ok(RestoreLine::Status {
-                percent_done,
-                total_files,
-                files_restored,
-                total_bytes,
-                bytes_restored,
-                seconds_remaining,
-            }) = serde_json::from_str(line)
-            {
-                on_progress(Amount {
-                    part: percent_done,
-                    files: files_restored,
-                    files_total: total_files,
-                    bytes: bytes_restored,
-                    bytes_total: total_bytes,
-                    seconds_left: seconds_remaining,
-                });
+        let mut done = 0;
+        loop {
+            let end = items.len().min(done + NAMED);
+            let mut arguments: Vec<OsString> =
+                ["--no-lock", "restore", &source, "--verify", "--target"]
+                    .map(OsString::from)
+                    .into();
+            arguments.push(target.into());
+            for item in &items[done..end] {
+                let inside = item
+                    .strip_prefix(root.trim_end_matches('/'))
+                    .unwrap_or(item);
+                arguments.push("--include".into());
+                arguments.push(pattern_in_copy(inside).into());
             }
-        })
+            let part_of_all = |part: f32| {
+                let all = items.len().max(1) as f32;
+                (done as f32 + part * (end - done) as f32) / all
+            };
+
+            let ending = self.run(&arguments, cancel, |line| {
+                if let Ok(RestoreLine::Status {
+                    percent_done,
+                    total_files,
+                    files_restored,
+                    total_bytes,
+                    bytes_restored,
+                    seconds_remaining,
+                }) = serde_json::from_str(line)
+                {
+                    on_progress(Amount {
+                        part: part_of_all(percent_done),
+                        files: files_restored,
+                        files_total: total_files,
+                        bytes: bytes_restored,
+                        bytes_total: total_bytes,
+                        seconds_left: seconds_remaining,
+                    });
+                }
+            })?;
+            if end == items.len() || ending.code != Some(0) {
+                return Ok(ending);
+            }
+            done = end;
+        }
     }
 
     /// Checks the structure of the repository, and reads and decrypts one of

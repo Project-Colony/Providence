@@ -10,6 +10,7 @@ use super::failure::Failure;
 use super::files;
 use super::messages::Snapshot;
 use super::places::Places;
+use super::put_back::is_in_work_folder;
 use super::repository::{NodeKind, Repository, is_own_settings, parent, path_on_disk};
 use super::restic::Cancel;
 use super::settings::Settings;
@@ -23,11 +24,14 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Changes with the tables. A file with another number is made again.
-const FORMAT: i64 = 1;
+const FORMAT: i64 = 2;
 
 /// Two copies that take longer than this to compare are compared once a week.
 const SLOW: Duration = Duration::from_secs(120);
 const WEEK: i64 = 7 * 24 * 3600;
+/// A list that never fits in the time it is given gets twice as much at each try, this
+/// many times. restic keeps what it read, so a second try goes further anyway.
+const PATIENT: u32 = 2;
 
 /// `first` and `last` are copies. A name that is still in the newest copy of its
 /// computer has no last one, so an ordinary day touches a few lines only.
@@ -53,8 +57,8 @@ const TABLES: &str = "
         letters TEXT,
         PRIMARY KEY (folder, name, host, first)
     ) WITHOUT ROWID;
-    CREATE TABLE notes (slow INTEGER NOT NULL, whole INTEGER NOT NULL);
-    INSERT INTO notes VALUES (0, 0);";
+    CREATE TABLE notes (slow INTEGER NOT NULL, whole INTEGER NOT NULL, cut INTEGER NOT NULL);
+    INSERT INTO notes VALUES (0, 0, 0);";
 
 pub struct Catalogue {
     db: Connection,
@@ -160,8 +164,8 @@ impl Catalogue {
     }
 
     /// Brings the catalogue up to the copies a repository lists, one copy at a time,
-    /// until nothing is left to do or `patience` is over. What is done stays done.
-    /// `true` when it covers everything it should.
+    /// until nothing is left to do or `patience` is over: someone may wait for the disk.
+    /// What is done stays done. `true` when it covers everything it should.
     pub fn update(
         &mut self,
         repository: &Repository,
@@ -170,24 +174,36 @@ impl Catalogue {
         patience: Duration,
         cancel: &Cancel,
     ) -> Result<bool, Failure> {
-        let start = Instant::now();
         self.forget_missing(snapshots).map_err(failed)?;
-        self.note("whole", false).map_err(failed)?;
-        while let Some((before, copy)) = self.next(snapshots, now).map_err(failed)? {
-            if start.elapsed() >= patience {
+        self.note("whole", 0).map_err(failed)?;
+        let covered = self.coverage().copies;
+        let cuts = self.read_note("cut").map_err(failed)?;
+        let patience = patience * 2_u32.pow(cuts.min(PATIENT));
+        let result = cancel.within(patience, |limited| {
+            while let Some((before, copy)) = self.next(snapshots, now).map_err(failed)? {
+                limited.check()?;
+                self.add(repository, before.as_ref(), copy, limited)?;
+                self.note("cut", 0).map_err(failed)?;
+            }
+            Ok(())
+        });
+        match result {
+            Err(Failure::Stopped) if !cancel.is_stopped() => {
+                if self.coverage().copies == covered {
+                    self.note("cut", cuts.saturating_add(1)).map_err(failed)?;
+                }
                 return Ok(false);
             }
-            cancel.check()?;
-            self.add(repository, before.as_ref(), copy, cancel)?;
+            result => result?,
         }
-        self.note("whole", true).map_err(failed)?;
+        self.note("whole", 1).map_err(failed)?;
         Ok(true)
     }
 
     /// Is there something to add, when the last copy made here is from `newest`? The
     /// answer needs neither the disk nor the password.
     pub fn is_behind(&self, newest: Option<Timestamp>, now: Timestamp) -> bool {
-        let is = |note: &str| self.has_note(note).unwrap_or(false);
+        let is = |note: &str| self.read_note(note).is_ok_and(|one| one > 0);
         let (Some(covered), true) = (self.coverage().newest, is("whole")) else {
             return true;
         };
@@ -195,14 +211,14 @@ impl Catalogue {
             && (!is("slow") || is_a_week_old(covered, now))
     }
 
-    fn has_note(&self, note: &str) -> rusqlite::Result<bool> {
+    fn read_note(&self, note: &str) -> rusqlite::Result<u32> {
         let query = format!("SELECT {note} FROM notes");
         self.db.query_row(&query, [], |row| row.get(0))
     }
 
-    fn note(&self, note: &str, is: bool) -> rusqlite::Result<()> {
+    fn note(&self, note: &str, number: u32) -> rusqlite::Result<()> {
         let query = format!("UPDATE notes SET {note} = ?");
-        self.db.execute(&query, [is]).map(drop)
+        self.db.execute(&query, [number]).map(drop)
     }
 
     pub fn coverage(&self) -> Coverage {
@@ -228,7 +244,7 @@ impl Catalogue {
         snapshots: &'a [Snapshot],
         now: Timestamp,
     ) -> rusqlite::Result<Option<(Option<Known>, &'a Snapshot)>> {
-        let is_slow = self.has_note("slow")?;
+        let is_slow = self.read_note("slow")? > 0;
         let mut newest = self.db.prepare(
             "SELECT id, snapshot, made FROM copies WHERE host = ? ORDER BY id DESC LIMIT 1",
         )?;
@@ -294,7 +310,9 @@ impl Catalogue {
             None => {
                 let mut result = Ok(());
                 repository.walk(&copy.id, &[], cancel, |node| {
-                    if result.is_ok() && covers(copy, &node.path) && !is_own_settings(&node.path) {
+                    let path = &node.path;
+                    let is_apart = is_own_settings(path) || is_in_work_folder(path);
+                    if result.is_ok() && covers(copy, path) && !is_apart {
                         result = names.add(&node.path, node.kind);
                     }
                 })?;
@@ -310,11 +328,7 @@ impl Catalogue {
                 for one in new.filter(|one| covers(copy, &one.path)) {
                     names.add(&one.path, one.kind).map_err(failed)?;
                 }
-                if start.elapsed() > SLOW {
-                    transaction
-                        .execute("UPDATE notes SET slow = 1", [])
-                        .map_err(failed)?;
-                }
+                note_pace(&transaction, start.elapsed()).map_err(failed)?;
             }
         }
         transaction.commit().map_err(failed)
@@ -502,6 +516,13 @@ impl Catalogue {
         found.is_removed &= last.is_some();
         Ok(())
     }
+}
+
+/// Remembers how long it took to compare two copies. One that was slow because the
+/// computer was busy counts until the next one, a week later.
+fn note_pace(db: &Connection, took: Duration) -> rusqlite::Result<()> {
+    db.execute("UPDATE notes SET slow = ?", [took > SLOW])
+        .map(drop)
 }
 
 /// A copy that is in the catalogue.
@@ -856,16 +877,13 @@ mod tests {
         let (_folder, places) = world();
         let mut catalogue = Catalogue::open(&places, "number").unwrap();
         put(&mut catalogue, &copy("1", "desk", 1), &["/a/x"], &[]);
-        catalogue
-            .db
-            .execute("UPDATE notes SET slow = 1", [])
-            .unwrap();
+        note_pace(&catalogue.db, Duration::from_secs(121)).unwrap();
         let all = [1, 5, 7, 8].map(|day| copy(&day.to_string(), "desk", day));
         let at = |text: &str| text.parse::<Timestamp>().unwrap();
         let early = at("2026-12-07T12:00:00Z");
         assert!(catalogue.next(&all, early).unwrap().is_none());
         assert!(catalogue.is_behind(None, early), "it was never finished");
-        catalogue.note("whole", true).unwrap();
+        catalogue.note("whole", 1).unwrap();
         assert!(!catalogue.is_behind(Some(all[2].time), early));
         let later = at("2026-12-08T12:00:00Z");
         assert!(catalogue.is_behind(Some(all[3].time), later));
@@ -874,6 +892,12 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(next.id, "8");
+
+        // It was the computer that was busy that day.
+        note_pace(&catalogue.db, Duration::from_secs(3)).unwrap();
+        assert!(catalogue.is_behind(Some(all[2].time), early));
+        let (_, next) = catalogue.next(&all, early).unwrap().unwrap();
+        assert_eq!(next.id, "5", "one after the other again");
     }
 
     #[cfg(unix)]

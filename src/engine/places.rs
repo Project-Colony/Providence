@@ -137,6 +137,11 @@ impl Places {
         self.data.join("put-back.json")
     }
 
+    /// Held while files are put back or taken away again.
+    pub fn put_back_lock(&self) -> PathBuf {
+        self.data.join("put-back.lock")
+    }
+
     /// The bin of the user, for the files of the home folder.
     pub fn bin(&self) -> &Path {
         &self.bin

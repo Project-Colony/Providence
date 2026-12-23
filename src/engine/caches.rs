@@ -8,6 +8,7 @@
 use super::exclusion::Exclusion;
 use super::files;
 use super::places::Places;
+use super::put_back::is_work_folder;
 use super::rebuildable::{Known, Tool};
 use super::repository::path_in_copy;
 use super::restic::Cancel;
@@ -329,6 +330,7 @@ struct LeftOut<'a> {
 enum Why {
     /// The rank of a rule of the user.
     Rule(usize),
+    /// Made by Providence: the copies, and files on their way back.
     Own,
     Game,
 }
@@ -344,7 +346,7 @@ impl<'a> LeftOut<'a> {
     }
 
     fn why(&self, path: &Path) -> Option<Why> {
-        if self.own.iter().any(|one| one == path) {
+        if self.own.iter().any(|one| one == path) || is_work_folder(path) {
             return Some(Why::Own);
         }
         if self.remade.contains(path) {

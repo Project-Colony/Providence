@@ -15,6 +15,8 @@ pub struct Version {
     /// Two versions with the same size and the same date differ by this one, as
     /// when a program set the date back.
     pub changed: Option<Timestamp>,
+    /// Where it leads, when it is a symbolic link and holds nothing itself.
+    pub link: Option<String>,
     /// The copies that hold it, by number, the oldest first. Never empty.
     pub copies: Vec<String>,
     /// The copy after the last of them does not have the file.
@@ -69,6 +71,7 @@ fn versions(path: &str, found: &[FoundIn], snapshots: &[&Snapshot]) -> Vec<Versi
                 size: file.size,
                 modified: file.mtime,
                 changed: file.ctime,
+                link: file.linktarget.clone(),
                 copies: vec![copy.id.clone()],
                 is_deleted: false,
             }),

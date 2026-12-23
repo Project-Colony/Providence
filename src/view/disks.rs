@@ -13,6 +13,7 @@ use crate::i18n::{t, t_with};
 use crate::ui::fit::{fit, measure};
 use crate::ui::shape::{self, Sign};
 use crate::ui::{Look, Press};
+use crate::wording::about;
 use crate::wording::state::{lower_first, summary};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{Column, row, space};
@@ -101,7 +102,7 @@ fn label(app: &App, look: &Look, one: &DestinationStatus, room: f32) -> Label {
     let (font, size) = (look.typo.regular, look.typo.sz(TEXT));
     let width = |text: &str| measure(text, font, size, f32::INFINITY).width;
     let name = one.destination.name.as_str();
-    let word = format!("\u{a0}: {}", lower_first(t(state(app, one).1)));
+    let word = about("", &lower_first(t(state(app, one).1)));
     let word_width = width(&word);
     if width(name) + word_width <= room {
         return Label {

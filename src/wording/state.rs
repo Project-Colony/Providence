@@ -2,7 +2,7 @@
 
 use super::amount::{count, number, size};
 use super::date::{ago, left};
-use super::{Explanation, explain, explain_here, timer};
+use super::{Explanation, about, explain, explain_here, timer};
 use crate::engine::Failure;
 use crate::engine::due::State;
 use crate::engine::history::{Drop, Entry, Task};
@@ -232,7 +232,7 @@ fn none_is_whole(
             .filter(|(other, one)| *other != index && problem(one) != sentence.title)
             .map(|(_, one)| *one)
             .collect();
-        let second = format!("{name}\u{a0}: {}", lower_first(&sentence.second));
+        let second = about(name, &lower_first(&sentence.second));
         return Sentence {
             second: format!("{second} {}", each(&others, now))
                 .trim()
@@ -279,7 +279,7 @@ fn each(suspects: &[&DestinationStatus], now: &ZonedDateTime) -> String {
                 _ => problem(one),
             };
             let what = lower_first(what.trim_end_matches('.'));
-            let line = format!("{}\u{a0}: {what}.", one.destination.name);
+            let line = format!("{}.", about(&one.destination.name, &what));
             with_more(line, hidden_losses(one))
         })
         .collect();
@@ -510,7 +510,7 @@ pub fn summary(one: &DestinationStatus, now: &ZonedDateTime) -> String {
         Some((at, _)) if one.is_safe() => t_with("last_copy", &[("when", &ago(*at, now))]),
         _ => problem(one),
     };
-    format!("{}\u{a0}: {}", one.destination.name, lower_first(&what))
+    about(&one.destination.name, &lower_first(&what))
 }
 
 /// What is wrong with a destination, in a few words.
@@ -566,9 +566,7 @@ fn under_way(running: Option<&Running>, status: &Status) -> Sentence {
     })
     .to_string();
     let title = match status.settings.destination(&running.destination) {
-        Some(destination) if status.destinations.len() > 1 => {
-            format!("{title}\u{a0}: {}", destination.name)
-        }
+        Some(destination) if status.destinations.len() > 1 => about(&title, &destination.name),
         _ => title,
     };
     let second = match running.task {
@@ -651,11 +649,7 @@ mod tests {
             let failed = with_another(Some(Outcome::Failed(Failure::ReadOnly)));
             assert_eq!(failed.mood, Mood::Warning, "one good copy is there");
             assert_eq!(failed.title, "Your files are safe on Jeux");
-            assert!(
-                failed.second.starts_with("Blue\u{a0}: "),
-                "{}",
-                failed.second
-            );
+            assert!(failed.second.starts_with("Blue: "), "{}", failed.second);
 
             let partial = Copy {
                 unread_count: 2,
@@ -664,11 +658,7 @@ mod tests {
             let partial = with_another(Some(Outcome::Copied(partial)));
             assert_eq!(partial.mood, Mood::Warning);
             assert!(partial.title.contains('2'), "{}", partial.title);
-            assert!(
-                partial.second.starts_with("Blue\u{a0}: "),
-                "{}",
-                partial.second
-            );
+            assert!(partial.second.starts_with("Blue: "), "{}", partial.second);
 
             let fine = with_another(Some(Outcome::Copied(Copy::default())));
             assert_eq!(fine.mood, Mood::Safe);
@@ -714,8 +704,8 @@ mod tests {
             let both = speak(&after_a_loss(None));
             assert_eq!(both.mood, Mood::Warning);
             assert!(both.title.starts_with("Photos went from"), "{both:?}");
-            assert!(both.second.starts_with("Jeux\u{a0}: "), "{both:?}");
-            assert!(both.second.contains("Blue\u{a0}: no copy for 21 days."));
+            assert!(both.second.starts_with("Jeux: "), "{both:?}");
+            assert!(both.second.contains("Blue: no copy for 21 days."));
 
             // A third disk without a gap is safe, and hides neither of them.
             let mut three = after_a_loss(None);
@@ -725,8 +715,8 @@ mod tests {
             three.destinations.push(green);
             let three = speak(&three);
             assert_eq!(three.title, "Your files are safe on Green");
-            assert!(three.second.contains("Blue\u{a0}: no copy for 21 days."));
-            assert!(three.second.contains("Jeux\u{a0}: photos went from"));
+            assert!(three.second.contains("Blue: no copy for 21 days."));
+            assert!(three.second.contains("Jeux: photos went from"));
 
             // The same loss on both is said once.
             let mut twice = after_a_loss(None);
@@ -753,8 +743,8 @@ mod tests {
             let failed = speak(&status);
             assert_eq!(failed.mood, Mood::Danger);
             assert_eq!(failed.title, "Your files are not safe");
-            assert!(failed.second.starts_with("Jeux\u{a0}: "), "{failed:?}");
-            assert!(failed.second.contains(" Blue\u{a0}: "), "{failed:?}");
+            assert!(failed.second.starts_with("Jeux: "), "{failed:?}");
+            assert!(failed.second.contains(" Blue: "), "{failed:?}");
         });
     }
 

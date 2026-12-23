@@ -1,7 +1,7 @@
 //! What the user ticked to take back: files and folders of one copy, wherever
 //! they are in it.
 
-use crate::engine::repository::{Node, NodeKind, is_inside};
+use crate::engine::repository::{NodeKind, is_inside};
 use std::collections::BTreeMap;
 
 /// Never a path and one of its parents together: ticking a folder takes
@@ -32,11 +32,11 @@ impl Ticks {
     /// Ticks or unticks a path. Unticking something inside a ticked folder
     /// ticks its neighbours instead of the folder; `inside` gives what a folder
     /// holds, which is known since the user walked through it.
-    pub fn toggle<'a>(
+    pub fn toggle(
         &mut self,
         path: &str,
         kind: NodeKind,
-        inside: impl Fn(&str) -> Option<&'a [Node]>,
+        inside: impl Fn(&str) -> Option<Vec<(String, NodeKind)>>,
     ) {
         let Some(holder) = self.holder(path).map(str::to_string) else {
             self.0.retain(|one, _| !is_inside(one, path));
@@ -45,20 +45,19 @@ impl Ticks {
         };
 
         let mut neighbours = Vec::new();
-        let mut folder = holder.as_str();
+        let mut folder = holder.clone();
         while folder != path {
-            let Some(nodes) = inside(folder) else {
+            let Some(mut nodes) = inside(&folder) else {
                 return;
             };
-            let Some(next) = nodes.iter().find(|node| is_inside(path, &node.path)) else {
+            let Some(next) = nodes.iter().position(|(node, _)| is_inside(path, node)) else {
                 return;
             };
-            neighbours.extend(nodes.iter().filter(|node| node.path != next.path));
-            folder = &next.path;
+            folder = nodes.swap_remove(next).0;
+            neighbours.extend(nodes);
         }
         self.0.remove(&holder);
-        self.0
-            .extend(neighbours.iter().map(|node| (node.path.clone(), node.kind)));
+        self.0.extend(neighbours);
     }
 
     /// How a group of folders relates to what is ticked, such as the saves of all
@@ -105,6 +104,10 @@ impl Ticks {
         kinds.all(|kind| *kind == first).then_some(first)
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = (&str, NodeKind)> {
+        self.0.iter().map(|(path, kind)| (path.as_str(), *kind))
+    }
+
     pub fn paths(&self) -> Vec<String> {
         self.0.keys().cloned().collect()
     }
@@ -129,29 +132,13 @@ impl Ticks {
 mod tests {
     use super::*;
 
-    fn node(path: &str, kind: NodeKind) -> Node {
-        Node {
-            path: path.into(),
-            kind,
-            size: 1,
-            modified: None,
-            changed: None,
-        }
-    }
-
     #[test]
     fn unticking_inside_a_folder_keeps_its_neighbours() {
-        let top = [
-            node("/a/b", NodeKind::Folder),
-            node("/a/c", NodeKind::Folder),
-        ];
-        let deep = [
-            node("/a/b/1", NodeKind::File),
-            node("/a/b/2", NodeKind::File),
-        ];
+        let nodes =
+            |kind, paths: [&str; 2]| Some(paths.map(|path| (path.to_string(), kind)).into());
         let inside = |path: &str| match path {
-            "/a" => Some(&top[..]),
-            "/a/b" => Some(&deep[..]),
+            "/a" => nodes(NodeKind::Folder, ["/a/b", "/a/c"]),
+            "/a/b" => nodes(NodeKind::File, ["/a/b/1", "/a/b/2"]),
             _ => None,
         };
         let mut ticks = Ticks::default();

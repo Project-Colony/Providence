@@ -1,12 +1,14 @@
 //! Putting what is ticked back where it was: the question about the files that are
 //! not the same today, and the way back.
 
-use super::rescue::Rescue;
+use super::rescue::{Doubt, Rescue};
+use super::trace::Look;
 use super::{App, Message, Notice};
 use crate::background::{self, Event};
 use crate::engine::Failure;
+use crate::engine::preview::{self, Preview};
 use crate::engine::progress::Amount;
-use crate::engine::put_back::{self, Choice, Order, Prepared, Step, Summary, Undone};
+use crate::engine::put_back::{self, Choice, Last, Order, Prepared, Step, Summary, Undone};
 use crate::engine::restic::Cancel;
 use crate::engine::restore::Unfinished;
 use crate::i18n::{t, t_with};
@@ -19,7 +21,7 @@ use iced::Task;
 pub enum PutBackMessage {
     /// The files go to their place, or to a new folder.
     InPlace(bool),
-    Prepared(Event<Amount, Result<Prepared, Unfinished>>),
+    Prepared(Event<Amount, Result<Box<Prepared>, Unfinished>>),
     /// An answer for one file, by its rank.
     Choose(usize, Choice),
     ChooseAll(Choice),
@@ -31,10 +33,27 @@ pub enum PutBackMessage {
     /// Puts nothing more back.
     GiveUp,
     GaveUp(Option<Summary>),
+    /// Shows what differs between the two versions of one file, by its rank.
+    Compare(usize),
+    Compared(usize, Result<Preview, Failure>),
+    /// Goes back to the question.
+    EndComparison,
+    /// Asks before undoing something that was done a while ago.
+    AskUndo,
     Undo,
+    /// The key for [`Self::Undo`].
+    UndoKey,
     Undone(Result<Undone, Failure>),
     /// The last time was cleaned up after, and can be undone or not.
-    Recovered(bool),
+    Recovered(Option<Last>),
+}
+
+/// Two versions of a file of the question, next to each other.
+#[derive(Debug)]
+pub struct Comparison {
+    /// The rank of the file.
+    pub rank: usize,
+    pub look: Look,
 }
 
 /// The files of the question that are drawn, at first and with each click.
@@ -83,7 +102,8 @@ impl App {
             PutBackMessage::GaveUp(done) => {
                 self.home.rescue = match done {
                     Some(summary) => {
-                        self.home.can_undo = summary.can_undo;
+                        self.home.undo = summary.undo;
+                        self.notice = what_to_say(&summary);
                         Rescue::Placed(summary)
                     }
                     None => {
@@ -93,9 +113,33 @@ impl App {
                 };
                 return self.close_at_last();
             }
+            PutBackMessage::Compare(rank) => return self.compare_versions(rank),
+            PutBackMessage::Compared(rank, result) => {
+                if let Some(one) = self.home.comparison.as_mut().filter(|one| one.rank == rank) {
+                    one.look = match result {
+                        Ok(preview) => Look::Ready(Box::new(preview.into())),
+                        Err(failure) => Look::Failed(failure),
+                    };
+                }
+            }
+            PutBackMessage::EndComparison => self.home.comparison = None,
+            PutBackMessage::AskUndo => {
+                if let Some(last) = self.home.undo.filter(|_| !self.home.is_rescuing()) {
+                    self.notice = None;
+                    self.home.rescue = Rescue::Unsure(Doubt::Undo(last));
+                }
+            }
             PutBackMessage::Undo => return self.undo_put_back(),
+            // Someone who corrects a word in the search wants that word back, and a
+            // result that left the screen is easily forgotten.
+            PutBackMessage::UndoKey => {
+                let is_shown = matches!(self.home.rescue, Rescue::Placed(_));
+                if is_shown && self.is_home() && self.home.search.is_none() {
+                    return self.undo_put_back();
+                }
+            }
             PutBackMessage::Undone(result) => self.hear_undone(result),
-            PutBackMessage::Recovered(can_undo) => self.home.can_undo = can_undo,
+            PutBackMessage::Recovered(last) => self.home.undo = last,
         }
         Task::none()
     }
@@ -109,9 +153,9 @@ impl App {
             if let Err(error) = put_back::recover(&places) {
                 tracing::warn!("cannot clean up after the last put back: {error}");
             }
-            put_back::can_undo(&places)
+            put_back::last(&places)
         })
-        .map(|can_undo| PutBackMessage::Recovered(can_undo).into())
+        .map(|last| PutBackMessage::Recovered(last).into())
     }
 
     pub(super) fn start_put_back(&mut self) -> Task<Message> {
@@ -124,7 +168,7 @@ impl App {
         };
         let order = Order {
             snapshot,
-            items: self.home.ticks.paths(),
+            items: self.wanted(),
             mark: format!("({})", date::day(day, self.now.date())),
             rest: self.name_of_rescue(day),
         };
@@ -139,13 +183,14 @@ impl App {
             put_back::prepare(&places, &repository, &order, &cancel, |amount| {
                 progress.send(amount);
             })
+            .map(Box::new)
         })
         .map(|event| PutBackMessage::Prepared(event).into())
     }
 
     fn hear_prepared(
         &mut self,
-        event: Event<Amount, Result<Prepared, Unfinished>>,
+        event: Event<Amount, Result<Box<Prepared>, Unfinished>>,
     ) -> Task<Message> {
         let cancel = match &self.home.rescue {
             Rescue::Counting(cancel) | Rescue::Running(_, cancel) => cancel.clone(),
@@ -155,13 +200,13 @@ impl App {
             Event::Progress(amount) => self.home.rescue = Rescue::Running(amount, cancel),
             // The window is about to close, and nobody is there to answer.
             Event::Done(Ok(prepared)) if self.home.closing.is_some() => {
-                self.home.rescue = Rescue::Asking(Box::new(prepared));
+                self.home.rescue = Rescue::Asking(prepared);
                 return self.update_put_back(PutBackMessage::GiveUp);
             }
             Event::Done(Ok(prepared)) if prepared.conflicts.is_empty() => {
-                return self.carry_out(prepared);
+                return self.carry_out(*prepared);
             }
-            Event::Done(Ok(prepared)) => self.home.rescue = Rescue::Asking(Box::new(prepared)),
+            Event::Done(Ok(prepared)) => self.home.rescue = Rescue::Asking(prepared),
             Event::Done(Err(unfinished)) if unfinished.failure == Failure::Stopped => {
                 self.notice = Some(Notice::information(t("rescue_stopped")));
                 self.home.rescue = Rescue::Idle;
@@ -174,10 +219,26 @@ impl App {
         self.close_at_last()
     }
 
+    /// Reads both versions of a file. The old one is beside its place already.
+    fn compare_versions(&mut self, rank: usize) -> Task<Message> {
+        let Rescue::Asking(prepared) = &self.home.rescue else {
+            return Task::none();
+        };
+        let Some(one) = prepared.conflicts.get(rank) else {
+            return Task::none();
+        };
+        let (old, today) = (one.old_file().to_path_buf(), one.place.clone());
+        let look = Look::Loading;
+        self.home.comparison = Some(Comparison { rank, look });
+        background::once(move || preview::preview_here(&old, &today))
+            .map(move |result| PutBackMessage::Compared(rank, result).into())
+    }
+
     fn carry_out(&mut self, prepared: Prepared) -> Task<Message> {
         let Some(places) = self.places.clone() else {
             return Task::none();
         };
+        self.home.comparison = None;
         self.home.rescue = Rescue::Placing;
         self.notice = None;
         background::once(move || prepared.carry_out(&places))
@@ -195,7 +256,7 @@ impl App {
             }
             Ok(Step::Done(summary)) => {
                 self.home.ticks.clear();
-                self.home.can_undo = summary.can_undo;
+                self.home.undo = summary.undo;
                 self.notice = what_to_say(&summary);
                 self.home.rescue = Rescue::Placed(summary);
             }
@@ -208,12 +269,17 @@ impl App {
     }
 
     fn undo_put_back(&mut self) -> Task<Message> {
-        let places = self.places.clone().filter(|_| self.home.can_undo);
-        let Some(places) = places.filter(|_| !self.home.is_rescuing()) else {
+        // Right after it, or once the user said yes.
+        let is_meant = matches!(
+            self.home.rescue,
+            Rescue::Placed(_) | Rescue::Unsure(Doubt::Undo(_))
+        );
+        let places = self.places.clone().filter(|_| self.home.undo.is_some());
+        let Some(places) = places.filter(|_| is_meant) else {
             return Task::none();
         };
         self.home.rescue = Rescue::Placing;
-        self.home.can_undo = false;
+        self.home.undo = None;
         background::once(move || put_back::undo(&places))
             .map(|result| PutBackMessage::Undone(result).into())
     }
@@ -224,6 +290,7 @@ impl App {
             Ok(undone) => {
                 let what = count("put_undone", undone.files);
                 let left = (undone.refused > 0).then(|| count("put_undone_not", undone.refused));
+                let where_to = (undone.files > 0).then(|| t("put_undone_todo").to_string());
                 Notice {
                     mood: if left.is_some() {
                         Mood::Warning
@@ -234,7 +301,7 @@ impl App {
                         .is_none()
                         .then_some(())
                         .and(Notice::information(&what).until),
-                    todo: left,
+                    todo: left.or(where_to),
                     ..Notice::information(&what)
                 }
             }
@@ -262,9 +329,16 @@ fn what_to_say(summary: &Summary) -> Option<Notice> {
             ..Notice::warning(&count("put_failed", number))
         });
     }
-    (summary.without_bin > 0).then(|| Notice {
-        todo: Some(t("put_without_bin_todo").to_string()),
-        ..Notice::warning(t("put_without_bin"))
+    let why = match summary {
+        Summary {
+            without_bin: 1.., ..
+        } => "put_without_bin_todo",
+        Summary { protected: 1.., .. } => "put_protected_todo",
+        _ => return None,
+    };
+    Some(Notice {
+        todo: Some(t(why).to_string()),
+        ..Notice::warning(t("put_both_kept"))
     })
 }
 

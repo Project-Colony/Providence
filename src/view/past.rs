@@ -39,7 +39,7 @@ pub fn room_for_notice(
     fits.then_some((left, room))
 }
 
-/// The space above a notice.
+/// The space above a notice, and the least under the line about a day.
 const MARGIN: f32 = 6.0;
 
 /// The design ends the axis a little further than the button above it.
@@ -80,8 +80,10 @@ pub fn view<'a>(
     // Under the names of the days if there is room, or in their place.
     let (labels, below) = strip.labels_at();
     let line = day::line(app, look, room).map(|line| {
-        let has_room = below + 1.0 + day::height(look) <= height;
-        let top = if has_room { below + 1.0 } else { labels };
+        // The lines of a text stand a little apart already.
+        let close = below - look.px(2.0);
+        let has_room = close + day::height(look) + look.gap(MARGIN) <= height;
+        let top = if has_room { close } else { labels };
         (has_room, container(line).padding(Padding::ZERO.top(top)))
     });
     let has_labels = line.as_ref().is_none_or(|(has_room, _)| *has_room);

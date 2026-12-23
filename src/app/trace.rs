@@ -25,6 +25,9 @@ pub struct Trace {
     looks: HashMap<String, Look>,
     /// The folder that was open before.
     folder: Option<String>,
+    /// Stops the search for the versions.
+    finding: Option<Cancel>,
+    /// Stops the look at one of them.
     looking: Option<Cancel>,
 }
 
@@ -59,6 +62,8 @@ pub enum SeenContent {
         old: SeenPicture,
         today: Option<SeenPicture>,
     },
+    /// Where a link leads.
+    Link(String),
     Unknown,
 }
 
@@ -91,6 +96,7 @@ impl Trace {
             versions: Versions::Loading,
             looks: HashMap::new(),
             folder,
+            finding: None,
             looking: None,
         }
     }
@@ -136,8 +142,8 @@ impl Trace {
 
 impl Drop for Trace {
     fn drop(&mut self) {
-        if let Some(looking) = &self.looking {
-            looking.stop();
+        for work in [&self.finding, &self.looking].into_iter().flatten() {
+            work.stop();
         }
     }
 }
@@ -158,6 +164,7 @@ impl From<Preview> for Seen {
                     old: picture(old),
                     today: today.map(picture),
                 },
+                Content::Link(target) => SeenContent::Link(target),
                 Content::Unknown => SeenContent::Unknown,
             },
         }
@@ -193,6 +200,11 @@ impl App {
                 let Some(trace) = self.home.trace.as_mut().filter(|one| one.path == path) else {
                     return Task::none();
                 };
+                // Of a look at the same file that was closed since.
+                if matches!(result, Err(Failure::Stopped)) {
+                    return Task::none();
+                }
+                trace.finding = None;
                 trace.versions = match result {
                     Ok(versions) => Versions::Ready(versions),
                     Err(failure) => Versions::Failed(failure),
@@ -246,10 +258,12 @@ impl App {
         self.stop_asking();
         self.notice = None;
         let folder = self.home.folder.clone();
-        self.home.trace = Some(Trace::new(path.clone(), destination, folder));
+        let cancel = Cancel::default();
+        let mut trace = Trace::new(path.clone(), destination, folder);
+        trace.finding = Some(cancel.clone());
+        self.home.trace = Some(trace);
         let of = path.clone();
         background::once(move || {
-            let cancel = Cancel::default();
             let _reading = access.reading();
             let copies: Vec<&Snapshot> = copies.iter().collect();
             access.open(&cancel)?.versions(&of, &copies, &cancel)
@@ -304,11 +318,10 @@ impl App {
         trace.looking = Some(cancel.clone());
         trace.looks.insert(number.clone(), Look::Loading);
         let path = trace.path.clone();
-        let of = number.clone();
         background::once(move || {
             let _reading = access.reading();
             let repository = access.open(&cancel)?;
-            preview::preview(&repository, &of, &path, version.size, &cancel)
+            preview::preview(&repository, &path, &version, &cancel)
         })
         .map(move |result| TraceMessage::Seen(number.clone(), result).into())
     }

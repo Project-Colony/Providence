@@ -423,6 +423,7 @@ pub fn traced(seen: Seen) -> App {
         size,
         modified: Some(night(date(day))),
         changed: None,
+        link: None,
         copies: copies.map(|copy| format!("copy{copy}")).collect(),
         is_deleted: false,
     };

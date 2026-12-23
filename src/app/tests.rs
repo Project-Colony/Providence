@@ -560,6 +560,7 @@ fn a_notice_hides_neither_the_folders_nor_the_date() {
                 app.notice = Some(Notice {
                     todo: Some("Close what is open on it, then eject it.".into()),
                     until: None,
+                    left_out: Vec::new(),
                     ..Notice::information("A long word about the disk")
                 });
                 let mut driver = Driver::new(app, Size::new(width, height));
@@ -742,7 +743,7 @@ fn a_task_that_could_not_run_answers_whoever_asked() {
         };
         let (waits, notice) = after(Some(Failure::KeyringLocked), false);
         let notice = notice.unwrap();
-        assert!(!waits && notice.what.starts_with("Blue\u{a0}: "));
+        assert!(!waits && notice.what.starts_with("Blue: "));
         assert_eq!(notice.todo.unwrap(), "Unlock it, then try again.");
         assert_eq!(notice.until, None);
         let stopped = after(Some(Failure::Stopped), false).1.unwrap();
@@ -1142,6 +1143,114 @@ fn the_question_is_answered_with_the_keyboard() {
     });
 }
 
+/// Files that were put back must not go because of a key that was meant for something
+/// else, days later.
+#[test]
+fn only_what_is_on_the_screen_is_undone_by_a_key() {
+    use crate::engine::put_back::{Last, Summary};
+    with_globals(|| {
+        let folder = tempfile::tempdir().unwrap();
+        let app = |search: bool, placed: bool| {
+            let mut app = if search {
+                sample::searched("rapport")
+            } else {
+                of_the_design()
+            };
+            app.places = Some(Places::inside(folder.path().into()));
+            app.home.ticks.clear();
+            app.home.undo = Some(Last {
+                files: 13,
+                at: "2026-12-03T10:00:00Z".parse().ok(),
+            });
+            if placed {
+                app.home.rescue = rescue::Rescue::Placed(Summary::default());
+            }
+            Driver::new(app, DESIGN)
+        };
+        let is_undone = |driver: &Driver| driver.app.home.undo.is_none();
+
+        let mut later = app(false, false);
+        ctrl(&mut later, "z");
+        assert!(!is_undone(&later), "days later");
+        let mut searching = app(true, true);
+        ctrl(&mut searching, "z");
+        assert!(
+            !is_undone(&searching),
+            "it is about the word that was typed"
+        );
+        let mut elsewhere = app(false, true);
+        ctrl(&mut elsewhere, ",");
+        ctrl(&mut elsewhere, "z");
+        assert!(!is_undone(&elsewhere), "Preferences are in front");
+        let mut now = app(false, true);
+        ctrl(&mut now, "z");
+        assert!(is_undone(&now));
+
+        later.click_on("Undo the last files put back");
+        assert!(later.find("Take 13 files away").is_some());
+        assert!(later.find("What was put back on 3 December").is_some());
+        assert!(!is_undone(&later), "not without an answer");
+        ctrl(&mut later, "z");
+        later.key(Named::Escape);
+        assert!(!is_undone(&later) && later.find("Take 13").is_none());
+        later.click_on("Undo the last files put back");
+        later.click_on("Take 13 files away");
+        assert!(is_undone(&later));
+    });
+}
+
+#[test]
+fn a_folder_of_a_day_stands_for_the_files_it_shows() {
+    with_globals(|| {
+        let mut app = of_the_design();
+        app.home.ticks.clear();
+        sample::know_the_day(&mut app);
+        let mut driver = Driver::new(app, DESIGN);
+        driver.click_on("7 files added");
+        driver.click_on("Projets");
+        assert!(driver.find("Restore 4 files").is_some());
+        driver.send(HomeMessage::GoTo(Some("/home/ada/Projets".into())));
+        driver.click_on("site");
+        // Unticked in a ticked folder: its neighbours stay.
+        let wanted = |driver: &Driver| {
+            let paths = driver.app.wanted().into_iter();
+            let name = |path: String| path.trim_start_matches("/home/ada/Projets/").to_string();
+            paths.map(name).collect::<Vec<_>>()
+        };
+        assert_eq!(wanted(&driver), ["notes de réunion.md", "vm.qcow2"]);
+        driver.click_on("vm.qcow2");
+        driver.click_on("notes de réunion.md");
+        driver.click_on("site");
+        assert_eq!(wanted(&driver), ["site/index.html", "site/public/film.mp4"]);
+        assert!(driver.find("Restore 2 files").is_some());
+    });
+}
+
+#[test]
+fn a_word_keeps_its_first_letter() {
+    with_globals(|| {
+        let text = |driver: &Driver| driver.app.home.search.as_ref().map(|one| one.text.clone());
+        let mut app = of_the_design();
+        sample::open_folder(&mut app);
+        app.home.ticks.clear();
+        let mut driver = Driver::new(app, DESIGN);
+        driver.click_on("LICENSE");
+        for letter in ["h", "t", "m", "l"] {
+            type_letter(&mut driver, letter);
+        }
+        assert_eq!(text(&driver).as_deref(), Some("html"));
+
+        // A word after a result is a new one, and not the end of the last one.
+        let mut driver = Driver::new(sample::searched("rapport"), DESIGN);
+        driver.click_on("rapport.odt");
+        assert!(driver.find("/home/ada/Documents/rapport.odt").is_some());
+        type_letter(&mut driver, "b");
+        assert_eq!(text(&driver).as_deref(), Some("b"));
+        type_letter(&mut driver, "u");
+        assert_eq!(text(&driver).as_deref(), Some("bu"));
+    });
+}
+
 /// From an empty computer to files taken back, with the real restic.
 #[cfg(target_os = "linux")]
 mod with_restic {
@@ -1334,13 +1443,18 @@ mod with_restic {
             let read = |name: &str| fs::read_to_string(files.join(name)).unwrap();
             write("dear.txt", "dear reader\nfirst line\n");
             write("old/lost.txt", "do not lose me");
+            write("old/kept.txt", "kept");
+            fs::create_dir(files.join("new")).unwrap();
+            write("new/first.txt", "1");
             let (places, _) = set_up(&root);
             copy(&places);
             write("dear.txt", "dear reader\nsecond line, longer\n");
             fs::remove_file(files.join("old/lost.txt")).unwrap();
             write("film.mkv", &"x".repeat(5000));
+            write("new/second.txt", "2");
             copy(&places);
             write("dear.txt", "today");
+            write("old/kept.txt", "worked on today");
 
             let app = App {
                 places: Some(places.clone()),
@@ -1351,29 +1465,43 @@ mod with_restic {
 
             // What the last copy changed.
             driver.send(DayMessage::Ask);
-            assert!(driver.find("1 file added").is_some());
+            assert!(driver.find("2 files added").is_some());
             driver.click_on("1 removed");
             driver.click_on("Letters");
             driver.click_on("Letters");
+            // The folder stands for the one file its card shows: no question about the
+            // other one, which is not the same today.
             driver.click_on("old");
-            driver.click_on("old");
-            driver.click_on("lost.txt");
             driver.click_on("in its place");
             driver.click_on("Restore 1 file");
             assert!(driver.find("1 file back in its place").is_some());
             assert_eq!(read("old/lost.txt"), "do not lose me");
+            assert_eq!(read("old/kept.txt"), "worked on today");
             ctrl(&mut driver, "z");
             assert!(!files.join("old/lost.txt").exists());
             assert!(driver.find("1 file is as it was before").is_some());
+            let bin = places.bin().join("files");
+            let lost = fs::read_to_string(bin.join("lost.txt")).unwrap();
+            assert_eq!(lost, "do not lose me", "the copies may be gone by now");
+
+            // A whole folder is another matter than the file of this day.
+            let rules = || Settings::load(&places).unwrap().exclusions;
+            driver.click_on("2 files added");
+            driver.click_on("Letters");
+            driver.click_on("Letters");
+            driver.click_on("new");
+            driver.click_on("Leave out from now on");
+            assert!(driver.find("The whole folder new (2 files)").is_some());
+            assert!(rules().is_empty(), "not without an answer");
+            driver.click_on("Stop copying");
+            assert!(rules()[0].covers(&files.join("new")));
+            driver.click_on("Undo");
+            assert!(rules().is_empty());
 
             // The large film leaves the copies to come.
-            driver.click_on("1 file added");
-            driver.click_on("Letters");
-            driver.click_on("Letters");
             driver.click_on("film.mkv");
             driver.click_on("Leave out from now on");
-            let rules = Settings::load(&places).unwrap().exclusions;
-            assert!(rules[0].covers(&files.join("film.mkv")));
+            assert!(rules()[0].covers(&files.join("film.mkv")));
             driver.send(DayMessage::Close);
 
             // The search finds the lost file, and its versions follow.
@@ -1404,6 +1532,11 @@ mod with_restic {
             driver.click_on("Restore 1 file");
             assert!(driver.find("1 file is not the same today").is_some());
             assert_eq!(read("dear.txt"), "today", "nothing before the answer");
+            driver.click_on("Compare");
+            assert!(driver.find("first line").is_some());
+            assert!(driver.find("today").is_some());
+            driver.key(Named::Escape);
+            assert!(driver.find("1 file is not the same today").is_some());
             driver.click_on("Replace");
             driver.click_on("Continue");
             assert_eq!(read("dear.txt"), "dear reader\nfirst line\n");
@@ -1411,7 +1544,8 @@ mod with_restic {
             assert_eq!(fs::read_to_string(&bin).unwrap(), "today");
             driver.click_on("Undo");
             assert_eq!(read("dear.txt"), "today");
-            assert!(!bin.exists());
+            let notes = fs::read_dir(places.bin().join("info")).unwrap();
+            assert_eq!(notes.count(), 2, "lost.txt, and the old dear.txt");
 
             // Giving up leaves no trace.
             driver.send(TraceMessage::Close);

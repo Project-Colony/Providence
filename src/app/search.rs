@@ -88,6 +88,10 @@ impl App {
                 self.forget_rescue();
                 self.home.limit = super::home::PAGE;
                 let search = self.home.search.get_or_insert_default();
+                // The word that led to a result is over. A new one begins.
+                if !text.is_empty() && search.chosen.take().is_some() {
+                    search.text.clear();
+                }
                 search.text.push_str(&text);
                 let field = operation::focus(FIELD).chain(operation::move_cursor_to_end(FIELD));
                 Task::batch([closed, field, self.look_for()])

@@ -160,7 +160,7 @@ pub fn for_room(destination: &Destination, days: Option<u32>) -> Option<Notice> 
             t_with("notice_no_room", &vars)
         } else {
             let left = wording::amount::count("notice_room", u64::from(days));
-            format!("{}\u{a0}: {left}", destination.name)
+            wording::about(&destination.name, &left)
         },
         body: t("notice_room_todo").to_string(),
         urgent: false,

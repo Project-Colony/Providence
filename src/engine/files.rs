@@ -30,17 +30,21 @@ pub fn read<T: DeserializeOwned + Default>(path: &Path) -> Result<T, Failure> {
 /// goes to a temporary file in the same folder, reaches the disk, then
 /// replaces the old file in one rename.
 pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
-    write(path, value, true)
+    write(path, &serde_json::to_vec_pretty(value)?, true)
+}
+
+/// [`save`] without the spaces, for a file that may name a hundred thousand others.
+pub fn save_compact<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+    write(path, &serde_json::to_vec(value)?, true)
 }
 
 /// [`save`] without waiting for the disk, for a file that is worth nothing
 /// after a power cut and is written several times a minute.
 pub fn save_volatile<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
-    write(path, value, false)
+    write(path, &serde_json::to_vec_pretty(value)?, false)
 }
 
-fn write<T: Serialize>(path: &Path, value: &T, sync: bool) -> io::Result<()> {
-    let json = serde_json::to_vec_pretty(value)?;
+fn write(path: &Path, json: &[u8], sync: bool) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
@@ -49,7 +53,7 @@ fn write<T: Serialize>(path: &Path, value: &T, sync: bool) -> io::Result<()> {
     let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
     let written = (|| {
         let mut file = private_file(&temporary)?;
-        file.write_all(&json)?;
+        file.write_all(json)?;
         if sync {
             file.sync_all()?;
         }
@@ -150,6 +154,24 @@ pub fn open_private(options: &mut fs::OpenOptions, path: &Path) -> io::Result<fs
     options.open(path)
 }
 
+/// Opens a plain file to read it. Anything else is an error, and at once: opening a
+/// named pipe would wait for someone at its other end.
+pub fn open_plain(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        let flags = rustix::fs::OFlags::NONBLOCK.bits();
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, flags.cast_signed());
+    }
+    let file = options.open(path)?;
+    if file.metadata()?.is_file() {
+        Ok(file)
+    } else {
+        Err(io::ErrorKind::InvalidInput.into())
+    }
+}
+
 /// Creates one folder that other users cannot open. An error if it exists.
 pub fn create_private_folder(path: &Path) -> io::Result<()> {
     #[cfg_attr(not(unix), expect(unused_mut))]
@@ -219,6 +241,50 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
     fs::rename(from, to)
+}
+
+/// [`rename_new`], for folders that forbid writing too: going to another folder is a
+/// change to them.
+pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
+    match rename_new(from, to) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            let there = fs::symlink_metadata(from)?;
+            if !there.is_dir() {
+                return Err(error);
+            }
+            allow(from)?;
+            let moved = rename_new(from, to);
+            fs::set_permissions(if moved.is_ok() { to } else { from }, there.permissions())?;
+            moved
+        }
+        moved => moved,
+    }
+}
+
+/// Lets this user do everything in a folder.
+#[cfg(unix)]
+pub fn allow(folder: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = fs::metadata(folder)?.permissions().mode();
+    fs::set_permissions(folder, fs::Permissions::from_mode(mode | 0o700))
+}
+
+#[cfg(not(unix))]
+pub fn allow(_folder: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// Can this user make something new in a folder?
+#[cfg(unix)]
+pub fn may_write_in(folder: &Path) -> bool {
+    use rustix::fs::{Access, access};
+    access(folder, Access::WRITE_OK | Access::EXEC_OK).is_ok()
+}
+
+/// The rights of Windows are not that simple: trying is the only way to know.
+#[cfg(not(unix))]
+pub fn may_write_in(_folder: &Path) -> bool {
+    true
 }
 
 /// Puts each of two files, folders or links in the place of the other, in one step:
@@ -306,6 +372,20 @@ mod tests {
             let json = serde_json::to_string(&path).unwrap();
             assert_eq!(serde_json::from_str::<ExactPath>(&json).unwrap(), path);
         }
+    }
+
+    #[test]
+    fn a_named_pipe_is_not_waited_for() {
+        let root = tempfile::tempdir().unwrap();
+        let pipe = root.path().join("notes.txt");
+        // Without anyone at its other end, a plain `open` never returns.
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        assert!(open_plain(&pipe).is_err());
+        assert!(open_plain(root.path()).is_err(), "a folder");
+        fs::write(root.path().join("file"), "x").unwrap();
+        symlink("file", root.path().join("link")).unwrap();
+        assert!(open_plain(&root.path().join("link")).is_ok());
     }
 
     #[test]

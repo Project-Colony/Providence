@@ -228,6 +228,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Each day with a copy will have its bar here.",
     ),
     ("day_note", "{day}: {what}"),
+    ("about", "{name}: {what}"),
     ("day_failed", "no copy, it failed"),
     // The facts behind the banner
     ("fact_copy", "Last copy"),
@@ -1362,7 +1363,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "left_out_later_one",
-        "{n} item left out of the copies to come",
+        "{name} is left out of the copies to come",
     ),
     (
         "left_out_later_many",
@@ -1372,6 +1373,20 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "left_out_later_todo",
         "You find it again on the card \"Not in the copy\".",
     ),
+    (
+        "leave_whole_one",
+        "The whole folder {name} ({files}) will no longer be copied, the files that are not shown here included.",
+    ),
+    (
+        "leave_whole_many",
+        "{n} whole folders ({files}) will no longer be copied, the files that are not shown here included.",
+    ),
+    ("leave_whole_counts", "counting the files"),
+    ("leave_whole_unknown", "number of files unknown"),
+    ("leave_whole_go", "Stop copying"),
+    ("leave_whole_no", "Keep copying"),
+    ("take_in_again", "Undo"),
+    ("taken_in_again", "It is no longer left out"),
     // One file through time
     ("trace_open", "Its versions"),
     ("trace_title", "{name}, {versions}"),
@@ -1407,6 +1422,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "look_unknown",
         "There is no preview for this kind of file, or it is too large.",
     ),
+    ("look_link", "A link to {target}. It holds nothing itself."),
     ("look_old", "this version, {width} × {height}"),
     ("look_today", "today, {width} × {height}"),
     // The search over all dates
@@ -1483,16 +1499,28 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("put_skipped_many", "{n} left as they are"),
     ("put_undo", "Undo"),
     ("put_undo_last", "Undo the last files put back"),
+    ("put_take_away_one", "Take {n} file away"),
+    ("put_take_away_many", "Take {n} files away"),
+    (
+        "put_undo_sure",
+        "What was put back {when} goes to the bin. What it had replaced comes back.",
+    ),
+    (
+        "put_undo_sure_undated",
+        "What was put back goes to the bin. What it had replaced comes back.",
+    ),
+    ("never_mind", "Change nothing"),
     ("put_undone_one", "{n} file is as it was before"),
     ("put_undone_many", "{n} files are as they were before"),
     (
         "put_undone_not_one",
-        "{n} file changed since, or left the bin. It stays as it is.",
+        "{n} file changed since, or the bin does not have it. It stays as it is.",
     ),
     (
         "put_undone_not_many",
-        "{n} files changed since, or left the bin. They stay as they are.",
+        "{n} files changed since, or the bin does not have them. They stay as they are.",
     ),
+    ("put_undone_todo", "What had come back is in the bin."),
     ("put_given_up", "Nothing was put back."),
     (
         "put_changed_meanwhile",
@@ -1511,10 +1539,14 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "put_failed_todo",
         "It is still in the copies. Restore it in a new folder.",
     ),
-    ("put_without_bin", "Both versions were kept"),
+    ("put_both_kept", "Both versions were kept"),
     (
         "put_without_bin_todo",
         "This disk has no bin for the files of today, so nothing was replaced.",
+    ),
+    (
+        "put_protected_todo",
+        "What is there today is protected against writing, so nothing was replaced.",
     ),
     ("put_ask_one", "{n} file is not the same today"),
     ("put_ask_many", "{n} files are not the same today"),
@@ -1522,11 +1554,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("put_ask_again_many", "{n} files changed in the meantime"),
     (
         "put_ask_what",
-        "Nothing has been touched yet. Kept beside, the old version gets the date of its copy in its name. Replaced, the file of today goes to the bin.",
+        "Nothing has been touched yet. Keep both: the old version is put beside, with its date in the name. Replace: the file of today goes to the bin.",
     ),
     (
         "put_ask_what_no_bin",
-        "Nothing has been touched yet. Kept beside, the old version gets the date of its copy in its name.",
+        "Nothing has been touched yet. Keep both: the old version is put beside, with its date in the name.",
     ),
     ("put_for_all", "For all of them:"),
     ("put_keep_both", "Keep both"),
@@ -1545,6 +1577,13 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("put_nothing", "Put nothing back"),
     ("put_old", "In the copy"),
     ("put_today", "Today"),
+    ("put_compare", "Compare"),
+    (
+        "put_compare_what",
+        "See what differs between the two versions.",
+    ),
+    ("put_back_to_all", "Back to the others"),
+    ("put_back_to_one", "Back"),
     // providence show
     ("show_nowhere", "No copy has {name}"),
     (
