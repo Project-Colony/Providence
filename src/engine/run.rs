@@ -33,7 +33,7 @@ use super::upheaval::{self, Differences};
 use super::uptime::Awake;
 use super::volume::{Devices, Standing, Volume};
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, ZonedDateTime};
+use jiff::{Timestamp, ToSpan, ZonedDateTime};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -312,6 +312,9 @@ fn note_cut_short(places: &Places, history: &mut History) -> io::Result<()> {
     Ok(())
 }
 
+/// The last look at each repository, by destination, and what one of them holds now.
+type Looks = (BTreeMap<String, Presence>, Vec<Snapshot>);
+
 struct OnePass<'a> {
     places: &'a Places,
     settings: &'a Settings,
@@ -351,7 +354,9 @@ impl OnePass<'_> {
         if !must_copy && !must_check && !must_clean {
             // A search that is not ready is no reason to mount a disk.
             if !waits && destination.address.is_there() {
-                self.list_names(destination, &mut None);
+                let mut repository = None;
+                self.settle(destination, &mut repository);
+                self.list_names(destination, &mut repository);
             }
             self.let_go(destination);
             return;
@@ -424,49 +429,78 @@ impl OnePass<'_> {
 
     /// Did the user agree to let copies go, and is it time?
     fn must_clean(&self, destination: &str, now: &ZonedDateTime) -> bool {
+        // Nothing is listed yet.
+        let seen = (presence::of_all(self.places, self.settings), Vec::new());
         Agreed::load(self.places, destination).is_some_and(|agreed| {
             agreed.is_due(destination, self.history, now)
-                && matches!(
-                    self.obstacle(destination, &[]),
-                    None | Some(Obstacle::CheckIsOld)
-                )
+                && self.obstacle(destination, &seen).is_none()
         })
     }
 
-    fn obstacle(&self, destination: &str, listed: &[Snapshot]) -> Option<Obstacle> {
+    /// Why no copy may go, but for a check that is too old: one comes before anything is
+    /// removed.
+    fn obstacle(&self, destination: &str, (looks, listed): &Looks) -> Option<Obstacle> {
         let now = ZonedDateTime::now();
-        let looks = presence::of_all(self.places, self.settings);
-        let known = self.still_there(destination);
-        let all = DestinationStatus::all(self.settings, self.history, &looks, &now);
+        let known = presence::still_there(self.history, looks);
+        let all = DestinationStatus::all(self.settings, self.history, looks, &now);
         let one = all.iter().find(|one| one.destination.id == destination)?;
-        cleaning::obstacle(one, &known, listed, self.heartbeat.last_pass, &now)
+        let why = cleaning::obstacle(one, &known, listed, self.heartbeat.last_pass, &now);
+        why.filter(|why| *why != Obstacle::CheckIsOld)
+    }
+
+    /// Lists the copies of a repository afresh, before anything goes. What the last look
+    /// saw may be a day old, and what a lost copy held would be destroyed for good.
+    fn survey(
+        &mut self,
+        destination: &Destination,
+        repository: &Repository,
+        cancel: &Cancel,
+    ) -> Result<Looks, Failure> {
+        let seen = self.look(destination, repository, cancel)?;
+        match self.obstacle(&destination.id, &seen) {
+            Some(why) => Err(Failure::NoneMayGo { why }),
+            None => Ok(seen),
+        }
     }
 
     /// Removes the copies the user agreed to, between two checks. The first one says
     /// that the copies that stay are good, the second that they still are.
     fn make_room(&mut self, reached: &Reached, repository: &mut Option<Repository>) {
-        let id = &reached.destination.id;
+        /// A check this recent, in hours, says as much as a new one. Whatever puts the
+        /// work off would otherwise have a part of the disk read again every hour.
+        const RECENT: i64 = 24;
+        let (id, now) = (&reached.destination.id, ZonedDateTime::now());
         // It may have been answered or withdrawn during the copy.
-        if !self.must_clean(id, &ZonedDateTime::now()) {
+        if !self.must_clean(id, &now) {
             return;
         }
-        let is_done = |pass: &Self, task| {
-            let last = pass.history.last(id, task);
-            last.is_some_and(|last| last.outcome.is_success())
-        };
-        self.attempt(reached, Task::ReadCheck, repository);
-        if !is_done(self, Task::ReadCheck) {
-            return;
+        let last = |pass: &Self, task| pass.history.last(id, task).cloned();
+        let is_done = |last: &Entry| last.outcome.is_success();
+        // Before the check, which takes long.
+        let surveyed = self.work(reached, Task::Cleaning, repository, |pass, open, _| {
+            pass.survey(&reached.destination, open, pass.cancel)
+                .map(drop)
+        });
+        if let Err(failure) = surveyed {
+            self.note(
+                id,
+                Task::Cleaning,
+                now.timestamp(),
+                Outcome::Failed(failure),
+            );
+            return self.tell_no_room_made(reached);
+        }
+        let is_recent = |last: &Entry| last.ended > now.saturating_sub(RECENT.hours()).timestamp();
+        let checked = last(self, Task::ReadCheck).filter(is_done);
+        if !checked.is_some_and(|last| is_recent(&last)) {
+            self.attempt(reached, Task::ReadCheck, repository);
+            if !last(self, Task::ReadCheck).is_some_and(|last| is_done(&last)) {
+                return;
+            }
         }
         self.attempt(reached, Task::Cleaning, repository);
-        if !is_done(self, Task::Cleaning) {
-            let last = self.history.last(id, Task::Cleaning);
-            let notice = last
-                .and_then(|last| notice::for_room_not_made(&reached.destination, &last.outcome));
-            if let Some(notice) = notice {
-                self.tell(&notice);
-            }
-            return;
+        if !last(self, Task::Cleaning).is_some_and(|last| is_done(&last)) {
+            return self.tell_no_room_made(reached);
         }
         self.attempt(reached, Task::ReadCheck, repository);
         // There may be room now for the copy that had none.
@@ -479,6 +513,39 @@ impl OnePass<'_> {
         });
         if had_no_room {
             self.attempt(reached, Task::Copy, repository);
+        }
+    }
+
+    fn tell_no_room_made(&self, reached: &Reached) {
+        let all = self.history.of(&reached.destination.id);
+        let mut tries = all.filter(|entry| entry.task == Task::Cleaning);
+        let (last, before) = (tries.next(), tries.next());
+        let notice =
+            last.and_then(|last| notice::for_room_not_made(&reached.destination, last, before));
+        if let Some(notice) = notice {
+            self.tell(&notice);
+        }
+    }
+
+    /// Looks for the copies that were about to go when a pass was killed, if the user
+    /// changed their mind since. Those that are still there are ordinary copies again:
+    /// should one disappear later, it was not Providence.
+    fn settle(&mut self, destination: &Destination, repository: &mut Option<Repository>) {
+        let id = &destination.id;
+        if !self.still_there(id).has_doomed(id) || Agreed::load(self.places, id).is_some() {
+            return;
+        }
+        let open = match repository.take() {
+            Some(open) => Ok(open),
+            None => open(self.places, self.settings, destination, self.cancel),
+        };
+        let looked = open.and_then(|open| {
+            let looked = self.look(destination, &open, self.cancel);
+            *repository = Some(open);
+            looked
+        });
+        if let Err(failure) = looked {
+            tracing::warn!("cannot look for the copies that were to go: {failure:?}");
         }
     }
 
@@ -704,10 +771,27 @@ impl OnePass<'_> {
 
     /// Runs one task and writes its result down, whatever it is.
     fn attempt(&mut self, reached: &Reached, task: Task, open_repository: &mut Option<Repository>) {
+        let started = Timestamp::now();
+        let result = self.work(reached, task, open_repository, |pass, open, reporter| {
+            pass.perform(&reached.destination, task, started, open, reporter)
+        });
+        let outcome = result.unwrap_or_else(Outcome::Failed);
+        self.note(&reached.destination.id, task, started, outcome);
+    }
+
+    /// Does something with a repository, opened first if nobody has, while the window
+    /// shows this task.
+    fn work<T>(
+        &mut self,
+        reached: &Reached,
+        task: Task,
+        open_repository: &mut Option<Repository>,
+        work: impl FnOnce(&mut Self, &Repository, &mut Reporter<'_>) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
         let destination = &reached.destination;
         let was_there = reached.is_there();
-        let started = Timestamp::now();
-        let mut reporter = Reporter::start(self.places, &destination.id, Some(task), started);
+        let now = Timestamp::now();
+        let mut reporter = Reporter::start(self.places, &destination.id, Some(task), now);
         tracing::info!("{task:?} on {} starts", destination.address);
 
         let result = match open_repository.take() {
@@ -715,7 +799,7 @@ impl OnePass<'_> {
             None => open(self.places, self.settings, destination, self.cancel),
         }
         .and_then(|open| {
-            let result = self.perform(destination, task, started, &open, &mut reporter);
+            let result = work(self, &open, &mut reporter);
             *open_repository = Some(open);
             result
         })
@@ -736,20 +820,28 @@ impl OnePass<'_> {
             Ok(_) => tracing::info!("{task:?} done"),
             Err(failure) => tracing::warn!("{task:?} failed: {failure:?}"),
         }
+        reporter.finish();
+        result
+    }
 
+    /// Writes down how a task ended.
+    fn note(&mut self, destination: &str, task: Task, started: Timestamp, outcome: Outcome) {
         self.history.add(Entry {
-            destination: destination.id.clone(),
+            destination: destination.to_string(),
             task,
             started,
             ended: Timestamp::now(),
-            outcome: result.unwrap_or_else(Outcome::Failed),
+            outcome,
             attempts: 1,
         });
+        self.save_history();
+    }
+
+    fn save_history(&mut self) {
         if let Err(error) = self.history.save(self.places) {
             tracing::warn!("cannot save the history: {error}");
             *self.unsaved = Some(of_this_computer(error));
         }
-        reporter.finish();
     }
 
     fn perform(
@@ -811,7 +903,7 @@ impl OnePass<'_> {
                     (copied, _) => copied?,
                 };
                 self.compare(&destination.id, repository, &sources, &mut copy, started);
-                self.look(destination, repository);
+                self.look_again(destination, repository);
                 Ok(Outcome::Copied(copy))
             }
             Task::RestoreTest => {
@@ -830,9 +922,9 @@ impl OnePass<'_> {
                 Ok(Outcome::Checked { part })
             }
             Task::Cleaning => {
-                let cleaned = self.clean(destination, started, repository);
-                // Whatever happened, the list is another one now.
-                self.look(destination, repository);
+                let cleaned = self.clean(destination, repository);
+                // There is more room now.
+                self.look_again(destination, repository);
                 cleaned
             }
         }
@@ -843,7 +935,6 @@ impl OnePass<'_> {
     fn clean(
         &mut self,
         destination: &Destination,
-        started: Timestamp,
         repository: &Repository,
     ) -> Result<Outcome, Failure> {
         const PATIENCE: Duration = Duration::from_secs(20);
@@ -855,8 +946,8 @@ impl OnePass<'_> {
         // All of it as late as possible: the user may have kept a day, or changed their
         // mind. Another program may have removed copies.
         let kept = Settings::load(self.places)?.kept_days;
-        let listed = repository.snapshots(self.cancel)?;
-        let known = self.still_there(id);
+        let (looks, listed) = self.survey(destination, repository, self.cancel)?;
+        let known = presence::still_there(self.history, &looks);
         let zone = TimeZone::system();
         let facts = Facts {
             history: &known,
@@ -864,15 +955,9 @@ impl OnePass<'_> {
             kept: &kept,
             zone: &zone,
         };
-        if let Some(obstacle) = self.obstacle(id, &listed) {
-            tracing::warn!("no copy may go: {obstacle:?}");
-            return Err(Failure::Stopped);
-        }
-        let thinned = match cleaning::host(&listed, &facts) {
-            Some(host) => repository.thin(host, self.cancel)?,
-            None => return Err(Failure::NothingToCopy),
-        };
-        let mut agreed = Agreed::load(self.places, id).ok_or(Failure::Stopped)?;
+        let host = cleaning::host(&listed, &facts).ok_or(Failure::NothingWouldStay)?;
+        let thinned = repository.thin(host, self.cancel)?;
+        let agreed = Agreed::load(self.places, id).ok_or(Failure::Stopped)?;
         let going = agreed.among(cleaning::going(&listed, &thinned, &facts));
         // restic has no such net for copies that are named one by one.
         let (_, newest) = known.last_copy(id).ok_or(Failure::NothingWouldStay)?;
@@ -881,25 +966,20 @@ impl OnePass<'_> {
             return Err(Failure::NothingWouldStay);
         }
 
-        agreed.started = Some(started);
-        agreed.save(self.places, id).map_err(of_this_computer)?;
+        let is_tight = repository
+            .space(self.cancel)?
+            .is_some_and(|space| space.usable() == 0);
         let leaving = listed.iter().filter(|one| going.contains(&one.id));
         self.history.mark_removed(id, leaving, true);
         self.history.save(self.places).map_err(of_this_computer)?;
 
-        let is_tight = repository
-            .space(self.cancel)?
-            .is_some_and(|space| space.usable() == 0);
-        let freed = repository
-            .forget(&going, self.cancel)
-            .and_then(|()| repository.prune(is_tight, self.cancel));
-        // A copy that is still there was not removed, and must be missed if it disappears
-        // later.
-        let left = repository.snapshots(&Cancel::default());
-        if let Ok(left) = &left {
-            self.history.mark_removed(id, left, false);
-        }
-        let (bytes, left) = (freed?, left?);
+        let forgotten = repository.forget(&going, self.cancel);
+        // Once more, whatever stopped this: the list tells how far it came. And the data of
+        // a copy that was lost meanwhile would go with the rest.
+        let surveyed = self.survey(destination, repository, &Cancel::default());
+        forgotten?;
+        let (_, left) = surveyed?;
+        let bytes = repository.prune(is_tight, self.cancel)?;
         Agreed::remove(self.places, id).map_err(of_this_computer)?;
         let is_left = |one: &&Leaving| left.iter().any(|copy| copy.is(&one.snapshot));
         let still_there = agreed.copies.iter().filter(is_left).count();
@@ -993,30 +1073,41 @@ impl OnePass<'_> {
         accepted.any(|at| last.is_some_and(|last| *at >= last))
     }
 
-    /// Compares the history with what the repository lists. The copy is made
-    /// whatever comes out of it.
-    fn look(&self, destination: &Destination, repository: &Repository) {
+    /// Compares the history with what the repository lists, and writes down what is
+    /// missing. The last look at each repository comes back, this one included, with the
+    /// list.
+    fn look(
+        &mut self,
+        destination: &Destination,
+        repository: &Repository,
+        cancel: &Cancel,
+    ) -> Result<Looks, Failure> {
         let id = &destination.id;
-        let looked = repository.snapshots(self.cancel).map(|snapshots| {
-            let before = Presence::load(self.places, id);
-            let now = Timestamp::now();
-            // Without an answer, what was known stays.
-            let known = before.as_ref().and_then(|before| before.space);
-            let space = repository.space(self.cancel).unwrap_or(known);
-            Presence {
-                space,
-                ..Presence::take(self.history, id, &snapshots, before.as_ref(), now)
-            }
-        });
-        let saved = match looked {
-            Ok(look) => look.save(self.places, id),
-            Err(failure) => {
-                tracing::warn!("cannot list the copies: {failure:?}");
-                return;
-            }
+        let listed = repository.snapshots(cancel)?;
+        // A copy that is there was not removed, whatever was about to happen to it. It must
+        // be missed if it disappears later.
+        if self.history.mark_removed(id, &listed, false) {
+            self.save_history();
+        }
+        let mut looks = presence::of_all(self.places, self.settings);
+        let before = looks.get(id);
+        // Without an answer, what was known stays.
+        let known = before.and_then(|before| before.space);
+        let look = Presence {
+            space: repository.space(cancel).unwrap_or(known),
+            ..Presence::take(self.history, id, &listed, before, Timestamp::now())
         };
-        if let Err(error) = saved {
+        if let Err(error) = look.save(self.places, id) {
             tracing::warn!("cannot save the last look at the copies: {error}");
+        }
+        looks.insert(id.clone(), look);
+        Ok((looks, listed))
+    }
+
+    /// [`Self::look`] after some work, which is done whatever comes out of it.
+    fn look_again(&mut self, destination: &Destination, repository: &Repository) {
+        if let Err(failure) = self.look(destination, repository, self.cancel) {
+            tracing::warn!("cannot list the copies: {failure:?}");
         }
     }
 

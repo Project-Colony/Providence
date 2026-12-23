@@ -2,7 +2,7 @@
 //! with 64 days of copies.
 
 use super::App;
-use super::cleaning::{Cleaning, Found, Room};
+use super::cleaning::{Cleaning, CleaningMessage, Found, Room};
 use super::day::{Answer, Changes};
 use super::home::Listing;
 use super::search::{self, Hit};
@@ -625,13 +625,18 @@ pub fn old_copies(room: Room) -> App {
     let checked = Outcome::Checked { part: 3 };
     history.add(entry("games", Task::ReadCheck, night(last), checked));
     let mut app = app(status(settings(), history));
-    app.home.set_listed("games", listed.clone());
-    app.home.cleaning = Some(Cleaning::sample(
-        "games",
-        Some(Found { listed, thinned }),
-        room,
-    ));
-    let _ = app.refresh_past();
-    let _ = app.work_out();
+    app.home.cleaning = Some(Cleaning::sample("games", None, Room::Asking));
+    // As when the disk answers.
+    let seen = Box::new(app.status().unwrap().clone());
+    let found = Found { listed, thinned };
+    let _ = app.update_cleaning(CleaningMessage::Found(Ok((found, seen))));
+    let numbers = app.home.cleaning.iter().flat_map(|one| &one.going);
+    let numbers = numbers.map(|one| one.id.clone()).collect();
+    let weighed = match room {
+        Room::Asking => return app,
+        Room::Known(bytes) => Ok(bytes),
+        Room::Unknown(failure) => Err(failure),
+    };
+    let _ = app.update_cleaning(CleaningMessage::Weighed(numbers, weighed));
     app
 }

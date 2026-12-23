@@ -1437,6 +1437,50 @@ mod with_restic {
         run::run(places, session).unwrap();
     }
 
+    /// The button was drawn from an older look at the disk.
+    #[test]
+    fn a_copy_that_has_just_disappeared_is_the_first_question() {
+        crate::engine::keyring::in_memory();
+        with_globals(|| {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path().canonicalize().unwrap();
+            let (places, files) = set_up(&root);
+            fs::create_dir(&files).unwrap();
+            for number in 0..3 {
+                fs::write(files.join("dear.txt"), format!("{number}")).unwrap();
+                copy(&places);
+            }
+            let id = Settings::load(&places).unwrap().destinations[0].id.clone();
+            let app = App {
+                places: Some(places.clone()),
+                ..App::default()
+            };
+            let mut driver = Driver::new(app, Size::new(1160.0, 760.0));
+            driver.send(Message::Minute);
+            assert_eq!(driver.app.obstacle(&id), None);
+
+            let history = driver.app.status().unwrap().history.clone();
+            let Outcome::Copied(second) = &history.entries.iter().rev().nth(1).unwrap().outcome
+            else {
+                panic!("{history:?}");
+            };
+            let lost = root.join("disk/copies/snapshots").join(&second.snapshot);
+            fs::remove_file(lost).unwrap();
+            driver.send(CleaningMessage::Look(id.clone()));
+            assert!(driver.app.home.cleaning.is_none());
+            assert!(
+                driver
+                    .find("Copies have disappeared from this disk")
+                    .is_some()
+            );
+            let look = Presence::load(&places, &id).unwrap();
+            assert_eq!(look.gone.len(), 1);
+            // The question is on the page.
+            driver.send(HomeMessage::Panel(Panel::Proof));
+            assert!(driver.find("That was on purpose").is_some());
+        });
+    }
+
     #[test]
     fn the_timeline_answers_and_files_go_back_in_place() {
         crate::engine::keyring::in_memory();
@@ -1663,6 +1707,81 @@ fn old_copies_go_only_with_a_yes_and_a_click_keeps_a_day() {
         driver.redraw();
         driver.key(Named::Escape);
         assert!(driver.app.home.cleaning.is_none());
+    });
+}
+
+/// Two disks were agreed to. Each one can be stopped, and hurried.
+#[test]
+fn what_was_agreed_for_a_second_disk_can_be_cancelled_too() {
+    use super::cleaning::Room;
+    use crate::engine::cleaning::Agreed;
+    with_globals(|| {
+        let folder = tempfile::tempdir().unwrap();
+        let places = Places::inside(folder.path().into());
+        let mut app = sample::old_copies(Room::Known(1));
+        let going = app.home.cleaning.take().unwrap().going.clone();
+        let going: Vec<_> = going.iter().collect();
+        let blue = two_disks().settings().unwrap().destinations[1].clone();
+        let mut status = app.status().unwrap().clone();
+        status.settings.destinations.push(blue);
+        status.settings.save(&places).unwrap();
+        status.history.save(&places).unwrap();
+        let now = ZonedDateTime::now();
+        for id in ["games", "blue"] {
+            let agreed = Agreed::new(&going, 1, false, &now);
+            agreed.save(&places, id).unwrap();
+        }
+        app.places = Some(places.clone());
+        let mut driver = Driver::new(app, Size::new(1160.0, 1500.0));
+        driver.send(Message::Minute);
+        assert!(
+            driver
+                .find("Copies are to be removed in 2 places")
+                .is_some()
+        );
+        driver.click_on("See when");
+        assert_eq!(driver.app.home.panel, Panel::Proof);
+        assert!(driver.find("Make room: ").is_some());
+        // The first one on the page is that of Jeux.
+        driver.click_on("Cancel");
+        let is_agreed = |id: &str| Agreed::load(&places, id).is_some();
+        assert_eq!((is_agreed("games"), is_agreed("blue")), (false, true));
+        // One is left: the banner has its line, over the facts.
+        assert!(driver.find("Blue: ").is_some());
+        driver.click_on("Cancel");
+        assert!(!is_agreed("blue"));
+    });
+}
+
+/// The banner says what has really gone, and not that a pass had begun.
+#[test]
+fn the_rest_of_a_cleaning_can_be_cancelled_until_all_is_gone() {
+    use super::cleaning::Room;
+    use crate::engine::cleaning::Agreed;
+    with_globals(|| {
+        let mut app = sample::old_copies(Room::Known(1));
+        let going = app.home.cleaning.take().unwrap().going.clone();
+        let going: Vec<_> = going.iter().collect();
+        let all = going.len();
+        let agreed = Agreed::new(&going, 1, true, &sample::now());
+        let status = app.status.as_mut().unwrap().as_mut().unwrap();
+        status.cleaning.insert("games".into(), agreed);
+        let numbers: Vec<String> = going.iter().map(|one| one.id.clone()).collect();
+        let mut driver = Driver::new(app, DESIGN);
+        let mut with_gone = |gone: usize| {
+            let status = driver.app.status.as_mut().unwrap().as_mut().unwrap();
+            status.destinations[0].removed = numbers[..gone].iter().cloned().collect();
+            driver.redraw();
+            let hollow = driver.app.hollow_days().iter().filter(|is| **is).count();
+            let says = |driver: &mut Driver, words: &str| driver.find(words).is_some();
+            let cancel = says(&mut driver, "Cancel");
+            let some = says(&mut driver, "Jeux: 3 copies are gone, ");
+            let over = says(&mut driver, "Jeux: the old copies are gone, ");
+            (hollow, cancel, some, over)
+        };
+        assert_eq!(with_gone(0), (all, true, false, false));
+        assert_eq!(with_gone(3), (all - 3, true, true, false));
+        assert_eq!(with_gone(all), (0, false, false, true));
     });
 }
 

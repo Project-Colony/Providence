@@ -1,9 +1,10 @@
 //! The notifications: late or failed, once a day at most. An alarm that rings
 //! all the time ends up ignored.
 
+use super::cleaning::Obstacle;
 use super::due::{State, Verdict, days_since};
 use super::failure::Failure;
-use super::history::Outcome;
+use super::history::{Entry, Outcome};
 use super::reach::Left;
 use super::room;
 use super::settings::{Destination, DiskKind};
@@ -168,12 +169,24 @@ pub fn for_room(destination: &Destination, days: Option<u32>) -> Option<Notice> 
 }
 
 /// What to tell when the copies the user let go could not be removed. Nothing for what
-/// the next pass takes up again.
-pub fn for_room_not_made(destination: &Destination, outcome: &Outcome) -> Option<Notice> {
-    let Outcome::Failed(failure) = outcome else {
+/// the next pass takes up again, nor for what has a notification of its own, and a wrong
+/// date is told once: it may take days to pass.
+pub fn for_room_not_made(
+    destination: &Destination,
+    last: &Entry,
+    before: Option<&Entry>,
+) -> Option<Notice> {
+    let Outcome::Failed(failure) = &last.outcome else {
         return None;
     };
-    (!failure.is_wait()).then(|| Notice {
+    let is_news = match failure {
+        Failure::NoneMayGo { why } => {
+            let is_told = before.is_some_and(|before| before.outcome == last.outcome);
+            *why == Obstacle::Clock && last.attempts == 1 && !is_told
+        }
+        failure => !failure.is_wait(),
+    };
+    is_news.then(|| Notice {
         title: t_with("notice_not_cleaned", &[("name", &destination.name)]),
         body: wording::sentence(failure),
         urgent: false,

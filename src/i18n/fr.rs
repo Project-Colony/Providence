@@ -1749,7 +1749,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "make_room_already",
-        "Vous en avez déjà accepté. Le bandeau dit quand.",
+        "Vous en avez déjà accepté. Le bandeau ou ce bloc dit quand.",
     ),
     ("cleaning_title", "De la place sur {name}"),
     (
@@ -1883,10 +1883,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "cleaning_later_what",
         "D’ici là, le bandeau le rappelle et vous pouvez changer d’avis.",
     ),
-    (
-        "cleaning_at_once_what",
-        "Pour un disque presque plein. Les copies retirées ne reviennent pas.",
-    ),
+    ("cleaning_at_once_what", "Pour un disque presque plein."),
     ("cleaning_why", "Voir pourquoi"),
     (
         "cleaning_needs",
@@ -2028,4 +2025,27 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("card_server_ready", "connecté"),
     ("fact_place", "Endroit"),
+    // A cleaning that is held back, or cut short
+    ("failure_none_may_go", "Aucune copie n’a été retirée."),
+    (
+        "cleaning_begun_one",
+        "une copie est déjà partie, {copies} à retirer au prochain passage",
+    ),
+    (
+        "cleaning_begun_many",
+        "{gone} copies sont déjà parties, {copies} à retirer au prochain passage",
+    ),
+    (
+        "cleaning_withdrawn_rest",
+        "Aucune autre copie ne sera retirée.",
+    ),
+    (
+        "cleaning_places",
+        "Des copies sont à retirer à {n} endroits.",
+    ),
+    ("cleaning_see", "Voir quand"),
+    (
+        "cleaning_no_way_back",
+        "Les copies retirées ne reviennent pas.",
+    ),
 ];

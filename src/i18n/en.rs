@@ -1615,7 +1615,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "make_room_already",
-        "You have already agreed to remove some. The banner says when.",
+        "You have already agreed to remove some. The banner or this block says when.",
     ),
     ("cleaning_title", "Room on {name}"),
     ("cleaning_reads", "Looking for the copies that could go"),
@@ -1743,10 +1743,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "cleaning_later_what",
         "Until then the banner says so, and you can change your mind.",
     ),
-    (
-        "cleaning_at_once_what",
-        "For a disk that is nearly full. Removed copies do not come back.",
-    ),
+    ("cleaning_at_once_what", "For a disk that is nearly full."),
     ("cleaning_why", "See why"),
     (
         "cleaning_needs",
@@ -1888,4 +1885,18 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("card_server_ready", "connected"),
     ("fact_place", "Place"),
+    // A cleaning that is held back, or cut short
+    ("failure_none_may_go", "No copy was removed."),
+    (
+        "cleaning_begun_one",
+        "one copy is gone, {copies} to be removed at the next pass",
+    ),
+    (
+        "cleaning_begun_many",
+        "{gone} copies are gone, {copies} to be removed at the next pass",
+    ),
+    ("cleaning_withdrawn_rest", "No other copy will be removed."),
+    ("cleaning_places", "Copies are to be removed in {n} places."),
+    ("cleaning_see", "See when"),
+    ("cleaning_no_way_back", "Removed copies do not come back."),
 ];

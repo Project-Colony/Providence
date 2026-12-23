@@ -216,8 +216,8 @@ pub enum Listing {
 /// What a look into a repository brings back.
 #[derive(Debug, Clone)]
 pub struct Looked {
-    repository: Repository,
-    snapshots: Vec<Snapshot>,
+    pub(super) repository: Repository,
+    pub(super) snapshots: Vec<Snapshot>,
     /// Other copies are missing than at the last look, or none any more.
     changes_the_state: bool,
 }
@@ -585,7 +585,7 @@ impl App {
                 Task::done(())
                     .then(move |()| {
                         let access = access.clone();
-                        background::once(move || access.look())
+                        background::once(move || access.look(&Cancel::default()))
                     })
                     .map(move |result| HomeMessage::Repository(id.clone(), result).into()),
             )
@@ -1164,6 +1164,18 @@ impl App {
             .filter_map(|id| Some((id, status.history.last(id, job)?)))
             .filter(|(_, entry)| entry.ended >= awaited.since)
             .collect();
+        if let [(id, entry)] = ended.as_slice()
+            && let Outcome::Failed(failure @ Failure::NoneMayGo { .. }) = &entry.outcome
+        {
+            let name = &status.settings.destination(id).map_or("", |one| &one.name);
+            let notice = Notice::failure(failure);
+            self.notice = Some(Notice {
+                mood: Mood::Warning,
+                what: about(name, &lower_first(&notice.what)),
+                ..notice
+            });
+            return;
+        }
         if ended.is_empty() {
             // Something to answer first stands beside what was agreed.
             if job == Job::Cleaning && !awaited.silent {
@@ -1320,20 +1332,19 @@ impl Access {
     }
 
     /// Lists the copies, and writes down which ones are missing.
-    fn look(self) -> Result<Looked, Failure> {
+    pub fn look(self, cancel: &Cancel) -> Result<Looked, Failure> {
         let id = self.destination.id.clone();
         let places = self.places.clone();
         // Before the list, see `Presence::take`.
         let history: History = files::read(&places.history())?;
         let before = Presence::load(&places, &id);
-        let cancel = Cancel::default();
         let _reading = self.reading()?;
-        let repository = self.open(&cancel)?;
-        let snapshots = repository.snapshots(&cancel)?;
+        let repository = self.open(cancel)?;
+        let snapshots = repository.snapshots(cancel)?;
         let now = Timestamp::now();
         let known = before.as_ref().and_then(|before| before.space);
         let look = Presence {
-            space: repository.space(&cancel).unwrap_or(known),
+            space: repository.space(cancel).unwrap_or(known),
             ..Presence::take(&history, &id, &snapshots, before.as_ref(), now)
         };
         if let Err(error) = look.save(&places, &id) {

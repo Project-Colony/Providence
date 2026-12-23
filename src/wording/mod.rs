@@ -92,6 +92,13 @@ pub fn explain(failure: &Failure) -> Explanation {
         }
         Failure::SshMissing => ("failure_ssh_missing", "failure_ssh_missing_todo"),
         Failure::NothingWouldStay => ("failure_would_empty", "failure_would_empty_todo"),
+        Failure::NoneMayGo { why } => {
+            return Explanation {
+                what: t("failure_none_may_go").to_string(),
+                todo: obstacle(*why).to_string(),
+                detail,
+            };
+        }
         Failure::NothingToCopy => ("failure_no_folder", "failure_no_folder_todo"),
         Failure::Different { files } => {
             detail = Some(files.join("\n"));

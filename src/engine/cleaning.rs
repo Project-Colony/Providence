@@ -40,9 +40,6 @@ pub struct Agreed {
     pub copies: Vec<Leaving>,
     /// The room this gives, as restic worked it out then.
     pub bytes: u64,
-    /// Copies were removed already, and the room they took may not be free yet.
-    #[serde(default)]
-    pub started: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,7 +67,6 @@ impl Agreed {
                 })
                 .collect(),
             bytes,
-            started: None,
         }
     }
 
@@ -103,10 +99,12 @@ impl Agreed {
     }
 
     /// Is it time? What failed is tried again the next day, and what was only put off
-    /// at the next pass.
+    /// at the next pass. So is what waited for an answer of the user, except for a wrong
+    /// date: only the disk tells whether that is over.
     pub fn is_due(&self, destination: &str, history: &History, now: &ZonedDateTime) -> bool {
         let last = history.last(destination, Task::Cleaning);
         let has_failed_today = last.is_some_and(|last| match &last.outcome {
+            Outcome::Failed(Failure::NoneMayGo { why }) if *why != Obstacle::Clock => false,
             Outcome::Failed(failure) => {
                 !failure.is_wait() && last.ended >= self.at && days_since(last.ended, now) == 0
             }
@@ -269,7 +267,8 @@ impl<'a> Reports<'a> {
 }
 
 /// Why no copy may go now. The first ones are questions the user has not answered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Obstacle {
     /// Copies disappeared, and nobody knows why.
     Gone,

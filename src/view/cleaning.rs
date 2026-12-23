@@ -11,7 +11,7 @@ use crate::engine::cleaning::{Agreed, Obstacle};
 use crate::engine::settings::Destination;
 use crate::i18n::{t, t_with};
 use crate::ui::Look;
-use crate::wording::amount::{count, size as size_of};
+use crate::wording::amount::{count, number, size as size_of};
 use crate::wording::{about, date, explain_here, obstacle};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{column, container, row};
@@ -122,9 +122,30 @@ pub fn button<'a>(look: &Look, cleaning: &Cleaning, width: Length) -> Under<'a> 
     let below = column![]
         .push(room)
         .push(when)
+        .push((is_possible && cleaning.at_once).then(|| {
+            plain(
+                t("cleaning_no_way_back").into(),
+                look.text_in(look.warning, look.ground),
+            )
+        }))
         .push(never)
         .spacing(look.gap(2.0));
     (button.into(), below)
+}
+
+/// Copies are to go from several disks. Each has a line of its own among the facts.
+pub fn agreed_in<'a>(app: &App, look: &Look, places: usize, ink: Color) -> Element<'a, Message> {
+    let what = t_with("cleaning_places", &[("n", &places.to_string())]);
+    let see = (app.home.panel == Panel::None).then(|| {
+        let open = HomeMessage::Panel(Panel::Proof).into();
+        pieces::link_with_line(look, t("cleaning_see"), 13, ink, Some(open), 0.6)
+    });
+    row![words(look, what, 13, Weight::Plain, ink)]
+        .push(see)
+        .spacing(look.gap(10.0))
+        .align_y(Vertical::Center)
+        .wrap()
+        .into()
 }
 
 /// The line under the axis: a click keeps a day.
@@ -140,25 +161,35 @@ pub fn hint<'a>(app: &App, look: &Look, cleaning: &Cleaning) -> Option<Element<'
     Some(container(hint).padding(day::TIGHT.left(0.0)).into())
 }
 
-/// What was agreed for a disk, and what can still be done about it, on the banner.
+/// What was agreed for a disk, and what can still be done about it: on the banner, or in
+/// the block of the disk when there are several.
 pub fn agreed<'a>(
     app: &App,
     look: &Look,
     destination: &Destination,
     agreed: &Agreed,
+    title: &str,
     ink: Color,
 ) -> Element<'a, Message> {
     let id = &destination.id;
-    let going = agreed.copies.iter().filter(|one| !app.is_kept(one.made));
-    let copies = count("copies", going.count() as u64);
+    let mut going = app.still_to_go(id, agreed);
+    let gone = agreed.copies.len() - going.len();
+    let is_over = going.is_empty() && gone > 0;
+    going.retain(|one| !app.is_kept(one.made));
+    let copies = count("copies", going.len() as u64);
     // The pass checks the copies itself.
     let held = app.obstacle(id).filter(|one| *one != Obstacle::CheckIsOld);
     let when = agreed.due.to_zoned_datetime(app.now.time_zone().clone());
     let size = size_of(agreed.bytes);
     let what = if held.is_some() {
         t_with("cleaning_held", &[("copies", &copies)])
-    } else if agreed.started.is_some() {
+    } else if is_over {
         t("cleaning_goes_on").to_string()
+    } else if gone > 0 {
+        t_with(
+            &format!("cleaning_begun_{}", if gone == 1 { "one" } else { "many" }),
+            &[("gone", &number(gone as u64)), ("copies", &copies)],
+        )
     } else if agreed.due <= app.now.timestamp() {
         t_with("cleaning_soon", &[("copies", &copies), ("size", &size)])
     } else {
@@ -180,23 +211,15 @@ pub fn agreed<'a>(
     let is_waiting = held.is_none() && agreed.due > app.now.timestamp();
     let hurry =
         is_waiting.then(|| button("cleaning_hurry", CleaningMessage::Hurry(id.clone()).into()));
-    // Once copies are gone, the room they took is all there is left to take.
-    let withdraw = agreed
-        .started
-        .is_none()
-        .then(|| button("cancel", CleaningMessage::Withdraw(id.clone()).into()));
-    row![words(
-        look,
-        about(&destination.name, &what),
-        13,
-        Weight::Plain,
-        ink
-    )]
-    .push(why.filter(|_| app.home.panel == Panel::None))
-    .push(withdraw)
-    .push(hurry)
-    .spacing(look.gap(10.0))
-    .align_y(Vertical::Center)
-    .wrap()
-    .into()
+    // Once they are all gone, the room they took is all there is left to take.
+    let withdraw =
+        (!is_over).then(|| button("cancel", CleaningMessage::Withdraw(id.clone()).into()));
+    row![words(look, about(title, &what), 13, Weight::Plain, ink)]
+        .push(why.filter(|_| app.home.panel == Panel::None))
+        .push(withdraw)
+        .push(hurry)
+        .spacing(look.gap(10.0))
+        .align_y(Vertical::Center)
+        .wrap()
+        .into()
 }

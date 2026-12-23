@@ -132,9 +132,13 @@ fn question<'a>(app: &App, look: &Look, fill: Color, mood: Mood) -> Option<Eleme
     let is_free = matches!(app.page, Page::Home) && !app.preferences_open && !is_running(app);
     let shade = mix(fill, look.ink, 0.22);
     let ink = look.on(shade);
-    let line = match app.status().filter(|_| is_free)?.agreed().next() {
-        Some((destination, agreed)) => cleaning::agreed(app, look, destination, agreed, ink),
-        None => practice(app, look, mood, ink)?,
+    let agreed: Vec<_> = app.status().filter(|_| is_free)?.agreed().collect();
+    let line = match agreed.as_slice() {
+        [] => practice(app, look, mood, ink)?,
+        [(destination, agreed)] => {
+            cleaning::agreed(app, look, destination, agreed, &destination.name, ink)
+        }
+        several => cleaning::agreed_in(app, look, several.len(), ink),
     };
     Some(
         container(line)

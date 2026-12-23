@@ -3,7 +3,7 @@
 //! It is worked out from the history at the moment of asking, so a timer that
 //! died still ends in "late" here, where no notification can come from it.
 
-use super::cleaning::Agreed;
+use super::cleaning::{Agreed, Leaving};
 use super::due::{self, State, Verdict};
 use super::failure::Failure;
 use super::history::{Copy, Different, History, Task};
@@ -20,7 +20,7 @@ use super::volume::Devices;
 use jiff::civil::Date;
 use jiff::{Timestamp, ZonedDateTime};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// Everything at once, read from the disk.
 #[derive(Debug, Clone)]
@@ -61,6 +61,8 @@ pub struct DestinationStatus {
     /// The copies that disappeared from the disk. Not those the user knows
     /// about.
     pub gone: Vec<Gone>,
+    /// The numbers of those Providence removed to make room.
+    pub removed: HashSet<String>,
     /// The files whose content changed behind their dates. Not those the user
     /// finds normal.
     pub different: Vec<Different>,
@@ -115,6 +117,12 @@ impl DestinationStatus {
         Self {
             last_seen: look.map(|look| look.seen).max(worked),
             gone: look.map_or_else(Vec::new, |look| look.news(settings)),
+            removed: look
+                .iter()
+                .flat_map(|look| &look.gone)
+                .filter(|one| one.by_us)
+                .map(|one| one.snapshot.clone())
+                .collect(),
             different: history
                 .different(id)
                 .iter()
@@ -276,10 +284,14 @@ impl Status {
                         last_restore_test: status.last_restore_test,
                         last_read_check: status.last_read_check,
                         last_seen: status.last_seen,
-                        copies_to_remove: self
-                            .cleaning
-                            .get(&status.destination.id)
-                            .map_or(0, |agreed| agreed.copies.len() as u64),
+                        copies_to_remove: self.cleaning.get(&status.destination.id).map_or(
+                            0,
+                            |agreed| {
+                                let is_left =
+                                    |one: &&Leaving| !status.removed.contains(&one.snapshot);
+                                agreed.copies.iter().filter(is_left).count() as u64
+                            },
+                        ),
                         missing_copies: status.gone.len() as u64,
                         files_changed_behind_their_dates: status
                             .different

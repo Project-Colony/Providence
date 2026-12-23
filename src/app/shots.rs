@@ -1638,11 +1638,15 @@ fn making_room(shots: &Shots) {
     let mut app = agreed(later, &|_| {});
     app.home.panel = Panel::Proof;
     shots.of("112c-room-agreed-facts", app);
-    let started = |one: &mut Agreed| one.started = Some(one.at);
-    shots.of(
-        "112d-room-goes-on",
-        agreed("2026-12-20T08:10:00Z", &started),
-    );
+    // A pass that was cut short, after some of the copies and after all of them.
+    for (name, left) in [("112d-room-goes-on", 0), ("112f-room-begun", 30)] {
+        let mut app = agreed("2026-12-20T08:10:00Z", &|_| {});
+        let status = app.status.as_mut().unwrap().as_mut().unwrap();
+        let copies = &status.cleaning["games"].copies;
+        let gone = copies.iter().skip(left).map(|one| one.snapshot.clone());
+        status.destinations[0].removed = gone.collect();
+        shots.of(name, app);
+    }
     let mut app = agreed("2026-12-20T08:10:00Z", &|_| {});
     let lost = Copy {
         drops: vec![Drop {

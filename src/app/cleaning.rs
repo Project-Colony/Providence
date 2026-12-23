@@ -1,16 +1,17 @@
 //! Making room on a disk. The days that would go are hollow on the timeline, a click on
 //! one keeps it for ever, and nothing leaves before the user has said so.
 
-use super::home::Panel;
+use super::home::{HomeMessage, Looked, Panel};
 use super::{App, Message, Notice};
 use crate::background;
 use crate::engine::Failure;
-use crate::engine::cleaning::{self, Agreed, Facts, Obstacle};
+use crate::engine::cleaning::{self, Agreed, Facts, Leaving, Obstacle};
 use crate::engine::history::Task as Job;
 use crate::engine::messages::Snapshot;
-use crate::engine::request::Request;
+use crate::engine::request::{self, Request};
 use crate::engine::restic::{Cancel, WEIGHS};
 use crate::engine::settings::KeptDay;
+use crate::engine::status::Status;
 use crate::i18n::{t, t_with};
 use crate::wording;
 use iced::Task;
@@ -51,7 +52,8 @@ pub enum Room {
 pub enum CleaningMessage {
     /// Shows what would go from this disk.
     Look(String),
-    Found(Result<Found, Failure>),
+    /// With the state as it is after that look at the copies.
+    Found(Result<(Found, Box<Status>), Failure>),
     /// The room these copies take, by number.
     Weighed(Vec<String>, Result<u64, Failure>),
     /// Keeps the day of a hollow bar, or lets a kept one go.
@@ -107,6 +109,21 @@ impl App {
         cleaning::obstacle(one, &status.history, listed, status.last_pass, &self.now)
     }
 
+    /// The copies the user agreed to remove that are still there, as far as anyone has
+    /// seen.
+    pub fn still_to_go<'a>(&self, destination: &str, agreed: &'a Agreed) -> Vec<&'a Leaving> {
+        let all = self.status().map_or(&[][..], |one| &one.destinations);
+        let removed = all.iter().find(|one| one.destination.id == destination);
+        let is_removed =
+            |copy: &Leaving| removed.is_some_and(|one| one.removed.contains(&copy.snapshot));
+        // Empty until the disk was read.
+        let listed = self.home.listed(destination);
+        let is_listed = |copy: &Leaving| listed.iter().any(|one| one.is(&copy.snapshot));
+        let is_there =
+            |copy: &&Leaving| (listed.is_empty() || is_listed(copy)) && !is_removed(copy);
+        agreed.copies.iter().filter(is_there).collect()
+    }
+
     /// Does the user keep a day, whatever is removed?
     pub fn is_kept(&self, made: jiff::Timestamp) -> bool {
         let settings = self.settings();
@@ -120,7 +137,8 @@ impl App {
         if let Some(cleaning) = &self.home.cleaning {
             going.extend(cleaning.going.iter().flat_map(Snapshot::numbers));
         } else if let Some(status) = self.status() {
-            let agreed = status.cleaning.values().flat_map(|one| &one.copies);
+            let agreed = status.cleaning.iter();
+            let agreed = agreed.flat_map(|(id, agreed)| self.still_to_go(id, agreed));
             let agreed = agreed.filter(|one| !self.is_kept(one.made));
             going.extend(agreed.map(|one| one.snapshot.as_str()));
         }
@@ -176,11 +194,28 @@ impl App {
                 let Some(places) = &self.places else {
                     return Task::none();
                 };
-                match Agreed::remove(places, &id) {
-                    Ok(()) => self.notice = Some(Notice::information(t("cleaning_withdrawn"))),
-                    Err(error) => self.notice = Some(Notice::not_saved(&error)),
+                if let Err(error) = Agreed::remove(places, &id) {
+                    self.notice = Some(Notice::not_saved(&error));
+                    return self.read_status();
                 }
-                self.read_status()
+                let agreed = self.status().and_then(|one| one.cleaning.get(&id));
+                let has_begun =
+                    agreed.is_some_and(|one| self.still_to_go(&id, one).len() < one.copies.len());
+                self.notice = Some(Notice::information(t(if has_begun {
+                    "cleaning_withdrawn_rest"
+                } else {
+                    "cleaning_withdrawn"
+                })));
+                // A pass that was killed on the way left notes that no longer hold.
+                let places = places.clone();
+                let is_unsettled = self.status().is_some_and(|one| one.history.has_doomed(&id));
+                let settled = if is_unsettled {
+                    background::once(move || request::wake(&places))
+                        .map(|result| HomeMessage::Asked(result).into())
+                } else {
+                    Task::none()
+                };
+                Task::batch([self.read_status(), settled])
             }
             CleaningMessage::Hurry(id) => {
                 let now = self.now.timestamp();
@@ -209,10 +244,9 @@ impl App {
         if self.home.is_rescuing() {
             return self.wait_for_rescue();
         }
-        let (Some(access), Some(status)) = (self.access(&id), self.status()) else {
+        let Some(access) = self.access(&id) else {
             return Task::none();
         };
-        let history = status.history.clone();
         self.home.panel = Panel::None;
         self.home.trace = None;
         self.close_search();
@@ -231,27 +265,32 @@ impl App {
             at_once: false,
             cancel: cancel.clone(),
         });
-        let zone = self.now.time_zone().clone();
+        let now = self.now.clone();
         let look = background::once(move || {
-            let _reading = access.reading()?;
-            let repository = access.open(&cancel)?;
+            let (places, _reading) = (access.places.clone(), access.reading()?);
+            let Looked {
+                repository,
+                snapshots: listed,
+                ..
+            } = access.look(&cancel)?;
             if repository.restic.version < WEIGHS {
                 return Err(Failure::ResticTooOld {
                     found: repository.restic.version.to_string(),
                 });
             }
-            let listed = repository.snapshots(&cancel)?;
+            // Copies may have disappeared since the last look. That comes first.
+            let status = Status::read(&places, &now).map(Box::new)?;
             let facts = Facts {
-                history: &history,
+                history: &status.history,
                 destination: &id,
                 kept: &[],
-                zone: &zone,
+                zone: now.time_zone(),
             };
             let thinned = match cleaning::host(&listed, &facts) {
                 Some(host) => repository.thin(host, &cancel)?,
                 None => HashSet::new(),
             };
-            Ok(Found { listed, thinned })
+            Ok((Found { listed, thinned }, status))
         });
         let refreshed = self.refresh_past();
         Task::batch([
@@ -260,11 +299,11 @@ impl App {
         ])
     }
 
-    fn found_what_goes(&mut self, result: Result<Found, Failure>) -> Task<Message> {
+    fn found_what_goes(&mut self, result: Result<(Found, Box<Status>), Failure>) -> Task<Message> {
         let Some(cleaning) = &mut self.home.cleaning else {
             return Task::none();
         };
-        let found = match result {
+        let (found, status) = match result {
             Ok(found) => found,
             Err(failure) => {
                 let left = self.leave_cleaning();
@@ -280,7 +319,8 @@ impl App {
             }
         };
         let id = cleaning.destination.clone();
-        // The list is newer than the one the button was drawn from.
+        // Both are newer than what the button was drawn from.
+        self.status = Some(Ok(status));
         self.home.set_listed(&id, found.listed.clone());
         if let Some(cleaning) = &mut self.home.cleaning {
             cleaning.found = Some(found);

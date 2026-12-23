@@ -3,7 +3,7 @@
 
 use super::folders::FLUSH;
 use super::pieces::{self, Weight, words};
-use super::{disks, folders, server};
+use super::{cleaning, disks, folders, server};
 use crate::app::cleaning::CleaningMessage;
 use crate::app::copies::CopiesMessage;
 use crate::app::home::{HomeMessage, Panel};
@@ -28,8 +28,8 @@ use crate::ui::fit::fit;
 use crate::ui::shape::{self, Sign};
 use crate::ui::{Look, Press};
 use crate::wording::amount::{count, size as size_of};
-use crate::wording::state::{self, folder_name};
-use crate::wording::{date, explain, obstacle, timer};
+use crate::wording::state::{self, folder_name, lower_first};
+use crate::wording::{about, date, explain, obstacle, timer};
 use iced::alignment::Vertical;
 use iced::widget::{Column, column, container, row, scrollable, space};
 use iced::{Color, Element, Length, Padding, Size, Theme};
@@ -111,7 +111,9 @@ fn destination<'a>(
         .extend(missing(app, look, one, narrow))
         .extend(not_copied(look, one, narrow))
         .push(locked(app, look, one))
+        .push(agreed(app, look, status, one))
         .push(actions(app, look, status, one))
+        .push(why_no_room(app, look, status, one))
         .spacing(look.gap(14.0));
     pieces::paper(look, block).width(Length::Fill).into()
 }
@@ -815,28 +817,62 @@ fn make_room<'a>(
     status: &Status,
     one: &DestinationStatus,
 ) -> Element<'a, Message> {
-    let id = &one.destination.id;
-    let held = app.obstacle(id);
     let is_free = !matches!(app.activity, Activity::Running(_)) && app.home.asked.is_none();
-    let too_old = app.restic_too_old(id);
-    let what = match held {
-        _ if status.cleaning.contains_key(id) => Err(t("make_room_already")),
-        _ if !app.is_here(id) => Err(t(if one.destination.address.server().is_some() {
+    let refusal = no_room(app, status, one);
+    let is_possible = is_free && refusal.is_none();
+    let look_at = CleaningMessage::Look(one.destination.id.clone());
+    let message = is_possible.then(|| look_at.into());
+    let button = pieces::button_on(look, t("make_room"), message, look.surface);
+    let what = refusal.unwrap_or_else(|| t("make_room_what").to_string());
+    pieces::with_tip(look, button, what)
+}
+
+/// Why no old copies can be removed from this disk now.
+fn no_room(app: &App, status: &Status, one: &DestinationStatus) -> Option<String> {
+    let id = &one.destination.id;
+    if status.cleaning.contains_key(id) {
+        return Some(t("make_room_already").to_string());
+    }
+    if !app.is_here(id) {
+        let key = if one.destination.address.server().is_some() {
             "server_first"
         } else if is_plugged_in(app, one) {
             "make_room_mount"
         } else {
             "disk_first"
-        })),
-        _ if too_old.is_some() => Err(too_old.as_deref().unwrap_or_default()),
-        Some(held) => Err(obstacle(held)),
-        None => Ok(t("make_room_what")),
-    };
-    let is_possible = is_free && what.is_ok();
-    let message = is_possible.then(|| CleaningMessage::Look(id.clone()).into());
-    let button = pieces::button_on(look, t("make_room"), message, look.surface);
-    let (Ok(what) | Err(what)) = what;
-    pieces::with_tip(look, button, what.to_string())
+        };
+        return Some(t(key).to_string());
+    }
+    let too_old = app.restic_too_old(id);
+    too_old.or_else(|| app.obstacle(id).map(|held| obstacle(held).to_string()))
+}
+
+/// The same in sight, since a button that does nothing explains itself to a mouse only.
+/// Not for a disk that is away, where no button does anything, nor under what was agreed.
+fn why_no_room<'a>(
+    app: &App,
+    look: &Look,
+    status: &Status,
+    one: &DestinationStatus,
+) -> Option<Element<'a, Message>> {
+    let is_told = status.cleaning.contains_key(&one.destination.id) || one.last_copy.is_none();
+    let why = no_room(app, status, one).filter(|_| !is_told && is_plugged_in(app, one))?;
+    let muted = look.text_in(look.muted, look.surface);
+    let text = about(t("make_room"), &lower_first(&why));
+    Some(words(look, text, 12, Weight::Plain, muted).into())
+}
+
+/// The copies that are to go from this disk. With one such disk the banner says it.
+fn agreed<'a>(
+    app: &App,
+    look: &Look,
+    status: &Status,
+    one: &DestinationStatus,
+) -> Option<Element<'a, Message>> {
+    let agreed = status.cleaning.get(&one.destination.id)?;
+    let ink = look.text_in(look.heading, look.surface);
+    let line = || cleaning::agreed(app, look, &one.destination, agreed, t("make_room"), ink);
+    (status.agreed().count() > 1).then(line)
 }
 
 /// The timer that starts everything. Nobody hears of a dead one otherwise.

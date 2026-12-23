@@ -366,22 +366,34 @@ impl History {
             .filter(move |entry| entry.destination == destination)
     }
 
-    /// Notes that these copies are being removed, or that they are not after all.
+    /// Notes that these copies are being removed, or that they are not after all. Says
+    /// whether that is news.
     pub fn mark_removed<'a>(
         &mut self,
         destination: &str,
         copies: impl IntoIterator<Item = &'a Snapshot>,
         removed: bool,
-    ) {
+    ) -> bool {
         let numbers: HashSet<&str> = copies.into_iter().flat_map(Snapshot::numbers).collect();
+        let mut is_news = false;
         for entry in &mut self.entries {
             if let Outcome::Copied(copy) = &mut entry.outcome
                 && entry.destination == destination
+                && copy.removed != removed
                 && numbers.contains(copy.snapshot.as_str())
             {
                 copy.removed = removed;
+                is_news = true;
             }
         }
+        is_news
+    }
+
+    /// Is a copy still there that was about to be removed? For a history without the
+    /// copies that are gone.
+    pub fn has_doomed(&self, destination: &str) -> bool {
+        self.of(destination)
+            .any(|entry| matches!(&entry.outcome, Outcome::Copied(copy) if copy.removed))
     }
 
     /// The last attempt at a task.

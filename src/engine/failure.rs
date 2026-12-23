@@ -1,5 +1,6 @@
 //! Why a copy, a check or a restore did not happen.
 
+use super::cleaning::Obstacle;
 use serde::{Deserialize, Serialize};
 use std::io;
 
@@ -62,6 +63,10 @@ pub enum Failure {
     },
     /// Making room would have removed every copy there is.
     NothingWouldStay,
+    /// Old copies were to go, and something has to be cleared up first.
+    NoneMayGo {
+        why: Obstacle,
+    },
     /// The server does not accept the key of this computer.
     KeyRefused {
         detail: String,
