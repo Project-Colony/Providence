@@ -11,7 +11,8 @@
 
 <img src="assets/screenshots/main.png" alt="The window: a green banner that says the files are safe, five folders as they were on 12 December, two of them ticked, a dashed card for what is not in the copy, and a timeline with one bar for each day.">
 
-Providence copies the folders you choose to another disk, every day, encrypted.
+Providence copies the folders you choose to another disk or to a server, every
+day, encrypted.
 Its window tells whether your files are safe and when that was last checked.
 Below that is the past: move a handle to a date, tick folders, and take them
 back.
@@ -25,7 +26,8 @@ them.
 > and 0.20.0: copies, full and missing disks, killed copies, damaged
 > repositories, files taken back. The window is tested without a display, drawn
 > by the processor and by a graphics card. Mounting is tested against a made-up
-> udisks on a private bus. Not tried yet: the hourly timer in a live systemd
+> udisks on a private bus, and copies over SFTP against an `sshd` of the same
+> computer. Not tried yet: a server elsewhere on the network, the hourly timer in a live systemd
 > session, clearing the clipboard, a printer, the bin of a real desktop, a real
 > USB disk plugged in or pulled out by hand, very large folders. On Windows and
 > macOS the program builds and its own tests pass, but nothing there starts the
@@ -52,7 +54,8 @@ not plugged in, the password changed, a folder has been empty for months.
 What it does not protect from: a disk that is always plugged in can be reached
 by malware and by a thief, like the computer itself. A removable disk that stays
 in a drawer between two copies cannot. One that stays plugged in is unmounted
-after each copy, if Providence mounted it.
+after each copy, if Providence mounted it. Copies on a server survive a theft and
+a fire. Malware on the computer can use the same key and delete them.
 
 ## What it does
 
@@ -87,6 +90,16 @@ after each copy, if Providence mounted it.
   to a lock file or a folder that holds a Python environment and nothing else,
   and leaves it out when you say so. A folder removed from the list shows the
   date of the last copy that has it.
+- **On a server.** The second step takes `user@server`, a port and a folder instead
+  of a disk. Providence shows the fingerprint of the server and the command that
+  gives the same one over there, then a line for `~/.ssh/authorized_keys` that
+  opens SFTP and nothing else. The key is its own, and so is the list of known
+  servers: `~/.ssh` is neither read nor written. A server that does not answer is
+  waited for, and late after three days. One that refuses the key, or shows another
+  fingerprint, is a failure with its own words, and trying again never accepts the
+  new fingerprint: that takes a comparison and a button of its own. The recovery
+  sheet has the address, the port and how to give a new key to the server. It takes
+  OpenSSH on this computer.
 - **Game saves.** One card for the saves of the Windows games that Steam runs:
   `pfx/drive_c/users` of each prefix in each Steam library, and `userdata`. The
   list is worked out again at each copy, so a new game needs no click. Temporary
@@ -125,7 +138,20 @@ after each copy, if Providence mounted it.
 - **Free space.** No copy starts with less than 2 GB or 2 percent of the disk
   free, the larger of the two (a tenth of the disk under 20 GB). After 14 days
   with a copy, Providence says how long the space will last at the pace of the
-  last 30, and warns once under 60 days.
+  last 30, and warns once under 60 days. Some servers do not say how much room they
+  have; the facts then say so.
+- **Making room.** "Make room", among the facts of a disk, shows which old copies
+  could go: their bars turn hollow, with the number of copies and the room they
+  take. Every copy of the last 30 days stays, then one a week for a year, then one a
+  month for ever. The oldest copy, the newest, the last one with no file missing,
+  the last one of a folder you no longer copy, and a complete copy beside a partial
+  one stay too. A click on a hollow bar keeps that day for ever, and so does "Keep
+  for ever" in the line about a day. The work is done seven days after you say yes,
+  or at once. Only copies you saw and agreed to ever go; those that got old enough
+  in the meantime wait for the next time. The copies are checked before and after,
+  and an interrupted cleaning goes on at the next pass. Nothing goes while a loss of
+  files, a mass change or a failed check has no answer, when the last check is two
+  weeks old, or when a date is in the future. This needs restic 0.20 or newer.
 - **Recovery sheet.** Every two months Providence asks for its password and tries
   it on the copies. A lost sheet can be printed again as long as the keyring has
   the password.
@@ -172,10 +198,9 @@ after each copy, if Providence mounted it.
 - **Skipped caches.** Folders that programs mark as a cache (`CACHEDIR.TAG`) are
   not copied, and always listed with their size. One switch copies them all.
 
-There is no copy to a server, and no removal of old copies: a disk that fills up
-has to be replaced or completed by another one.
+<img src="assets/screenshots/proof.png" alt="The banner opened over the folders: for the disk Jeux, the dates of the last copy, restore test and read check, the next copy, 145 GB free, the recovery sheet checked 22 days ago and no error, with five buttons.">
 
-<img src="assets/screenshots/proof.png" alt="The banner opened over the folders: for the disk Jeux, the dates of the last copy, restore test and read check, the next copy, 145 GB free, the recovery sheet checked 22 days ago and no error, with four buttons.">
+<img src="assets/screenshots/room.png" alt="Room on the disk Jeux: the bars of the days that would go are hollow, from 21 October 2025 to 21 November. On the right, a button removes 338 copies for 41 GB more room, in seven days or right now.">
 
 <img src="assets/screenshots/versions.png" alt="The versions of the file notes de réunion.md: the timeline has four bars, and above it the text of 9 December with the lines that are gone since then in red and the new ones in green.">
 
@@ -228,7 +253,8 @@ dates. Fields may be added to its JSON, not renamed. `last_seen` is the last
 time the repository of a disk was opened, `missing_copies` counts the copies
 that disappeared from it, and `files_changed_behind_their_dates` lists the files
 whose content is no longer the one of the copy while their size and dates are.
-`folders_changed_at_once` lists the folders most of whose files changed in one
+`copies_to_remove` counts the old copies you agreed to let go and that are still
+there. `folders_changed_at_once` lists the folders most of whose files changed in one
 copy, and `waits_for_game` is true while a copy waits for the end of a game. What
 you accepted in the window is in none of these lists.
 The command reads what the last pass wrote: it asks for no
@@ -270,8 +296,8 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
-The tests need restic in `PATH` on Linux, and `dbus-daemon` for the ones about
-disks. They draw the window without a display;
+The tests need restic in `PATH` on Linux, `dbus-daemon` for the ones about disks,
+and `sshd` with its `sftp-server` for the ones about servers. They draw the window without a display;
 `PROVIDENCE_SHOTS=<folder> cargo test --lib -- --ignored draw_every_screen`
 saves every screen as a picture.
 
@@ -317,16 +343,19 @@ How releases are built, signed and published:
 ## Privacy
 
 Providence sends no telemetry, no analytics and no crash reports. It has no
-network code and connects to no server.
+network code of its own. With copies on a server, restic and the OpenSSH programs
+connect to that server and to no other.
 
 | Data | Where | Why |
 |---|---|---|
-| Your files | encrypted, in the folder you chose on each disk | the copies |
+| Your files | encrypted, in the folder you chose on each disk or server | the copies |
 | Password of each disk | the system keyring | restic gets it through a pipe, never on a command line or in a file |
 | Folders, exclusions, disks | `backup.json` in the config folder, and in each copy | what to copy and where, also on a new computer |
 | Preferences of the window | `preferences/preferences.json` in the config folder | theme, text size, language |
 | History | `history.json` in the data folder | dates, sizes, and the names of the files that could not be read |
 | Last look at each disk | `seen/` in the data folder | the copies that disappeared |
+| Key for the servers, and their fingerprints | `ssh/` in the data folder | copies on a server without a password |
+| Old copies you agreed to let go | `cleaning/` in the data folder | the work is done seven days later |
 | What the last copy met, last pass | `skipped-caches.json` and `heartbeat.json` in the data folder | caches, links and exclusions with their size, and proof that the timer works |
 | Sizes of what is not copied | `sizes.json` in the data folder | they take minutes to count |
 | Names of the copied files | `catalogue/` in the cache folder | the search; it can be deleted, and Preferences can switch it off |
