@@ -41,7 +41,7 @@ pub fn panel<'a>(app: &'a App, look: &Look, side: f32) -> Element<'a, Message> {
     .align_y(Vertical::Center);
     let sheet = app.sheet.as_ref().map(|view| match &view.sheet {
         Some(Err(failure)) => lost(look, view, failure),
-        _ => body(app, look, view, Some(t("sheet_intro"))),
+        _ => body(app, look, view, true),
     });
     let content = column![title]
         .push(sheet)
@@ -65,7 +65,7 @@ pub fn body<'a>(
     app: &'a App,
     look: &Look,
     view: &'a SheetView,
-    intro: Option<&'static str>,
+    has_intro: bool,
 ) -> Element<'a, Message> {
     let Some(sheet) = view.ready() else {
         return row![
@@ -82,7 +82,7 @@ pub fn body<'a>(
         .align_y(Vertical::Center)
         .into();
     };
-    pieces::paper(look, paper(look, view, sheet, intro))
+    pieces::paper(look, paper(look, view, sheet, has_intro))
         .width(Length::Fill)
         .into()
 }
@@ -91,7 +91,7 @@ fn paper<'a>(
     look: &Look,
     view: &'a SheetView,
     sheet: &'a Sheet,
-    intro: Option<&'static str>,
+    has_intro: bool,
 ) -> Element<'a, Message> {
     let color = look.text_in(look.heading, look.surface);
     let muted = look.text_in(look.muted, look.surface);
@@ -119,7 +119,7 @@ fn paper<'a>(
         column![what].push(command).spacing(look.gap(4.0)).into()
     });
     Column::new()
-        .push(intro.map(|intro| words(look, intro, 13, Weight::Plain, color)))
+        .push(has_intro.then(|| words(look, sheet.intro.as_str(), 13, Weight::Plain, color)))
         .push(column![
             label("sheet_password"),
             words(look, password, 20, Weight::Bold, color).wrapping(Wrapping::WordOrGlyph),

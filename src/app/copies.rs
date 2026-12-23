@@ -3,14 +3,20 @@
 
 use super::{App, Message, Notice, Page, pick};
 use crate::background;
+use crate::engine::catalogue;
+use crate::engine::cleaning::Agreed;
 use crate::engine::exclusion::Exclusion;
+use crate::engine::repository::path_on_disk;
 use crate::engine::restic::Restic;
 use crate::engine::schedule::TimerState;
 use crate::engine::settings::{DiskKind, Settings};
+use crate::engine::unread::{AcceptedGroup, Reason};
 use crate::engine::{Failure, setup};
 use crate::i18n::t;
 use crate::wording;
+use crate::wording::state::Mood;
 use iced::Task;
+use jiff::Timestamp;
 use std::path::{Path, PathBuf};
 
 /// What is typed or half done on the page. The rest is in the settings.
@@ -40,6 +46,25 @@ pub enum CopiesMessage {
     SkipCaches(bool),
     /// The files a folder has lost were meant to go.
     AcceptDrop(String),
+    /// These copies were meant to go, by number.
+    AcceptGone(Vec<String>),
+    /// This file changed for a reason the user knows.
+    AcceptChange(String),
+    /// The files of this folder changed all at once for a reason the user knows.
+    AcceptUpheaval(String),
+    /// These files cannot be read, and the user knows it. With the `group` when it
+    /// holds more files than there are names.
+    AcceptUnread {
+        files: Vec<String>,
+        group: Option<(Reason, u64)>,
+    },
+    /// These files are not to be copied, by path inside a copy.
+    ExcludeFiles(Vec<String>),
+    GameSaves(bool),
+    /// Keep the names of the files for the search, or remove them.
+    Search(bool),
+    /// This cache was copied all the same, and is not to be any more.
+    SkipCache(PathBuf),
     Kind(String, DiskKind),
     Remove(String),
     Keep,
@@ -47,6 +72,7 @@ pub enum CopiesMessage {
     AddDestination,
     Automatic(bool),
     Repair,
+    Repaired(Result<(), Failure>),
     Scheduled(Result<(), Failure>),
     PickRestic,
     Restic(Option<PathBuf>),
@@ -81,13 +107,18 @@ impl App {
             }
             CopiesMessage::AddExclusion => {
                 let typed = pick::typed(&self.copies.exclusion);
-                self.exclude(&typed.to_string_lossy())
+                let typed = typed.to_string_lossy();
+                let settings = self.settings();
+                let rule = settings.map(|settings| setup::rule_to_leave_out(&typed, settings));
+                rule.map_or_else(Task::none, |rule| self.exclude(rule))
             }
             CopiesMessage::PickExclusion => pick::folder(t("pick_exclusion"))
                 .map(|path| CopiesMessage::ExcludeFolder(path).into()),
-            CopiesMessage::ExcludeFolder(folder) => {
-                folder.map_or_else(Task::none, |folder| self.exclude(&folder.to_string_lossy()))
-            }
+            CopiesMessage::ExcludeFolder(folder) => folder.map_or_else(Task::none, |folder| {
+                let settings = self.settings();
+                let rule = settings.map(|settings| setup::path_to_leave_out(&folder, settings));
+                rule.map_or_else(Task::none, |rule| self.exclude(rule))
+            }),
             CopiesMessage::RemoveExclusion(rule) => {
                 self.change(move |settings| settings.exclusions.retain(|one| *one != rule))
             }
@@ -100,13 +131,56 @@ impl App {
                     settings.accepted_drops.insert(folder.clone(), now);
                 })
             }
-            CopiesMessage::Kind(id, disk) => self.change(move |settings| {
-                for one in &mut settings.destinations {
-                    if one.id == id {
-                        one.disk = disk;
+            CopiesMessage::AcceptGone(copies) => {
+                self.change(move |settings| settings.known_gone.extend(copies.iter().cloned()))
+            }
+            CopiesMessage::AcceptChange(path) => {
+                let now = self.now.timestamp();
+                self.change(move |settings| {
+                    settings.accepted_changes.insert(path.clone(), now);
+                })
+            }
+            CopiesMessage::AcceptUpheaval(folder) => {
+                let now = self.now.timestamp();
+                self.change(move |settings| {
+                    settings.accepted_upheavals.insert(folder.clone(), now);
+                })
+            }
+            CopiesMessage::AcceptUnread { files, group } => {
+                let at = self.now.timestamp();
+                self.change(move |settings| {
+                    let files = files.iter().map(|file| (file.clone(), at));
+                    settings.accepted_unread.extend(files);
+                    if let Some((reason, files)) = &group {
+                        let groups = &mut settings.accepted_unread_groups;
+                        groups.retain(|one| one.reason != *reason);
+                        groups.push(AcceptedGroup {
+                            reason: reason.clone(),
+                            files: *files,
+                            at,
+                        });
                     }
-                }
-            }),
+                })
+            }
+            CopiesMessage::ExcludeFiles(files) => self.exclude_files(files),
+            CopiesMessage::Search(wanted) => self.switch_search(wanted),
+            CopiesMessage::GameSaves(wanted) => {
+                self.change(move |settings| settings.game_saves = wanted)
+            }
+            CopiesMessage::SkipCache(path) => {
+                self.change(move |settings| settings.kept_caches.retain(|one| *one != path))
+            }
+            CopiesMessage::Kind(id, disk) => {
+                let saved = self.change(move |settings| {
+                    for one in &mut settings.destinations {
+                        if one.id == id {
+                            one.disk = disk;
+                        }
+                    }
+                });
+                // Only a removable disk starts a copy when it is plugged in.
+                Task::batch([saved, self.follow_schedule()])
+            }
             CopiesMessage::Remove(id) => {
                 self.copies.removing = Some(id);
                 Task::none()
@@ -117,9 +191,16 @@ impl App {
             }
             CopiesMessage::RemoveForGood(id) => {
                 self.copies.removing = None;
+                if let Some(places) = &self.places
+                    && let Err(error) = Agreed::remove(places, &id)
+                {
+                    tracing::warn!("cannot forget what was to be removed: {error}");
+                }
                 // The password stays in the keyring: the copies stay on the
                 // disk, and nothing else on this computer opens them.
-                self.change(move |settings| settings.destinations.retain(|one| one.id != id))
+                let saved =
+                    self.change(move |settings| settings.destinations.retain(|one| one.id != id));
+                Task::batch([saved, self.follow_schedule()])
             }
             CopiesMessage::AddDestination => match self.settings().cloned() {
                 Some(settings) => self.begin_setup(settings),
@@ -129,7 +210,14 @@ impl App {
                 let saved = self.change(move |settings| settings.automatic = automatic);
                 Task::batch([saved, self.follow_schedule()])
             }
-            CopiesMessage::Repair => self.follow_schedule(),
+            CopiesMessage::Repair => self.repair_schedule(),
+            CopiesMessage::Repaired(result) => {
+                self.notice = Some(match result {
+                    Ok(()) => Notice::information(t("repaired")),
+                    Err(failure) => Notice::failure(&failure),
+                });
+                self.read_status()
+            }
             CopiesMessage::Scheduled(result) => {
                 if let Err(failure) = result {
                     self.notice = Some(Notice::failure(&failure));
@@ -167,11 +255,53 @@ impl App {
         }
     }
 
-    fn exclude(&mut self, text: &str) -> Task<Message> {
-        let Some(settings) = self.settings() else {
+    /// Leaves these files out of the copies, by path inside a copy.
+    fn exclude_files(&mut self, files: Vec<String>) -> Task<Message> {
+        let rules: Vec<_> = files
+            .into_iter()
+            .filter_map(|file| Some((Exclusion::of_path(&path_on_disk(&file))?, file)))
+            .collect();
+        if rules.is_empty() {
+            self.notice = Some(Notice {
+                mood: Mood::Warning,
+                what: t("cannot_exclude").to_string(),
+                todo: Some(t("cannot_exclude_todo").to_string()),
+                detail: None,
+                until: None,
+                left_out: Vec::new(),
+            });
             return Task::none();
+        }
+        self.change(move |settings| {
+            // The next copy is made without them. Until then they are no question
+            // any more.
+            let now = Timestamp::now();
+            for (rule, file) in &rules {
+                if !settings.exclusions.contains(rule) {
+                    settings.exclusions.push(rule.clone());
+                }
+                settings.accepted_unread.insert(file.clone(), now);
+            }
+        })
+    }
+
+    /// Without the search, no list of names stays on the disk.
+    fn switch_search(&mut self, wanted: bool) -> Task<Message> {
+        let changed = self.change(move |settings| settings.search = wanted);
+        self.search_again();
+        let Some(places) = self.places.clone().filter(|_| !wanted) else {
+            return changed;
         };
-        let rule = match setup::rule_to_leave_out(text, settings) {
+        let removed = background::once(move || {
+            if let Err(error) = catalogue::remove_all(&places) {
+                tracing::warn!("cannot remove the names of the files: {error}");
+            }
+        });
+        Task::batch([changed, removed.discard()])
+    }
+
+    fn exclude(&mut self, rule: Result<Exclusion, setup::Refusal>) -> Task<Message> {
+        let rule = match rule {
             Ok(rule) => rule,
             Err(refusal) => {
                 self.copies.refusal = Some(wording::refusal(&refusal));
@@ -226,13 +356,24 @@ impl App {
         let (Some(settings), Some(schedule)) = (self.settings(), self.schedule.clone()) else {
             return Task::none();
         };
+        let settings = settings.clone();
         let wanted = settings.automatic && settings.is_ready();
         background::once(move || match schedule.state() {
             TimerState::Unsupported => Ok(()),
-            _ if wanted => schedule.install(),
+            _ if wanted => schedule.install(&settings),
             _ => schedule.remove(),
         })
         .map(|result| CopiesMessage::Scheduled(result).into())
+    }
+
+    /// Starts the timer again, whatever it says of itself.
+    fn repair_schedule(&self) -> Task<Message> {
+        let (Some(settings), Some(schedule)) = (self.settings(), self.schedule.clone()) else {
+            return Task::none();
+        };
+        let settings = settings.clone();
+        background::once(move || schedule.repair(&settings))
+            .map(|result| CopiesMessage::Repaired(result).into())
     }
 
     /// The skipped caches were on the screen: they are no news any more.

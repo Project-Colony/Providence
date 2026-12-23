@@ -78,6 +78,14 @@ fn decimal(number: String) -> String {
     }
 }
 
+/// `212 copies retirées, 41 Go de place en plus`.
+pub fn cleaned(copies: u64, bytes: Option<u64>) -> String {
+    let copies = (copies > 0).then(|| count("cleaned", copies));
+    let bytes = bytes.map(|bytes| t_with("cleaning_gives", &[("size", &size(bytes))]));
+    let parts: Vec<_> = copies.into_iter().chain(bytes).collect();
+    parts.join(", ")
+}
+
 /// A part from 0 to 1. Never 100 before the end.
 pub fn percent(part: f32) -> String {
     let value = (part.clamp(0.0, 1.0) * 100.0) as u8;

@@ -20,6 +20,8 @@ const SOFTENED: f32 = 3.2;
 
 /// The size of a card in the design.
 const CARD: Size = Size::new(120.0, 80.0);
+/// How much of its width a narrower card keeps.
+const TIGHT: f32 = 112.0 / 120.0;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Look {
@@ -27,6 +29,8 @@ pub struct Look {
     /// The enlargement that comes from the window alone.
     zoom: f32,
     pub strong: bool,
+    /// The cards are a little narrower, for one more in a row.
+    tight: bool,
     /// The least contrast of a small text with what is behind it.
     legible: f32,
 
@@ -85,6 +89,7 @@ impl Look {
             typo,
             zoom,
             strong,
+            tight: false,
             legible,
             ground: palette.bg_primary,
             surface: palette.bg_card,
@@ -136,7 +141,32 @@ impl Look {
         } else {
             CARD.width
         };
-        Size::new(self.px(width), self.px(CARD.height))
+        let part = if self.tight { TIGHT } else { 1.0 };
+        Size::new(self.px(width * part), self.px(CARD.height))
+    }
+
+    /// The space between two cards.
+    pub fn card_gap(&self) -> f32 {
+        self.px(if self.tight { 12.5 } else { 20.0 })
+    }
+
+    /// The empty space on the left of the words of a card.
+    pub fn card_margin(&self) -> f32 {
+        self.px(if self.tight { 11.0 } else { 14.0 })
+    }
+
+    /// The width of the words of a card.
+    pub fn card_room(&self) -> f32 {
+        let spare = if self.tight { 8.0 } else { 10.0 };
+        self.card().width - self.card_margin() - self.px(spare)
+    }
+
+    /// The same with narrower cards.
+    pub fn tight(self) -> Self {
+        Self {
+            tight: true,
+            ..self
+        }
     }
 
     pub fn zoom(&self) -> f32 {
@@ -164,6 +194,16 @@ impl Look {
     /// until it can be read.
     pub fn text_in(&self, color: Color, background: Color) -> Color {
         readable(color, background, self.ink, self.legible)
+    }
+
+    /// The outline of a control. Some palettes have a line that disappears on one
+    /// of their two backgrounds.
+    pub fn edge(&self, background: Color) -> Color {
+        if contrast_ratio(self.line, background) >= 1.25 {
+            self.line
+        } else {
+            mix(background, self.ink, 0.3)
+        }
     }
 
     /// The colour of the ring around the control the keyboard is on.

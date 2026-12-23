@@ -5,15 +5,19 @@
 //! not push the next one to after 9.
 
 use super::failure::Failure;
-use super::history::{History, Outcome, Task};
+use super::history::{Different, History, Outcome, Task};
 use super::repository::PARTS;
 use super::settings::{Destination, DiskKind};
+use super::steam;
 use jiff::civil::Date;
-use jiff::{Timestamp, ToSpan, ZonedDateTime};
+use jiff::{SignedDuration, Timestamp, ToSpan, ZonedDateTime};
 use serde::Serialize;
+use std::collections::HashSet;
 
 /// Days between two restore tests.
 const RESTORE_TEST_EVERY: i32 = 30;
+/// How long what is due waits for a game to end.
+pub const LONGEST_GAME: SignedDuration = SignedDuration::from_hours(6);
 /// Days between two read checks.
 const READ_CHECK_EVERY: i32 = 7;
 
@@ -62,6 +66,17 @@ pub fn days_since(then: Timestamp, now: &ZonedDateTime) -> i32 {
     now.date().duration_since(then).as_hours().div_euclid(24) as i32
 }
 
+/// Was the clock wrong when this copy was made, or is it now?
+pub fn is_clock_wrong(copy: Timestamp, now: &ZonedDateTime) -> bool {
+    is_past_a_day(days_since(copy, now))
+}
+
+/// A traveller may gain a day. Beyond that the clock was wrong, and nobody can tell
+/// how old the last copy is.
+fn is_past_a_day(days: i32) -> bool {
+    days < -1
+}
+
 /// Is a copy due, provided the disk is there? Once a day for both kinds: a
 /// removable disk is copied as soon as it is plugged in. Sooner when one of the
 /// `folders` a copy would hold now is not in the last one. A last copy in the
@@ -78,13 +93,36 @@ pub fn copy_is_due(
         || !not_copied(destination, history, folders).is_empty()
 }
 
+/// Does a copy or a check that is due wait for the end of a game? Not longer than
+/// [`LONGEST_GAME`], counted from the first pass that could have made it: a computer that
+/// is on only to play would never get one.
+pub fn waits_for_game(put_off: Timestamp, now: Timestamp) -> bool {
+    // A clock that went back must not make it wait for a year.
+    (0..LONGEST_GAME.as_secs()).contains(&(now.as_second() - put_off.as_second()))
+}
+
+/// Is this a disk that may be gone before the end of the game? One that comes
+/// now and then does not wait when its last copy is a week old.
+pub fn is_passing_by(destination: &Destination, history: &History, now: &ZonedDateTime) -> bool {
+    let kind = destination.disk;
+    kind == DiskKind::Removable
+        && history
+            .last_copy(&destination.id)
+            .is_none_or(|(at, _)| !(0..kind.every()).contains(&days_since(at, now)))
+}
+
 /// Which of the `folders` are not in the last copy. None when there is no copy,
 /// or when its folders could not be counted.
 fn not_copied(destination: &Destination, history: &History, folders: &[String]) -> Vec<String> {
     let Some((_, copy)) = history.last_copy(&destination.id) else {
         return Vec::new();
     };
-    let is_new = |folder: &&String| !copy.folders.iter().any(|known| known.path == **folder);
+    let is_new = |folder: &&String| {
+        !copy.folders.iter().any(|known| match folder.as_str() {
+            steam::ALL => known.game.is_some() || known.path == steam::ALL,
+            folder => known.path == folder,
+        })
+    };
     folders
         .iter()
         .filter(|_| !copy.folders.is_empty())
@@ -97,7 +135,7 @@ fn not_copied(destination: &Destination, history: &History, folders: &[String]) 
 /// next day, not the next hour: it reads a lot.
 pub fn check_is_due(task: Task, destination: &str, history: &History, now: &ZonedDateTime) -> bool {
     let every = match task {
-        Task::Copy => return false,
+        Task::Copy | Task::Cleaning => return false,
         Task::RestoreTest => RESTORE_TEST_EVERY,
         Task::ReadCheck => READ_CHECK_EVERY,
     };
@@ -107,9 +145,17 @@ pub fn check_is_due(task: Task, destination: &str, history: &History, now: &Zone
     let days = days_since(last.ended, now);
     match &last.outcome {
         Outcome::Failed(failure) if failure.is_wait() => true,
+        // Version 0.1.0 could not name the copy that has the older content.
+        Outcome::Failed(Failure::Different { .. }) => true,
+        // It could not even begin, and may as soon as there is room.
+        Outcome::Failed(Failure::DiskFull) => true,
         Outcome::Failed(_) => days != 0,
         // There was no file to restore. There may be one in the next copy.
         Outcome::Tested(test) if test.files == 0 => days != 0,
+        // The user may have put the right file back in its place.
+        Outcome::Tested(test) if !test.different.is_empty() => {
+            days != 0 || test.different.iter().any(Different::was_touched)
+        }
         _ => days < 0 || days >= every,
     }
 }
@@ -123,6 +169,22 @@ pub fn next_part(destination: &str, history: &History) -> u8 {
             _ => None,
         })
         .unwrap_or(1)
+}
+
+/// How many parts of the repository were read again since the round before last
+/// ended, out of [`PARTS`].
+pub fn parts_read(destination: &str, history: &History, now: &ZonedDateTime) -> usize {
+    // One part a week, and some weeks the disk is away.
+    const ROUND: i32 = 2 * READ_CHECK_EVERY * PARTS as i32;
+    history
+        .of(destination)
+        .take_while(|entry| days_since(entry.ended, now) <= ROUND)
+        .filter_map(|entry| match entry.outcome {
+            Outcome::Checked { part } => Some(part),
+            _ => None,
+        })
+        .collect::<HashSet<u8>>()
+        .len()
 }
 
 /// The day of the next copy. `None` for a removable disk: the day it is
@@ -176,10 +238,7 @@ pub fn verdict(
     }
 
     let every = destination.disk.every();
-    // A traveller may gain a day. Beyond that the clock was wrong, and nobody
-    // can tell how old the last copy is.
-    let clock_went_back = days < -1;
-    let state = if clock_went_back || days >= destination.disk.late_after() {
+    let state = if is_past_a_day(days) || days >= destination.disk.late_after() {
         State::Late
     } else if last_copy.is_none()
         || !not_copied.is_empty()
@@ -201,6 +260,7 @@ pub fn verdict(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::files::Stamp;
     use crate::engine::history::tests::{copy_of, entry};
     use crate::engine::history::{Copy, RestoreTest};
 
@@ -212,11 +272,13 @@ mod tests {
         Destination {
             id: "d".into(),
             name: "Disk".into(),
-            path: "/mnt/disk".into(),
+            address: "/mnt/disk".into(),
             disk: kind,
             added: "2026-12-01T12:00:00Z".parse().unwrap(),
             repository: Some("r".into()),
             sheet_confirmed: true,
+            practice: Default::default(),
+            volume: None,
         }
     }
 
@@ -410,15 +472,15 @@ mod tests {
     fn a_folder_added_today_is_not_safe_yet() {
         let disk = disk(DiskKind::AlwaysPlugged);
         let mut history = History::default();
-        let copy = copy_of(&[("/home/lin/Docs", 3)]);
+        let copy = copy_of(&[("/home/ada/Docs", 3)]);
         history.add(entry(
             "2026-12-10T08:00:00Z",
             Task::Copy,
             Outcome::Copied(copy),
         ));
         let now = now("2026-12-10T12:00[UTC]");
-        let old = ["/home/lin/Docs".to_string()];
-        let both = ["/home/lin/Docs".to_string(), "/home/lin/New".to_string()];
+        let old = ["/home/ada/Docs".to_string()];
+        let both = ["/home/ada/Docs".to_string(), "/home/ada/New".to_string()];
 
         assert!(!copy_is_due(&disk, &history, &old, &now));
         assert!(copy_is_due(&disk, &history, &both, &now));
@@ -466,6 +528,76 @@ mod tests {
         assert!(!due(Task::ReadCheck, &history, "2026-12-08T10:00[UTC]"));
         assert!(due(Task::ReadCheck, &history, "2026-12-09T00:10[UTC]"));
         assert_eq!(next_part("d", &history), 1, "the failed part is read again");
+        assert_eq!(parts_read("d", &history, &now("2026-12-09T00:10[UTC]")), 1);
+        assert_eq!(parts_read("d", &history, &now("2027-12-31T00:10[UTC]")), 0);
+    }
+
+    /// The banner stays orange until the test is made again. The day after, or
+    /// at once when something happened to the file.
+    #[test]
+    fn a_file_that_differs_is_looked_at_again_soon() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("letter");
+        std::fs::write(&path, "rotten").unwrap();
+        let found = Different {
+            path: crate::engine::repository::path_in_copy(&path),
+            snapshot: "s".into(),
+            since: "2026-12-01T08:00:00Z".parse().unwrap(),
+            seen: Stamp::of(&path).unwrap(),
+        };
+        let mut history = History::default();
+        let tested = Outcome::Tested(RestoreTest {
+            files: 20,
+            different: vec![found],
+            ..RestoreTest::default()
+        });
+        history.add(entry("2026-12-01T08:00:00Z", Task::RestoreTest, tested));
+        let due = |at: &str| check_is_due(Task::RestoreTest, "d", &history, &now(at));
+        assert!(!due("2026-12-01T09:00[UTC]"));
+        assert!(due("2026-12-02T09:00[UTC]"));
+        std::fs::write(&path, "the good one").unwrap();
+        assert!(due("2026-12-01T09:00[UTC]"));
+    }
+
+    #[test]
+    fn a_game_delays_a_copy_for_a_few_hours_only() {
+        let waits = |put_off: &str, now: &str| {
+            waits_for_game(put_off.parse().unwrap(), now.parse().unwrap())
+        };
+        let start = "2026-12-10T18:00:00Z";
+        assert!(waits(start, start));
+        assert!(waits(start, "2026-12-10T23:59:00Z"));
+        assert!(!waits(start, "2026-12-11T00:00:00Z"));
+        assert!(!waits("2030-01-01T00:00:00Z", start), "a wrong clock");
+
+        let history = copied("2026-12-10T08:00:00Z");
+        let passing = |kind, at: &str| is_passing_by(&disk(kind), &history, &now(at));
+        assert!(!passing(DiskKind::Removable, "2026-12-16T08:00[UTC]"));
+        assert!(passing(DiskKind::Removable, "2026-12-17T08:00[UTC]"));
+        assert!(!passing(DiskKind::AlwaysPlugged, "2026-12-17T08:00[UTC]"));
+    }
+
+    #[test]
+    fn a_new_game_calls_for_no_copy_of_its_own() {
+        let disk = disk(DiskKind::AlwaysPlugged);
+        let wanted = ["/home/ada/Docs".to_string(), steam::ALL.to_string()];
+        let with = |games: &[&str]| {
+            let mut copy = copy_of(&[("/home/ada/Docs", 3)]);
+            for game in games {
+                let mut saves = copy_of(&[(*game, 3)]).folders.remove(0);
+                saves.game = Some("Portal".into());
+                copy.folders.push(saves);
+            }
+            let mut history = History::default();
+            let at = "2026-12-10T08:00:00Z";
+            history.add(entry(at, Task::Copy, Outcome::Copied(copy)));
+            not_copied(&disk, &history, &wanted)
+        };
+        assert_eq!(with(&[]), [steam::ALL]);
+        assert_eq!(
+            with(&["/games/400/pfx/drive_c/users"]),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

@@ -76,6 +76,83 @@ pub fn shield(frame: &mut Frame, sign: Sign, fill: Color, ink: Color) {
     }
 }
 
+/// A disk drawn for `size`, small enough to stand in a line of text, with
+/// a sign on it.
+pub fn drive(frame: &mut Frame, size: Size, sign: Sign, ink: Color) {
+    let scale = frame.width() / size.width;
+    frame.scale(scale);
+    let line = |width: f32| round_stroke(ink, width * scale);
+    let body = Path::rounded_rectangle(
+        Point::new(0.75, 0.75),
+        Size::new(size.width - 1.5, size.height - 1.5),
+        border::radius(3.5),
+    );
+    frame.stroke(&body, line(1.5));
+    frame.fill(&Path::circle(Point::new(5.0, size.height / 2.0), 1.3), ink);
+    let (x, y) = (size.width - 10.0, size.height / 2.0);
+    let signs: Vec<Path> = match sign {
+        Sign::Tick => vec![polyline(&[
+            (x - 4.0, y + 0.2),
+            (x - 1.0, y + 3.0),
+            (x + 4.0, y - 3.0),
+        ])],
+        Sign::Mark => vec![
+            polyline(&[(x, y - 3.6), (x, y + 0.6)]),
+            polyline(&[(x, y + 3.5), (x, y + 3.6)]),
+        ],
+        Sign::Pause => vec![
+            polyline(&[(x - 2.0, y - 2.8), (x - 2.0, y + 2.8)]),
+            polyline(&[(x + 2.0, y - 2.8), (x + 2.0, y + 2.8)]),
+        ],
+        Sign::Plus => vec![
+            polyline(&[(x - 3.5, y), (x + 3.5, y)]),
+            polyline(&[(x, y - 3.5), (x, y + 3.5)]),
+        ],
+        Sign::Cross => vec![
+            polyline(&[(x - 2.8, y - 2.8), (x + 2.8, y + 2.8)]),
+            polyline(&[(x + 2.8, y - 2.8), (x - 2.8, y + 2.8)]),
+        ],
+        Sign::Arrow => vec![
+            polyline(&[(x, y - 3.6), (x, y + 3.2)]),
+            polyline(&[(x - 3.0, y + 0.6), (x, y + 3.6), (x + 3.0, y + 0.6)]),
+        ],
+        Sign::Glass => vec![
+            Path::circle(Point::new(x - 0.8, y - 0.8), 2.7),
+            polyline(&[(x + 1.4, y + 1.4), (x + 3.6, y + 3.6)]),
+        ],
+    };
+    for sign in &signs {
+        frame.stroke(sign, line(1.7));
+    }
+}
+
+/// The sign of a search, this large around `center`.
+pub fn magnifier(frame: &mut Frame, center: Point, radius: f32, ink: Color) {
+    let glass = Path::circle(
+        center - Vector::new(radius * 0.2, radius * 0.2),
+        radius * 0.8,
+    );
+    let handle = Path::line(
+        center + Vector::new(radius * 0.4, radius * 0.4),
+        center + Vector::new(radius, radius),
+    );
+    for line in [&glass, &handle] {
+        frame.stroke(line, round_stroke(ink, radius * 0.32));
+    }
+}
+
+/// A plus in the middle of the box.
+pub fn plus(frame: &mut Frame, ink: Color) {
+    let (x, y) = (frame.width() / 2.0, frame.height() / 2.0);
+    let (arm, width) = (frame.height() * 0.24, frame.height() * 0.08);
+    for line in [
+        polyline(&[(x - arm, y), (x + arm, y)]),
+        polyline(&[(x, y - arm), (x, y + arm)]),
+    ] {
+        frame.stroke(&line, round_stroke(ink, width));
+    }
+}
+
 /// How a card looks: chosen, plain, or something apart from the others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Card {
@@ -85,6 +162,8 @@ pub enum Card {
     Apart,
     /// Dashed in the colour of a warning.
     Missing,
+    /// Chosen, and not on this computer: dashed, with the tick.
+    ChosenAway,
 }
 
 /// What the card is the picture of.
@@ -96,8 +175,8 @@ pub enum Kind {
 }
 
 /// The background of a card, with the tick of a chosen one in its right corner.
-/// `crowded` when the name takes two lines: the tick is then smaller, above
-/// them.
+/// `crowded` when the words take more than two lines: the tick is then smaller,
+/// above them.
 pub fn card(frame: &mut Frame, look: &Look, kind: Kind, card: Card, crowded: bool, status: Status) {
     let scale = look.typo.scale;
     let size = Size::new(frame.width() / scale, frame.height() / scale);
@@ -106,7 +185,7 @@ pub fn card(frame: &mut Frame, look: &Look, kind: Kind, card: Card, crowded: boo
     let resting = match card {
         Card::Chosen => look.safe,
         Card::Plain => look.surface,
-        Card::Apart | Card::Missing => look.ground,
+        Card::Apart | Card::Missing | Card::ChosenAway => look.ground,
     };
     let strength = if status.pressed {
         0.16
@@ -116,6 +195,7 @@ pub fn card(frame: &mut Frame, look: &Look, kind: Kind, card: Card, crowded: boo
     let fill = super::look::mix(resting, look.ink, strength);
     let edge = match card {
         Card::Chosen => fill,
+        Card::ChosenAway => look.safe,
         Card::Missing => look.warning,
         // Dashes need more colour than a line to be seen as much.
         Card::Apart => super::look::mix(look.line, look.muted, 0.6 + 0.4 * status.hover),
@@ -129,7 +209,7 @@ pub fn card(frame: &mut Frame, look: &Look, kind: Kind, card: Card, crowded: boo
         &outline,
         Stroke {
             line_dash: match card {
-                Card::Apart | Card::Missing => LineDash {
+                Card::Apart | Card::Missing | Card::ChosenAway => LineDash {
                     segments: &[6.0, 5.0],
                     offset: 0,
                 },
@@ -175,7 +255,12 @@ pub fn card(frame: &mut Frame, look: &Look, kind: Kind, card: Card, crowded: boo
         Kind::Disk | Kind::Folder => {}
     }
 
-    if card == Card::Chosen {
+    if matches!(card, Card::Chosen | Card::ChosenAway) {
+        let ink = if card == Card::Chosen {
+            look.on(fill)
+        } else {
+            look.safe
+        };
         let (y, part) = if crowded { (21.0, 0.6) } else { (22.0, 1.0) };
         let x = size.width - 8.0 - 20.0 * part;
         let tick = polyline(&[
@@ -186,7 +271,7 @@ pub fn card(frame: &mut Frame, look: &Look, kind: Kind, card: Card, crowded: boo
         frame.stroke(
             &tick,
             Stroke::default()
-                .with_color(look.on(fill))
+                .with_color(ink)
                 .with_width(3.5 * part.sqrt() * scale),
         );
     }

@@ -26,6 +26,7 @@ const FOLDERS: &str = "folders";
 const LEFT_OUT: &str = "left_out";
 const DESTINATIONS: &str = "destinations";
 const SCHEDULE: &str = "schedule";
+const SEARCH: &str = "search";
 const RESTIC: &str = "restic";
 
 /// The rank of the Copies category.
@@ -138,6 +139,9 @@ fn copies<'a>(app: &'a App, look: &Look, narrow: bool) -> Element<'a, Message> {
         .push(section(app, look, SCHEDULE, t("section_schedule"), || {
             schedule(app, look, settings)
         }))
+        .push(section(app, look, SEARCH, t("section_search"), || {
+            search(app, look, settings)
+        }))
         .push(section(app, look, RESTIC, t("section_restic"), || {
             restic(app, look, settings)
         }))
@@ -170,8 +174,14 @@ fn folders<'a>(
         CopiesMessage::TypedFolder(text).into()
     })
     .on_submit_maybe(message.clone());
+    // Nothing to offer on a computer without Steam.
+    let games = (settings.game_saves || !app.around.games.is_empty()).then(|| {
+        let message = CopiesMessage::GameSaves(!settings.game_saves).into();
+        pieces::switch(look, "game_saves", settings.game_saves, message)
+    });
     body(look, t("folders_desc"))
         .extend(lines)
+        .push(games)
         .push(add(look, narrow, field, message, CopiesMessage::PickFolder))
         .push(refusal(app, look))
         .push(line(look, t("folders_removed_desc")))
@@ -202,6 +212,15 @@ fn left_out<'a>(
         });
         Column::with_children(list).spacing(look.gap(6.0))
     });
+    let kept = settings.kept_caches.iter().map(|path| {
+        let message = CopiesMessage::SkipCache(path.clone()).into();
+        entry(
+            look,
+            &path.display().to_string(),
+            Some(t("cache_kept").to_string()),
+            Some((t("exclude"), message)),
+        )
+    });
     let rules = settings.exclusions.iter().map(|rule| {
         entry(
             look,
@@ -223,6 +242,7 @@ fn left_out<'a>(
     body(look, t("left_out_desc"))
         .push(toggle)
         .push(caches)
+        .extend(kept)
         .extend(rules)
         .push(add(
             look,
@@ -260,7 +280,7 @@ fn destinations<'a>(app: &'a App, look: &Look, settings: &'a Settings) -> Elemen
 fn destination<'a>(app: &'a App, look: &Look, one: &'a Destination) -> Element<'a, Message> {
     let color = look.text_in(look.heading, look.surface);
     let muted = look.text_in(look.muted, look.surface);
-    let path = one.path.display().to_string();
+    let path = one.address.to_string();
     let path = fit(
         &path,
         look.typo.regular,
@@ -313,6 +333,13 @@ fn destination<'a>(app: &'a App, look: &Look, one: &'a Destination) -> Element<'
         )
         .into()
     };
+    // Nobody plugs a server in.
+    let kinds = one.address.folder().map(|_| {
+        [
+            kind("disk_fixed", DiskKind::AlwaysPlugged),
+            kind("disk_removable", DiskKind::Removable),
+        ]
+    });
     let sheet = pieces::button_on(
         look,
         t("sheet_open"),
@@ -340,12 +367,10 @@ fn destination<'a>(app: &'a App, look: &Look, one: &'a Destination) -> Element<'
         column![head]
             .push(unfinished)
             .push(
-                row([
-                    kind("disk_fixed", DiskKind::AlwaysPlugged),
-                    kind("disk_removable", DiskKind::Removable),
-                    sheet.into(),
-                    remove.into(),
-                ])
+                row(kinds
+                    .into_iter()
+                    .flatten()
+                    .chain([sheet.into(), remove.into()]))
                 .spacing(look.gap(8.0))
                 .wrap()
                 .vertical_spacing(look.gap(8.0)),
@@ -402,6 +427,15 @@ fn schedule<'a>(app: &App, look: &Look, settings: &Settings) -> Element<'a, Mess
         .push(problem)
         .push(line(look, &last))
         .into()
+}
+
+fn search<'a>(app: &App, look: &Look, settings: &Settings) -> Element<'a, Message> {
+    let message = CopiesMessage::Search(!settings.search).into();
+    let toggle = pieces::switch(look, "search_on", settings.search, message);
+    let bytes = app.around.names_size;
+    let size = (settings.search && bytes > 0)
+        .then(|| line(look, &t_with("search_size", &[("size", &size_of(bytes))])));
+    body(look, t("search_desc")).push(toggle).push(size).into()
 }
 
 fn restic<'a>(app: &'a App, look: &Look, settings: &Settings) -> Element<'a, Message> {
@@ -496,12 +530,14 @@ fn about<'a>(app: &App, look: &Look) -> Element<'a, Message> {
             logging::file_path().map(|path| path.display().to_string()),
         ))
         .push(keys(look))
+        // The bar of the list stands at the edge of the page.
+        .width(Length::Fill)
         .into()
 }
 
 /// Every key, in two columns.
 fn keys<'a>(look: &Look) -> Element<'a, Message> {
-    const DO: [&str; 13] = [
+    const DO: [&str; 17] = [
         "keys_tab",
         "keys_space",
         "keys_enter",
@@ -514,6 +550,10 @@ fn keys<'a>(look: &Look) -> Element<'a, Message> {
         "keys_facts",
         "keys_preferences",
         "keys_again",
+        "keys_type",
+        "keys_versions",
+        "keys_day",
+        "keys_undo",
         "keys_close",
     ];
     let color = look.text_in(look.heading, look.ground);

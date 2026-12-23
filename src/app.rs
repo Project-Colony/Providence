@@ -1,51 +1,76 @@
 //! The window: its state, and what each message does. The drawing is in
 //! [`crate::view`].
 
+pub mod cleaning;
 pub mod copies;
+pub mod day;
 #[cfg(test)]
 pub(crate) mod driver;
 pub mod home;
+pub mod outside;
 pub mod past;
 mod pick;
+pub mod practice;
+pub mod put_back;
+pub mod rescue;
 #[cfg(test)]
-mod sample;
+pub(crate) mod sample;
+pub mod search;
+pub mod server;
 pub mod setup;
 pub mod sheet;
 #[cfg(test)]
 mod shots;
+pub mod show;
 #[cfg(test)]
 mod tests;
 pub mod ticks;
+pub mod trace;
 
 use crate::background;
 use crate::engine::caches::Scan;
+use crate::engine::disk::Space;
 use crate::engine::due;
-use crate::engine::history::Task as Job;
+use crate::engine::exclusion::Exclusion;
+use crate::engine::history::History;
+use crate::engine::outside::{Place, Sizes, Surroundings};
+use crate::engine::presence::Presence;
 use crate::engine::progress::{self, Activity};
 use crate::engine::repository;
 use crate::engine::restore::Unfinished;
 use crate::engine::schedule::Schedule;
-use crate::engine::settings::Settings;
+use crate::engine::settings::{Destination, Settings};
 use crate::engine::status::Status;
-use crate::engine::{Failure, Places, disk, files, keyring};
+use crate::engine::volume::{Devices, Standing, Volume};
+use crate::engine::{Failure, Places, catalogue, disk, files, keyring, request, sources};
 use crate::i18n::{self, t, t_with};
 use crate::preferences::{self, Language, Prefs};
 use crate::ui::focus;
 use crate::wording::state::Mood;
 use crate::{single_instance, view, wording};
+use cleaning::CleaningMessage;
 use colony_ui::preferences::Change;
 use colony_ui::theme::{active_palette, effective_accent};
 use copies::{Copies, CopiesMessage};
+use day::DayMessage;
 use home::{Home, HomeMessage, Panel};
 use iced::keyboard::{self, Key, key::Named};
 use iced::time::{self, Duration, Instant};
-use iced::{Element, Subscription, Task, Theme, window};
-use jiff::ZonedDateTime;
+use iced::{Element, Event, Subscription, Task, Theme, event, window};
+use jiff::{Timestamp, ZonedDateTime};
+use outside::{Outside, OutsideMessage};
+use practice::{PracticeMessage, PracticeView};
+use put_back::PutBackMessage;
+use rescue::Rescue;
+use search::SearchMessage;
+use server::ServerMessage;
 use setup::{Setup, SetupMessage};
 use sheet::{SheetMessage, SheetView};
+use show::ShowMessage;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
+use trace::TraceMessage;
 
 pub struct App {
     pub prefs: Prefs,
@@ -73,9 +98,15 @@ pub struct App {
     pub activity: Activity,
     pub around: Around,
     pub home: Home,
+    /// What is chosen on the page of what is not in the copies.
+    pub outside: Outside,
     /// The recovery sheet on the screen.
     pub sheet: Option<SheetView>,
+    /// The password of a sheet, typed to prove that it can be read.
+    pub practice: Option<PracticeView>,
     pub notice: Option<Notice>,
+    /// The file someone asked to see, until the copies are read.
+    to_show: Option<PathBuf>,
 }
 
 #[derive(Debug, Default)]
@@ -89,40 +120,106 @@ pub enum Page {
 /// window if it were asked while drawing.
 #[derive(Debug, Clone, Default)]
 pub struct Around {
-    /// The caches the last copy left out.
+    /// What the last copy met in the chosen folders.
     pub scan: Scan,
     /// The chosen folders that are not there.
     pub gone: HashSet<PathBuf>,
-    /// The free space of each destination, by id.
-    pub free: HashMap<String, u64>,
+    /// Everything that is not in the copies.
+    pub outside: Vec<Place>,
+    /// The disk that receives the copies and holds the games too, by its name.
+    pub games_beside: Option<String>,
+    /// The names of the games of this computer, by the path of their saves
+    /// inside a copy.
+    pub games: HashMap<String, String>,
+    /// The size of the disk of each destination and what is free, by id. The
+    /// last one known for a disk that is not there.
+    pub space: HashMap<String, Space>,
     /// The destinations whose copies are there, by id. `None` before the first
     /// reading.
     pub here: Option<HashSet<String>>,
+    /// Where the disks of the others are, by id.
+    pub standing: HashMap<String, Standing>,
+    /// What the lists of names take on the disk of this computer.
+    pub names_size: u64,
+    /// The file systems the settings do not know yet, by id.
+    pub volumes: Vec<(String, Volume)>,
 }
 
 impl Around {
-    fn read(places: &Places, settings: Option<&Settings>) -> Self {
+    fn read(places: &Places, status: Option<&Status>) -> Self {
+        let settings = status.map(|status| &status.settings);
         let scan = Scan::load(places).unwrap_or_else(|error| {
             tracing::warn!("cannot read the skipped caches: {error}");
             Scan::default()
         });
         let folders = settings.map_or(&[][..], |settings| &settings.folders);
         let destinations = settings.map_or(&[][..], |settings| &settings.destinations);
+        let nothing = History::default();
+        let history = status.map_or(&nothing, |status| &status.history);
+        let surroundings = Surroundings::now(history);
+        let is_here = |one: &Destination| one.address.is_there();
+        let on_disk = |one: &Destination| one.address.folder().map(Path::to_path_buf);
+        let devices = Devices::default();
+        let saves = &surroundings.steam.saves;
+        let disks_of_games: HashSet<String> = saves
+            .iter()
+            .map(|one| &one.library)
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .filter_map(|library| Some(disk::of(library)?.name))
+            .collect();
+        let shares_a_disk = |one: &&Destination| {
+            let disk = on_disk(one).and_then(|folder| disk::of(&folder));
+            disk.is_some_and(|disk| disks_of_games.contains(&disk.name))
+        };
         Self {
+            outside: settings.map_or_else(Vec::new, |settings| {
+                let sizes = Sizes::load(places);
+                let now = Timestamp::now();
+                crate::engine::outside::list(settings, &surroundings, &scan, &sizes, now)
+            }),
+            games_beside: destinations
+                .iter()
+                .find(shares_a_disk)
+                .map(|one| one.name.clone()),
+            games: saves
+                .iter()
+                .map(|one| (repository::path_in_copy(&one.path), one.game.clone()))
+                .collect(),
+            standing: destinations
+                .iter()
+                .filter(|one| !is_here(one))
+                .filter_map(|one| Some((one.id.clone(), devices.standing(one.volume.as_ref()?))))
+                .collect(),
+            volumes: destinations
+                .iter()
+                .filter(|one| one.is_ready() && is_here(one))
+                .filter_map(|one| {
+                    let now = devices.volume_of(one.address.folder()?)?;
+                    let is_known = one.volume.as_ref().is_some_and(|old| old.is_same(&now));
+                    (!is_known).then(|| (one.id.clone(), now))
+                })
+                .collect(),
+            names_size: catalogue::size(places),
             scan,
             gone: folders
                 .iter()
                 .filter(|one| !one.is_dir())
                 .cloned()
                 .collect(),
-            free: destinations
+            space: destinations
                 .iter()
-                .filter_map(|one| Some((one.id.clone(), disk::free_space(&one.path)?)))
+                .filter_map(|one| {
+                    let now = on_disk(one).filter(|_| is_here(one));
+                    let now = now.and_then(|folder| disk::space(&folder));
+                    let seen = || Presence::load(places, &one.id)?.space;
+                    Some((one.id.clone(), now.or_else(seen)?))
+                })
                 .collect(),
             here: Some(
                 destinations
                     .iter()
-                    .filter(|one| repository::is_present(&one.path))
+                    .filter(|one| is_here(one))
                     .map(|one| one.id.clone())
                     .collect(),
             ),
@@ -140,6 +237,8 @@ pub struct Notice {
     pub detail: Option<String>,
     /// When it leaves on its own. `None` for what must be read.
     pub until: Option<Instant>,
+    /// The rules this is about, which can be taken away again.
+    pub left_out: Vec<Exclusion>,
 }
 
 impl Notice {
@@ -152,6 +251,16 @@ impl Notice {
             todo: None,
             detail: None,
             until: Some(Instant::now() + LASTS),
+            left_out: Vec::new(),
+        }
+    }
+
+    /// Something the user should know, which stays until it is closed.
+    pub fn warning(what: &str) -> Self {
+        Self {
+            mood: Mood::Warning,
+            until: None,
+            ..Self::information(what)
         }
     }
 
@@ -163,6 +272,7 @@ impl Notice {
             todo: Some(explanation.todo),
             detail: explanation.detail,
             until: None,
+            left_out: Vec::new(),
         }
     }
 
@@ -173,6 +283,7 @@ impl Notice {
             todo: Some(t("change_not_saved_todo").to_string()),
             detail: Some(error.to_string()),
             until: None,
+            left_out: Vec::new(),
         }
     }
 
@@ -204,6 +315,7 @@ pub enum Message {
     Preference(Change),
     Language(Language),
     Copies(CopiesMessage),
+    Cleaning(CleaningMessage),
 
     Read(Result<Box<Status>, Failure>, Box<Around>),
     /// Every minute: the time passes, and the timer works on its own.
@@ -215,13 +327,25 @@ pub enum Message {
     /// Looks at the work under way.
     Look,
     Home(HomeMessage),
+    Outside(OutsideMessage),
     /// A key that acts on the main screen, wherever the user is.
     Shortcut(HomeMessage),
+    Day(DayMessage),
+    Trace(TraceMessage),
+    Search(SearchMessage),
+    PutBack(PutBackMessage),
     Setup(Box<SetupMessage>),
+    Server(ServerMessage),
     Sheet(SheetMessage),
+    Practice(PracticeMessage),
+    Show(ShowMessage),
 
     Focus(bool),
+    /// Letters typed on the main screen, where no field took them.
+    Typed(String),
     Escape,
+    /// Escape in a text field, which only leaves the field on its own.
+    LeaveField,
     CopyText(String),
     ShowFile(PathBuf),
     DismissNotice,
@@ -244,8 +368,11 @@ impl Default for App {
             activity: Activity::Idle,
             around: Around::default(),
             home: Home::default(),
+            outside: Outside::default(),
             sheet: None,
+            practice: None,
             notice: None,
+            to_show: None,
         }
     }
 }
@@ -253,7 +380,8 @@ impl Default for App {
 impl App {
     /// The state at launch, with the saved preferences in effect before the
     /// first frame is drawn.
-    pub fn boot() -> (Self, Task<Message>) {
+    /// `file` is the one to show, for `providence show`.
+    pub fn boot(file: Option<PathBuf>) -> (Self, Task<Message>) {
         let prefs_path = preferences::file_path();
         let loaded = prefs_path
             .as_deref()
@@ -278,6 +406,7 @@ impl App {
                     todo: None,
                     detail: Some(error),
                     until: None,
+                    left_out: Vec::new(),
                 }
             }),
             prefs,
@@ -287,12 +416,14 @@ impl App {
                 .inspect_err(|error| tracing::warn!("no timer: {error}"))
                 .ok(),
             status,
+            to_show: file,
             ..Self::default()
         };
         // The keyring first: everything that opens a repository needs it.
         let start = background::once(keyring::connect).discard();
         let read = app.read_status();
-        (app, start.chain(read))
+        let recovered = app.recover_put_back();
+        (app, start.chain(read).chain(recovered))
     }
 
     pub fn status(&self) -> Option<&Status> {
@@ -328,10 +459,11 @@ impl App {
                 self.save_preferences();
             }
             Message::Copies(message) => return self.update_copies(message),
+            Message::Cleaning(message) => return self.update_cleaning(message),
             Message::Read(result, around) => {
                 let before = std::mem::replace(&mut self.around, *around);
-                let followed = self.follow(result);
-                return Task::batch([followed, self.welcome(&before)]);
+                let followed = self.follow(result, before.here.as_ref());
+                return Task::batch([followed, self.welcome(&before), self.learn_volumes()]);
             }
             Message::Minute => return self.read_status(),
             Message::Again => {
@@ -341,18 +473,48 @@ impl App {
             Message::Close(id) => return self.close(id),
             Message::Look => return self.look(),
             Message::Home(message) => return self.update_home(message),
+            Message::Outside(message) => return self.update_outside(message),
             Message::Shortcut(message) => {
+                // The question about old copies stands where the folders were.
+                let is_free = self.home.cleaning.is_none()
+                    || matches!(
+                        message,
+                        HomeMessage::Step(_)
+                            | HomeMessage::Month(_)
+                            | HomeMessage::First
+                            | HomeMessage::Last
+                            | HomeMessage::Panel(_)
+                    );
                 let is_on_screen = matches!(self.page, Page::Home)
+                    && is_free
                     && !self.preferences_open
-                    && (self.home.panel == Panel::None || matches!(message, HomeMessage::Panel(_)));
+                    && match self.home.panel {
+                        Panel::None => true,
+                        Panel::Outside if matches!(message, HomeMessage::Up) => true,
+                        // The versions follow each other on the whole window too.
+                        Panel::Look => !matches!(message, HomeMessage::Up),
+                        _ => matches!(message, HomeMessage::Panel(_)),
+                    };
                 if is_on_screen {
                     return self.update_home(message);
                 }
             }
+            Message::Day(message) => return self.update_day(message),
+            Message::Trace(message) => return self.update_trace(message),
+            Message::Search(message) => return self.update_search(message),
+            Message::PutBack(message) => return self.update_put_back(message),
             Message::Setup(message) => return self.update_setup(*message),
+            Message::Server(message) => return self.update_server(message),
             Message::Sheet(message) => return self.update_sheet(message),
+            Message::Practice(message) => return self.update_practice(message),
+            Message::Show(message) => return self.update_show(message),
             Message::Focus(forward) => return focus::step(forward),
+            Message::Typed(text) => return self.type_on_screen(text),
             Message::Escape => return self.escape(),
+            Message::LeaveField if self.search().is_some() && !self.preferences_open => {
+                self.close_search();
+            }
+            Message::LeaveField => {}
             Message::CopyText(text) => return iced::clipboard::write(text),
             Message::ShowFile(path) => self.show_folder(&path),
             Message::DismissNotice => self.notice = None,
@@ -375,6 +537,36 @@ impl App {
         }
     }
 
+    /// Is the main screen in front, with nothing over it?
+    fn is_home(&self) -> bool {
+        matches!(self.page, Page::Home) && !self.preferences_open && self.home.panel == Panel::None
+    }
+
+    /// `H` shows the versions of the file that is chosen, or closes them. Any other letter
+    /// begins a search, and takes along an `H` typed just before it: that was the first
+    /// letter of a word.
+    fn type_on_screen(&mut self, text: String) -> Task<Message> {
+        const MOMENT: Duration = Duration::from_millis(1200);
+        if !self.is_home() || self.home.cleaning.is_some() {
+            return Task::none();
+        }
+        let held = self.home.held_letter.take();
+        if text.eq_ignore_ascii_case("h") {
+            let is_open = self.home.trace.is_some();
+            if is_open || self.ticked_file().is_some() {
+                self.home.held_letter = Some((Instant::now(), text));
+                return if is_open {
+                    self.close_trace()
+                } else {
+                    self.update(TraceMessage::Open.into())
+                };
+            }
+        }
+        let held = held.filter(|(at, _)| at.elapsed() < MOMENT);
+        let word = held.map_or_else(String::new, |(_, letter)| letter) + &text;
+        self.update(SearchMessage::Begin(word).into())
+    }
+
     /// Closes what is on top, one thing at a time. It never stops a copy.
     fn escape(&mut self) -> Task<Message> {
         if self.notice.take().is_some() {
@@ -386,14 +578,25 @@ impl App {
                 setup.caches_open = false;
             }
             Task::none()
+        } else if self.home.comparison.is_some() {
+            self.update(PutBackMessage::EndComparison.into())
+        } else if matches!(self.home.rescue, Rescue::Unsure(_)) && self.is_home() {
+            self.update(HomeMessage::NeverMind.into())
+        } else if matches!(self.home.rescue, Rescue::Asking(_)) {
+            self.update(PutBackMessage::GiveUp.into())
+        } else if self.home.panel == Panel::Outside {
+            self.update(HomeMessage::Up.into())
         } else if self.home.panel != Panel::None {
             self.home.panel = Panel::None;
             self.sheet = None;
+            self.practice = None;
             Task::none()
-        } else if self.home.folder.is_some() {
+        } else if self.home.cleaning.is_some() {
+            self.leave_cleaning()
+        } else if self.home.is_inside() {
             self.update(HomeMessage::Up.into())
         } else {
-            Task::none()
+            self.update(DayMessage::Close.into())
         }
     }
 
@@ -404,15 +607,19 @@ impl App {
         };
         background::once(move || {
             let status = Status::read(&places, &ZonedDateTime::now()).map(Box::new);
-            let settings = status.as_ref().ok().map(|status| &status.settings);
-            let around = Box::new(Around::read(&places, settings));
+            let read = status.as_ref().ok().map(Box::as_ref);
+            let around = Box::new(Around::read(&places, read));
             (status, around)
         })
         .map(|(status, around)| Message::Read(status, around))
     }
 
     /// Takes a new reading of the state.
-    fn follow(&mut self, result: Result<Box<Status>, Failure>) -> Task<Message> {
+    fn follow(
+        &mut self,
+        result: Result<Box<Status>, Failure>,
+        before: Option<&HashSet<String>>,
+    ) -> Task<Message> {
         self.now = ZonedDateTime::now();
         let first = !matches!(self.status, Some(Ok(_)));
         if let Ok(status) = &result {
@@ -435,12 +642,13 @@ impl App {
         if matches!(self.page, Page::Setup(_)) {
             return Task::none();
         }
+        self.answer();
         let mut tasks = vec![self.refresh_past()];
-        // Not every minute: reading the repository may ask to unlock the
-        // keyring.
-        if self.needs_repository() {
-            tasks.push(self.read_repository());
-        }
+        let ids = self.unread_repositories(before);
+        tasks.push(self.read_repositories(ids));
+        tasks.push(self.show_file());
+        // A copy that has just ended has new names.
+        tasks.push(self.look_for());
         if first {
             // Once at each launch: Colony may have moved the program since.
             tasks.push(self.follow_schedule());
@@ -448,23 +656,52 @@ impl App {
         Task::batch(tasks)
     }
 
-    /// Copies to a disk that was plugged in while the window is open. The timer
-    /// may be an hour away, and the disk gone before that.
+    /// Starts a pass for a disk that was plugged in while the window is open. The
+    /// timer may be an hour away, and the disk gone before that. The pass decides
+    /// what to do there: nobody asked for a copy, and a game may be running.
     fn welcome(&mut self, before: &Around) -> Task<Message> {
         // A copy the user has just asked for may not run yet.
         if matches!(self.page, Page::Setup(_)) || self.home.asked.is_some() {
             return Task::none();
         }
         let ids = self.arrived(before);
-        if ids.is_empty() {
+        // On a new computer the folders may only be in the copies yet.
+        let has_files = || {
+            let settings = self.settings();
+            settings.is_some_and(|settings| !sources::expected(settings).is_empty())
+        };
+        let Some(places) = self
+            .places
+            .clone()
+            .filter(|_| !ids.is_empty() && has_files())
+        else {
+            return Task::none();
+        };
+        background::once(move || request::wake(&places))
+            .map(|result| HomeMessage::Asked(result).into())
+    }
+
+    /// Writes down the file system of each disk the first time it is there, and
+    /// has the copies start when it is plugged in.
+    fn learn_volumes(&mut self) -> Task<Message> {
+        let found = std::mem::take(&mut self.around.volumes);
+        if found.is_empty() || matches!(self.page, Page::Setup(_)) {
             return Task::none();
         }
-        self.ask(ids, Job::Copy)
+        let saved = self.change(move |settings| {
+            for (id, volume) in &found {
+                let mut all = settings.destinations.iter_mut();
+                if let Some(one) = all.find(|one| one.id == *id) {
+                    one.volume = Some(volume.clone());
+                }
+            }
+        });
+        Task::batch([saved, self.follow_schedule()])
     }
 
     /// The destinations that were not there at the last reading and are due.
     fn arrived(&self, before: &Around) -> Vec<String> {
-        let (Some(status), Some(before), Some(here)) =
+        let (Some(status), Some(before_here), Some(here)) =
             (self.status(), &before.here, &self.around.here)
         else {
             return Vec::new();
@@ -472,12 +709,25 @@ impl App {
         if !status.settings.automatic {
             return Vec::new();
         }
-        let folders = repository::expected(&status.settings);
-        status
+        // Nobody mounts a disk on some desktops. The pass then does.
+        let is_there = |here: &HashSet<String>, around: &Around, id: &String| {
+            here.contains(id) || around.standing.get(id) == Some(&Standing::Plugged)
+        };
+        let has_arrived = |one: &&Destination| {
+            is_there(here, &self.around, &one.id) && !is_there(before_here, before, &one.id)
+        };
+        let arrived: Vec<_> = status
             .destinations
             .iter()
             .map(|one| &one.destination)
-            .filter(|one| here.contains(&one.id) && !before.contains(&one.id))
+            .filter(has_arrived)
+            .collect();
+        if arrived.is_empty() {
+            return Vec::new();
+        }
+        let folders = sources::expected(&status.settings);
+        arrived
+            .into_iter()
             .filter(|one| due::copy_is_due(one, &status.history, &folders, &self.now))
             .map(|one| one.id.clone())
             .collect()
@@ -502,10 +752,15 @@ impl App {
         let Some(places) = &self.places else {
             return Task::none();
         };
-        let come = if single_instance::is_called(places) {
-            come_forward()
-        } else {
-            Task::none()
+        let come = match single_instance::called(places) {
+            Some(call) => {
+                self.to_show = call.file.or(self.to_show.take());
+                Task::batch([come_forward(), self.show_file()])
+            }
+            None => Task::none(),
+        };
+        let Some(places) = &self.places else {
+            return come;
         };
         if matches!(self.page, Page::Setup(_)) {
             return Task::batch([come, self.look_for_disks()]);
@@ -521,6 +776,9 @@ impl App {
             .home
             .asked
             .is_some_and(|asked| asked.elapsed() > PATIENCE);
+        if silent && let Some(awaited) = &mut self.home.awaited {
+            awaited.silent = true;
+        }
         if ended || silent {
             self.home.asked = None;
             self.home.stale = true;
@@ -550,24 +808,31 @@ impl App {
                 todo: None,
                 detail: Some(error.to_string()),
                 until: None,
+                left_out: Vec::new(),
             });
         }
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let keys = keyboard::listen().filter_map(|event| match event {
-            keyboard::Event::KeyPressed {
-                key,
-                physical_key,
-                modifiers,
-                ..
-            } => key_message(&key, physical_key, modifiers),
+        let keys = event::listen_with(|event, status, _| match event {
+            Event::Keyboard(event) => match status {
+                event::Status::Ignored => key_message(&event),
+                event::Status::Captured => key_in_field(&event),
+            },
             _ => None,
         });
+        // The open proof asks for the disks that are away. Their buttons must
+        // follow when one is plugged in.
+        let is_watched = self.home.panel == Panel::Proof
+            && self.status().is_some_and(|status| {
+                let mut all = status.destinations.iter();
+                !all.all(|one| self.is_here(&one.destination.id))
+            });
+        let pace = if is_watched { 3 } else { 60 };
         Subscription::batch([
             keys,
             time::every(Duration::from_millis(500)).map(|_| Message::Look),
-            time::every(Duration::from_secs(60)).map(|_| Message::Minute),
+            time::every(Duration::from_secs(pace)).map(|_| Message::Minute),
             window::close_requests().map(Message::Close),
         ])
     }
@@ -606,15 +871,31 @@ fn come_forward() -> Task<Message> {
     })
 }
 
+/// The keys a text field took for itself.
+fn key_in_field(event: &keyboard::Event) -> Option<Message> {
+    let keyboard::Event::KeyPressed { key, .. } = event else {
+        return None;
+    };
+    (*key == Key::Named(Named::Escape)).then_some(Message::LeaveField)
+}
+
 /// The keys no control took for itself.
-fn key_message(
-    key: &Key,
-    physical: keyboard::key::Physical,
-    modifiers: keyboard::Modifiers,
-) -> Option<Message> {
+fn key_message(event: &keyboard::Event) -> Option<Message> {
+    let keyboard::Event::KeyPressed {
+        key,
+        physical_key,
+        modifiers,
+        text,
+        ..
+    } = event
+    else {
+        return None;
+    };
     if modifiers.command() {
         // The character, not the position: these are named after a letter.
-        return match key.to_latin(physical) {
+        return match key.to_latin(*physical_key) {
+            Some('f') => Some(SearchMessage::Begin(String::new()).into()),
+            Some('z') => Some(PutBackMessage::UndoKey.into()),
             Some('b') => Some(Message::Shortcut(HomeMessage::CopyNow)),
             Some('r') => Some(Message::Shortcut(HomeMessage::Rescue)),
             Some('i') => Some(Message::Shortcut(HomeMessage::Panel(Panel::Proof))),
@@ -623,7 +904,11 @@ fn key_message(
         };
     }
     let Key::Named(named) = key else {
-        return None;
+        let is_plain = !modifiers.alt() && !modifiers.logo();
+        let text = text
+            .as_ref()
+            .filter(|text| is_plain && !text.is_empty() && !text.chars().any(char::is_control));
+        return text.map(|text| Message::Typed(text.to_string()));
     };
     let message = match named {
         Named::Tab => return Some(Message::Focus(!modifiers.shift())),
@@ -632,6 +917,7 @@ fn key_message(
         Named::Backspace => HomeMessage::Up,
         Named::ArrowLeft => HomeMessage::Step(-1),
         Named::ArrowRight => HomeMessage::Step(1),
+        Named::ArrowDown => return Some(SearchMessage::Results.into()),
         Named::PageUp => HomeMessage::Month(false),
         Named::PageDown => HomeMessage::Month(true),
         Named::Home => HomeMessage::First,

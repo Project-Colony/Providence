@@ -4,8 +4,13 @@
 //! holds the full path of this program and [`Schedule::install`], called at
 //! each launch, writes it again when it changed. Elsewhere than on Linux with
 //! systemd there is no schedule, and [`Schedule::state`] says so.
+//!
+//! A second service starts the same pass when a removable disk is plugged in.
+//! systemd sees the device of each file system, and starts what that device
+//! wants. The timer finds what this one misses.
 
 use super::failure::Failure;
+use super::settings::{DiskKind, Settings};
 use crate::NAME;
 use colony_ui::paths::locate;
 use serde::Serialize;
@@ -17,6 +22,9 @@ use std::process::{Command, Stdio};
 
 const SERVICE: &str = "providence.service";
 const TIMER: &str = "providence.timer";
+const DISK_SERVICE: &str = "providence-disk.service";
+
+const SERVICE_NAME: &str = "Providence, encrypted copies of personal files";
 
 /// The wall clock, not a delay since the last run: a computer that slept or
 /// was off runs the missed pass as soon as it is back (`Persistent`).
@@ -68,23 +76,80 @@ impl Schedule {
         })
     }
 
-    /// Writes the two units if they are missing or different, and starts the
-    /// timer. Does nothing that shows when all is well already.
-    pub fn install(&self) -> Result<(), Failure> {
-        if self.state() == TimerState::Active {
-            return Ok(());
+    /// Writes the units if they are missing or different, and starts the timer.
+    /// Does nothing that shows when all is well already.
+    pub fn install(&self, settings: &Settings) -> Result<(), Failure> {
+        if self.state() != TimerState::Active {
+            self.write()?;
         }
+        self.follow_disks(settings)
+    }
+
+    /// Writes everything again and starts a pass now, for a timer that says it
+    /// runs while nothing comes of it.
+    pub fn repair(&self, settings: &Settings) -> Result<(), Failure> {
+        self.write()?;
+        self.follow_disks(settings)?;
+        self.systemctl(&["restart", TIMER])?;
+        self.systemctl(&["start", "--no-block", SERVICE])
+    }
+
+    fn write(&self) -> Result<(), Failure> {
         fs::create_dir_all(&self.folder)?;
-        fs::write(self.folder.join(SERVICE), self.service_text()?)?;
+        fs::write(self.folder.join(SERVICE), self.service_text(SERVICE_NAME)?)?;
         fs::write(self.folder.join(TIMER), TIMER_TEXT)?;
         self.systemctl(&["daemon-reload"])?;
         // `reenable` and not `enable`, which keeps links that lead elsewhere.
         self.systemctl(&["reenable", "--now", TIMER])
     }
 
+    /// Makes the second service follow the removable disks.
+    fn follow_disks(&self, settings: &Settings) -> Result<(), Failure> {
+        let removable = settings
+            .destinations
+            .iter()
+            .filter(|one| one.is_ready() && one.disk == DiskKind::Removable);
+        let mut devices: Vec<_> = removable
+            .filter_map(|one| Some(device_unit(&one.volume.as_ref()?.uuid)))
+            .collect();
+        devices.sort();
+        devices.dedup();
+        if devices.is_empty() {
+            return self.forget_disks();
+        }
+        let text = format!(
+            "{}\n[Install]\nWantedBy={}\n",
+            self.service_text("Providence, a copy to a disk that was just plugged in")?,
+            devices.join(" ")
+        );
+        let unit = self.folder.join(DISK_SERVICE);
+        let is_known = fs::read_to_string(&unit).is_ok_and(|found| found == text);
+        if is_known && self.systemctl(&["is-enabled", DISK_SERVICE]).is_ok() {
+            return Ok(());
+        }
+        fs::write(unit, text)?;
+        self.systemctl(&["daemon-reload"])?;
+        // Not `--now`: the disks that are there are the work of the timer.
+        self.systemctl(&["reenable", DISK_SERVICE])
+    }
+
+    fn forget_disks(&self) -> Result<(), Failure> {
+        let unit = self.folder.join(DISK_SERVICE);
+        if !unit.exists() {
+            return Ok(());
+        }
+        self.systemctl(&["disable", DISK_SERVICE])?;
+        super::files::remove(&unit)?;
+        self.systemctl(&["daemon-reload"])
+    }
+
     /// Stops the timer and removes the units. A pass under way goes on.
     pub fn remove(&self) -> Result<(), Failure> {
-        if !self.has_systemd() || self.state() == TimerState::Missing {
+        if !self.has_systemd() {
+            return Ok(());
+        }
+        self.forget_disks()?;
+        if self.state() == TimerState::Missing {
             return Ok(());
         }
         self.systemctl(&["disable", "--now", TIMER])?;
@@ -101,7 +166,7 @@ impl Schedule {
         let holds = |unit: &str, text: &str| {
             fs::read_to_string(self.folder.join(unit)).map(|found| found == text)
         };
-        let service = self.service_text().unwrap_or_default();
+        let service = self.service_text(SERVICE_NAME).unwrap_or_default();
         // One that runs without being enabled is gone at the next login.
         let runs = || {
             ["is-active", "is-enabled"]
@@ -144,11 +209,11 @@ impl Schedule {
         })
     }
 
-    fn service_text(&self) -> io::Result<String> {
+    fn service_text(&self, description: &str) -> io::Result<String> {
         Ok(format!(
             "\
 [Unit]
-Description=Providence, encrypted copies of personal files
+Description={description}
 
 [Service]
 Type=oneshot
@@ -160,6 +225,20 @@ IOSchedulingPriority=7
             quote(&self.program)?
         ))
     }
+}
+
+/// The unit systemd gives to the file system with this number, once it is
+/// plugged in. The same as `systemd-escape --path --suffix=device`.
+fn device_unit(uuid: &str) -> String {
+    let mut name = String::from("dev-disk-by\\x2duuid-");
+    for byte in uuid.bytes() {
+        if byte.is_ascii_alphanumeric() || b":_.".contains(&byte) {
+            name.push(char::from(byte));
+        } else {
+            name.push_str(&format!("\\x{byte:02x}"));
+        }
+    }
+    name + ".device"
 }
 
 /// Quotes a path for ExecStart. `%` starts a specifier there; `$` is safe, as
@@ -198,6 +277,8 @@ fn own_program() -> io::Result<PathBuf> {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    use crate::engine::setup;
+    use crate::engine::volume::Volume;
     use std::os::unix::fs::PermissionsExt;
 
     /// A systemctl that writes down its arguments. The timer is active, or
@@ -207,7 +288,8 @@ mod tests {
         let text = format!(
             "#!/bin/sh\ncd '{}'\necho \"$*\" >> calls\ncase \"$2\" in\n\
              is-active) [ -e active ];;\nis-enabled) [ -e enabled ];;\n\
-             reenable) touch active enabled;;\ndisable) rm -f active enabled;;\nesac\n",
+             reenable) case \"$*\" in *timer) touch active enabled;; esac;;\n\
+             disable) case \"$*\" in *timer) rm -f active enabled;; esac;;\nesac\n",
             root.display()
         );
         fs::write(&systemctl, text).unwrap();
@@ -229,30 +311,36 @@ mod tests {
 
         assert_eq!(schedule.state(), TimerState::Missing);
         assert!(!schedule.start_now());
-        schedule.install().unwrap();
+        let settings = Settings::default();
+        schedule.install(&settings).unwrap();
         assert_eq!(schedule.state(), TimerState::Active);
         assert!(service().contains("ExecStart=\"/opt/My $Apps/100%%/providence\" run\n"));
         assert!(calls().contains("--user daemon-reload\n--user reenable --now providence.timer\n"));
 
         // Installed again at each launch, it leaves a healthy timer alone.
         fs::remove_file(root.join("calls")).unwrap();
-        schedule.install().unwrap();
+        schedule.install(&settings).unwrap();
         assert!(!calls().contains("reenable"));
 
         for file in ["active", "enabled"] {
             fs::remove_file(root.join(file)).unwrap();
             assert_eq!(schedule.state(), TimerState::Stopped, "not {file}");
-            schedule.install().unwrap();
+            schedule.install(&settings).unwrap();
             assert_eq!(schedule.state(), TimerState::Active);
         }
 
         // The program moved.
-        schedule.program = "/home/lin/providence".into();
+        schedule.program = "/home/ada/providence".into();
         assert_eq!(schedule.state(), TimerState::Outdated);
-        schedule.install().unwrap();
-        assert!(service().contains("ExecStart=\"/home/lin/providence\" run\n"));
+        schedule.install(&settings).unwrap();
+        assert!(service().contains("ExecStart=\"/home/ada/providence\" run\n"));
         assert!(schedule.start_now());
         assert!(calls().ends_with("--user start --no-block providence.service\n"));
+
+        // Active, and silent all the same: the user asks for more than a look.
+        fs::remove_file(root.join("calls")).unwrap();
+        schedule.repair(&settings).unwrap();
+        assert!(calls().contains("reenable --now providence.timer\n--user restart providence.timer\n--user start --no-block providence.service\n"));
 
         schedule.remove().unwrap();
         assert_eq!(schedule.state(), TimerState::Missing);
@@ -261,13 +349,78 @@ mod tests {
     }
 
     #[test]
+    fn a_disk_that_is_plugged_in_starts_a_pass() {
+        let root = tempfile::tempdir().unwrap();
+        let schedule = schedule(root.path());
+        let unit = root.path().join("units").join(DISK_SERVICE);
+        let calls = || fs::read_to_string(root.path().join("calls")).unwrap();
+        let disk = |uuid: &str, kind| {
+            let mut one = setup::destination("d".into(), "/mnt/d", kind).unwrap();
+            one.repository = Some("r".into());
+            one.sheet_confirmed = true;
+            one.volume = Some(Volume {
+                uuid: uuid.into(),
+                container: None,
+                inside: PathBuf::new(),
+            });
+            one
+        };
+        let mut settings = Settings {
+            destinations: vec![disk("fixed", DiskKind::AlwaysPlugged)],
+            ..Settings::default()
+        };
+        schedule.install(&settings).unwrap();
+        assert!(!unit.exists(), "the timer is enough for this one");
+
+        settings
+            .destinations
+            .push(disk("AB12-CD34", DiskKind::Removable));
+        schedule.install(&settings).unwrap();
+        let text = fs::read_to_string(&unit).unwrap();
+        assert!(text.contains("ExecStart=\"/opt/My $Apps/100%%/providence\" run\n"));
+        let wanted = "WantedBy=dev-disk-by\\x2duuid-AB12\\x2dCD34.device\n";
+        assert!(text.ends_with(wanted), "{text}");
+        assert!(calls().ends_with("reenable providence-disk.service\n"));
+
+        fs::remove_file(root.path().join("calls")).unwrap();
+        fs::write(root.path().join("enabled"), "").unwrap();
+        schedule.install(&settings).unwrap();
+        assert!(!calls().contains("reenable"), "nothing changed");
+
+        settings.destinations.truncate(1);
+        schedule.install(&settings).unwrap();
+        assert!(!unit.exists());
+        settings
+            .destinations
+            .push(disk("AB12-CD34", DiskKind::Removable));
+        schedule.install(&settings).unwrap();
+        schedule.remove().unwrap();
+        assert_eq!(fs::read_dir(root.path().join("units")).unwrap().count(), 0);
+    }
+
+    /// What `systemd-escape --path --suffix=device` answers.
+    #[test]
+    fn the_unit_of_a_device_is_escaped_like_systemd_does() {
+        for (uuid, unit) in [
+            (
+                "1c2f7e5a-1111-2222",
+                r"dev-disk-by\x2duuid-1c2f7e5a\x2d1111\x2d2222.device",
+            ),
+            (r"A\x20B", r"dev-disk-by\x2duuid-A\x5cx20B.device"),
+            ("é%1", r"dev-disk-by\x2duuid-\xc3\xa9\x251.device"),
+        ] {
+            assert_eq!(device_unit(uuid), unit);
+        }
+    }
+
+    #[test]
     fn a_path_systemd_refuses_is_an_error_and_not_a_dead_timer() {
         let root = tempfile::tempdir().unwrap();
         let schedule = Schedule {
-            program: "/home/lin/it's here/providence".into(),
+            program: "/home/ada/it's here/providence".into(),
             ..schedule(root.path())
         };
-        assert!(schedule.install().is_err());
+        assert!(schedule.install(&Settings::default()).is_err());
         assert_ne!(schedule.state(), TimerState::Active);
     }
 

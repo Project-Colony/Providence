@@ -5,6 +5,7 @@ use super::failure::Failure;
 use super::password::Password;
 use super::restic::OLDEST;
 use super::settings::Destination;
+use super::ssh::Server;
 use crate::i18n::{t, t_with};
 use jiff::ZonedDateTime;
 use std::io::Write;
@@ -15,6 +16,8 @@ use std::process::{Command, Stdio};
 #[derive(Debug, Clone)]
 pub struct Sheet {
     pub name: String,
+    /// Why it is worth keeping.
+    pub intro: String,
     pub address: String,
     pub password: Password,
     /// The date on the sheet.
@@ -31,36 +34,53 @@ pub struct Step {
 
 impl Sheet {
     pub fn new(destination: &Destination, password: Password, now: &ZonedDateTime) -> Self {
-        let address = destination.path.display().to_string();
+        let address = destination.address.to_string();
         let repository = quote(&address);
         let step = |key: &str, command: Option<String>| Step {
             what: t(key).to_string(),
             command,
         };
+        let (intro, reach) = match destination.address.server() {
+            None => ("sheet_intro", vec![step("sheet_step_plug", None)]),
+            Some(server) => ("sheet_intro_server", steps_to_server(server)),
+        };
+        let mut steps = vec![Step {
+            what: t_with("sheet_step_install", &[("version", &OLDEST.to_string())]),
+            command: None,
+        }];
+        steps.extend(reach);
+        steps.extend([
+            step(
+                "sheet_step_list",
+                Some(format!("restic -r {repository} snapshots")),
+            ),
+            step(
+                "sheet_step_restore",
+                Some(format!(
+                    "restic -r {repository} restore latest --verify --target {}",
+                    t("sheet_target")
+                )),
+            ),
+        ]);
         Self {
             name: destination.name.clone(),
+            intro: t(intro).to_string(),
             password,
             written: now.strftime("%Y-%m-%d").to_string(),
-            steps: vec![
-                Step {
-                    what: t_with("sheet_step_install", &[("version", &OLDEST.to_string())]),
-                    command: None,
-                },
-                step("sheet_step_plug", None),
-                step(
-                    "sheet_step_list",
-                    Some(format!("restic -r {repository} snapshots")),
-                ),
-                step(
-                    "sheet_step_restore",
-                    Some(format!(
-                        "restic -r {repository} restore latest --verify --target {}",
-                        t("sheet_target")
-                    )),
-                ),
-            ],
+            steps,
             address,
         }
+    }
+
+    /// The same with the fingerprint of the server: ssh asks on a new computer whether it
+    /// is the right one, and nothing else is left to compare it with.
+    pub fn with_fingerprint(mut self, fingerprint: &str) -> Self {
+        let check = t_with("sheet_step_fingerprint", &[("fingerprint", fingerprint)]);
+        // The step about the server, before the first connection.
+        if let Some(step) = self.steps.get_mut(1) {
+            step.what = format!("{} {check}", step.what);
+        }
+        self
     }
 
     /// The sheet as plain text, for the printer.
@@ -68,7 +88,7 @@ impl Sheet {
         let mut text = format!(
             "{}\n\n{}\n\n{}\n    {}\n\n{}\n    {}\n\n{}\n    {}\n",
             t_with("sheet_title", &[("name", &self.name)]),
-            t("sheet_intro"),
+            self.intro,
             t("sheet_address"),
             self.address,
             t("sheet_password"),
@@ -113,6 +133,29 @@ impl Sheet {
     }
 }
 
+/// A new computer has another key, and the server knows only the old one.
+fn steps_to_server(server: &Server) -> Vec<Step> {
+    let port = server.port.to_string();
+    let vars = [
+        ("host", server.host.as_str()),
+        ("port", &port),
+        ("user", &server.user),
+    ];
+    let place = quote(&format!("{}@{}", server.user, server.host));
+    vec![
+        Step {
+            what: t_with("sheet_step_server", &vars),
+            command: None,
+        },
+        Step {
+            what: t("sheet_step_key").to_string(),
+            command: Some(format!(
+                "ssh-keygen -t ed25519 && ssh-copy-id -p {port} {place}"
+            )),
+        },
+    ]
+}
+
 /// Cuts the sentences at 76 columns, which fits a page in the font of `lp`.
 /// Indented lines are the address, the password and the commands: cutting
 /// those would change them.
@@ -154,17 +197,20 @@ pub fn quote(address: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::address::Address;
     use crate::engine::settings::DiskKind;
 
-    fn sheet(path: &str) -> Sheet {
+    fn sheet(address: impl Into<Address>) -> Sheet {
         let destination = Destination {
             id: "d".into(),
             name: "Blue disk".into(),
-            path: path.into(),
+            address: address.into(),
             disk: DiskKind::Removable,
             added: jiff::Timestamp::UNIX_EPOCH,
             repository: None,
             sheet_confirmed: false,
+            practice: Default::default(),
+            volume: None,
         };
         let password = Password::typed("ab2c-de3f").unwrap();
         Sheet::new(
@@ -189,13 +235,23 @@ mod tests {
         );
     }
 
+    /// ssh asks about it at the first connection, which is the one with this command.
+    #[test]
+    fn the_fingerprint_of_a_server_comes_before_the_first_connection() {
+        let server = Server::parse("ada@nas:2222", "", "copies").unwrap();
+        let fingerprint = "SHA256:57U+/5R4OBxwm/VQ0WRuNJVkWBVLtjHd5Wtj2aPCfOA";
+        let text = sheet(server).with_fingerprint(fingerprint).text();
+        let at = |words: &str| text.find(words).unwrap();
+        assert!(at(fingerprint) < at("ssh-copy-id -p 2222"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn an_address_with_spaces_and_quotes_is_quoted() {
-        let step = &sheet("/run/media/lin/Lin's disk/x").steps[2];
+        let step = &sheet("/run/media/ada/Ada's disk/x").steps[2];
         assert_eq!(
             step.command.as_deref(),
-            Some(r"restic -r '/run/media/lin/Lin'\''s disk/x' snapshots")
+            Some(r"restic -r '/run/media/ada/Ada'\''s disk/x' snapshots")
         );
     }
 

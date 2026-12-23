@@ -26,7 +26,8 @@ pub struct Amount {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Running {
     pub destination: String,
-    pub task: Task,
+    /// `None` while the names of the copied files go to the search.
+    pub task: Option<Task>,
     pub started: Timestamp,
     pub amount: Amount,
 }
@@ -59,16 +60,17 @@ pub fn left_behind(places: &Places) -> Option<Running> {
 }
 
 impl Running {
-    /// The history entry of a task whose process disappeared.
-    pub fn cut_short(self) -> Entry {
-        Entry {
+    /// The history entry of a task whose process disappeared. The search goes on
+    /// from where it was, and is no news.
+    pub fn cut_short(self) -> Option<Entry> {
+        Some(Entry {
             destination: self.destination,
-            task: self.task,
+            task: self.task?,
             started: self.started,
             ended: self.started,
             outcome: Outcome::Failed(Failure::Interrupted),
             attempts: 1,
-        }
+        })
     }
 }
 
@@ -86,7 +88,12 @@ pub struct Reporter<'a> {
 }
 
 impl<'a> Reporter<'a> {
-    pub fn start(places: &'a Places, destination: &str, task: Task, started: Timestamp) -> Self {
+    pub fn start(
+        places: &'a Places,
+        destination: &str,
+        task: Option<Task>,
+        started: Timestamp,
+    ) -> Self {
         let mut reporter = Self {
             places,
             running: Running {

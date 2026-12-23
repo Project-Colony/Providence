@@ -5,7 +5,8 @@
 //! does: an unplugged disk must not end with a new empty repository inside its
 //! mount point.
 
-use super::disk;
+use super::address::Address;
+use super::disk::{self, Space};
 use super::exclusion::Exclusion;
 use super::failure::Failure;
 use super::files;
@@ -15,6 +16,7 @@ use super::places::Places;
 use super::repository::{self, Repository};
 use super::restic::{Cancel, Restic};
 use super::settings::{Destination, DiskKind, Settings};
+use super::ssh::{self, Server};
 use crate::NAME;
 use jiff::Timestamp;
 use std::fs;
@@ -24,16 +26,16 @@ use std::path::{Path, PathBuf};
 /// What a folder chosen for the copies turns out to be.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spot {
-    /// Where the copies go: the folder, or a new one inside it when it already
-    /// holds something else.
-    pub path: PathBuf,
+    /// Where the copies go: on a server, in the folder, or in a new one inside it when it
+    /// already holds something else.
+    pub address: Address,
     /// Copies are there already, and their password will be asked for.
     pub existing: bool,
     /// A guess the user can change.
     pub disk: DiskKind,
     /// The copies would die with the files, on the same disk.
     pub same_disk: bool,
-    pub free: Option<u64>,
+    pub space: Option<Space>,
 }
 
 /// Why a folder cannot be used.
@@ -53,6 +55,11 @@ pub enum Refusal {
     HoldsAChosenFolder,
 }
 
+/// Are there copies in this folder, or where Providence puts them inside it?
+pub fn has_copies(folder: &Path) -> bool {
+    repository::is_present(folder) || repository::is_present(&folder.join(NAME))
+}
+
 /// Looks at a folder for the copies. Writes nothing.
 pub fn inspect(folder: &Path, settings: &Settings) -> Result<Spot, Refusal> {
     let folder = plain_folder(folder)?;
@@ -68,7 +75,8 @@ pub fn inspect(folder: &Path, settings: &Settings) -> Result<Spot, Refusal> {
     } else {
         (inside, false)
     };
-    if settings.destinations.iter().any(|other| other.path == path) {
+    let is_it = |other: &Destination| other.address.folder() == Some(path.as_path());
+    if settings.destinations.iter().any(is_it) {
         return Err(Refusal::AlreadyUsed);
     }
 
@@ -87,10 +95,46 @@ pub fn inspect(folder: &Path, settings: &Settings) -> Result<Spot, Refusal> {
             _ => DiskKind::AlwaysPlugged,
         },
         same_disk,
-        free: nearest.and_then(disk::free_space),
-        path,
+        space: nearest.and_then(disk::space),
+        address: path.into(),
         existing,
     })
+}
+
+/// Looks at a folder of a server the user recognised. Writes nothing, neither there nor
+/// here.
+pub fn inspect_server(
+    places: &Places,
+    settings: &Settings,
+    server: &Server,
+    cancel: &Cancel,
+) -> Result<Spot, Failure> {
+    let space = ssh::probe(server, &places.ssh(), cancel)?;
+    // Any password says whether there is something to open.
+    let restic = Restic::find(settings.restic.as_deref())?;
+    let address = Address::from(server.clone());
+    let password = Password::generate()?;
+    let existing = match Repository::new(places, restic, &address, password).id(cancel) {
+        Err(Failure::NotOnServer) => false,
+        Ok(_) | Err(Failure::WrongPassword) => true,
+        Err(failure) => return Err(failure),
+    };
+    Ok(Spot {
+        address,
+        existing,
+        disk: DiskKind::AlwaysPlugged,
+        same_disk: false,
+        space,
+    })
+}
+
+/// Is this folder of a server a destination already?
+pub fn is_used(server: &Server, settings: &Settings) -> bool {
+    let mut servers = settings
+        .destinations
+        .iter()
+        .filter_map(|one| one.address.server());
+    servers.any(|other| other.is_same(server))
 }
 
 /// Checks a folder to protect, and gives back the path to keep.
@@ -100,25 +144,34 @@ pub fn folder_to_copy(folder: &Path, settings: &Settings) -> Result<PathBuf, Ref
     if settings.folders.iter().any(overlaps) {
         return Err(Refusal::AlreadyCopied);
     }
-    let of_copies = |other: &Destination| folder.starts_with(&other.path);
+    let of_copies = |other: &Destination| {
+        let copies = other.address.folder();
+        copies.is_some_and(|copies| folder.starts_with(copies))
+    };
     if settings.destinations.iter().any(of_copies) {
         return Err(Refusal::AlreadyUsed);
     }
     Ok(folder)
 }
 
-/// Checks something to leave out, and gives back the rule to keep.
+/// Checks something typed to be left out, and gives back the rule to keep.
 pub fn rule_to_leave_out(text: &str, settings: &Settings) -> Result<Exclusion, Refusal> {
     let path = Path::new(text.trim());
+    if path.is_absolute() {
+        return path_to_leave_out(path, settings);
+    }
+    Exclusion::parse(text).ok_or(Refusal::NotARule)
+}
+
+/// [`rule_to_leave_out`] for a file or a folder that was picked.
+pub fn path_to_leave_out(path: &Path, settings: &Settings) -> Result<Exclusion, Refusal> {
     // The folders are kept under their real address, so this one must be too.
     // Not further than its parent: a link is left out, not what it leads to.
-    let real = path
-        .parent()
-        .filter(|_| path.is_absolute())
-        .and_then(|parent| files::real_path(parent).ok())
-        .zip(path.file_name())
-        .map(|(parent, name)| parent.join(name).to_string_lossy().into_owned());
-    let rule = Exclusion::parse(real.as_deref().unwrap_or(text)).ok_or(Refusal::NotARule)?;
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(Refusal::NotARule);
+    };
+    let parent = files::real_path(parent).unwrap_or_else(|_| parent.to_path_buf());
+    let rule = Exclusion::of_path(&parent.join(name)).ok_or(Refusal::UnreadableName)?;
     if settings.folders.iter().any(|folder| rule.holds(folder)) {
         return Err(Refusal::HoldsAChosenFolder);
     }
@@ -144,16 +197,22 @@ fn plain_folder(folder: &Path) -> Result<PathBuf, Refusal> {
 /// A new entry for the settings. It receives no copy before
 /// [`create_repository`] or [`open_repository`], and before the user confirmed
 /// the recovery sheet.
-pub fn destination(name: String, path: PathBuf, disk: DiskKind) -> io::Result<Destination> {
+pub fn destination(
+    name: String,
+    address: impl Into<Address>,
+    disk: DiskKind,
+) -> io::Result<Destination> {
     let id = getrandom::u64().map_err(io::Error::other)?;
     Ok(Destination {
         id: format!("{id:016x}"),
         name,
-        path,
+        address: address.into(),
         disk,
         added: Timestamp::now(),
         repository: None,
         sheet_confirmed: false,
+        practice: Default::default(),
+        volume: None,
     })
 }
 
@@ -179,48 +238,104 @@ pub fn create_repository(
         }
         password => password?,
     };
-    let repository = Repository {
-        restic,
-        address: destination.path.clone(),
-        password,
-        cache: places.restic_cache(),
-    };
-    if !repository::is_present(&destination.path) {
-        repository::clear_unborn(&destination.path)?;
-        repository.create(cancel)?;
+    let repository = Repository::new(places, restic, &destination.address, password);
+    match destination.address.folder() {
+        Some(folder) if repository::is_present(folder) => {}
+        Some(folder) => {
+            repository::clear_unborn(folder)?;
+            repository.create(cancel)?;
+        }
+        None => match (repository.id(cancel), destination.address.server()) {
+            (Err(Failure::NotOnServer), Some(server)) => {
+                ssh::clear_unborn(server, &repository.keys, cancel)?;
+                repository.create(cancel)?;
+            }
+            (number, _) => return number,
+        },
     }
     repository.id(cancel)
+}
+
+/// Copies that were there already, once their password opened them.
+#[derive(Debug, Clone)]
+pub struct Opened {
+    /// The number to save in [`Destination::repository`].
+    pub number: String,
+    /// The settings of the computer that made them, when they were asked for.
+    pub settings: Option<Settings>,
 }
 
 /// Opens copies that exist already, made by this program on another computer
 /// or by restic itself, with the password the user typed. The password goes to
 /// the keyring once it works. Also the way back when the keyring lost it.
+///
+/// `is_new_here` looks for the settings in the copies too.
 pub fn open_repository(
     places: &Places,
     settings: &Settings,
     destination: &Destination,
-    password: Password,
+    typed: &str,
+    is_new_here: bool,
     cancel: &Cancel,
-) -> Result<String, Failure> {
-    if !repository::is_present(&destination.path) {
+) -> Result<Opened, Failure> {
+    let (repository, number) = open_with(places, settings, destination, typed, cancel)?;
+    keyring::store(&destination.id, &repository.password)?;
+    let found = if is_new_here {
+        repository.settings(cancel).unwrap_or_else(|failure| {
+            // They are a help. The copies are open without them.
+            tracing::warn!("cannot look for settings in the copies: {failure:?}");
+            None
+        })
+    } else {
+        None
+    };
+    Ok(Opened {
+        number,
+        settings: found,
+    })
+}
+
+/// Does the password on the sheet still open the copies? The keyring takes no
+/// part in it: only the disk can tell.
+pub fn try_sheet(
+    places: &Places,
+    settings: &Settings,
+    destination: &Destination,
+    typed: &str,
+    cancel: &Cancel,
+) -> Result<(), Failure> {
+    open_with(places, settings, destination, typed, cancel).map(drop)
+}
+
+/// The repository, opened with what the user typed, and its number.
+fn open_with(
+    places: &Places,
+    settings: &Settings,
+    destination: &Destination,
+    typed: &str,
+    cancel: &Cancel,
+) -> Result<(Repository, String), Failure> {
+    if !destination.address.is_there() {
         return Err(Failure::DestinationAbsent);
     }
-    let repository = Repository {
-        restic: Restic::find(settings.restic.as_deref())?,
-        address: destination.path.clone(),
-        password,
-        cache: places.restic_cache(),
-    };
-    let id = repository.id(cancel)?;
-    if destination
-        .repository
-        .as_ref()
-        .is_some_and(|known| *known != id)
-    {
-        return Err(Failure::WrongRepository);
+    let restic = Restic::find(settings.restic.as_deref())?;
+    if let Some(server) = destination.address.server() {
+        // Before the password: it would not be to blame.
+        ssh::probe(server, &places.ssh(), cancel)?;
     }
-    keyring::store(&destination.id, &repository.password)?;
-    Ok(id)
+    for password in Password::readings(typed) {
+        let repository = Repository::new(places, restic.clone(), &destination.address, password);
+        let number = match repository.id(cancel) {
+            Err(Failure::WrongPassword) => continue,
+            number => number?,
+        };
+        let known = destination.repository.as_ref();
+        if known.is_some_and(|known| *known != number) {
+            return Err(Failure::WrongRepository);
+        }
+        return Ok((repository, number));
+    }
+    Err(Failure::WrongPassword)
 }
 
 #[cfg(test)]
@@ -237,24 +352,24 @@ mod tests {
         let disk = root.join("disk");
         fs::create_dir(&disk).unwrap();
         assert_eq!(
-            (spot(&disk).path, spot(&disk).existing),
-            (disk.clone(), false)
+            (spot(&disk).address, spot(&disk).existing),
+            (disk.clone().into(), false)
         );
 
         fs::write(disk.join("photo.jpg"), "x").unwrap();
         let inside = disk.join(NAME);
         assert_eq!(
-            (spot(&disk).path, spot(&disk).existing),
-            (inside.clone(), false)
+            (spot(&disk).address, spot(&disk).existing),
+            (inside.clone().into(), false)
         );
 
         fs::create_dir_all(inside.join("keys")).unwrap();
         fs::write(inside.join("config"), "x").unwrap();
         assert_eq!(
-            (spot(&disk).path, spot(&disk).existing),
-            (inside.clone(), true)
+            (spot(&disk).address, spot(&disk).existing),
+            (inside.clone().into(), true)
         );
-        assert_eq!(spot(&inside).path, inside);
+        assert_eq!(spot(&inside).address, inside.clone().into());
 
         let used = Settings {
             destinations: vec![destination("a".into(), inside, DiskKind::AlwaysPlugged).unwrap()],
@@ -317,7 +432,11 @@ mod tests {
                 "{typed}"
             );
             let spot = inspect(Path::new(&typed), &settings).unwrap();
-            assert_eq!(spot.path, root.join("files").join(NAME), "{typed}");
+            assert_eq!(
+                spot.address,
+                root.join("files").join(NAME).into(),
+                "{typed}"
+            );
         }
         assert_eq!(
             folder_to_copy(Path::new("files"), &settings),

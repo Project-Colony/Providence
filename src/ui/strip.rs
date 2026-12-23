@@ -8,6 +8,7 @@ use colony_ui::effects_enabled;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, mouse, renderer};
+use iced::keyboard::{self, Key, key::Named};
 use iced::time::{Duration, Instant};
 use iced::{Color, Element, Event, Length, Point, Rectangle, Renderer, Size, Theme};
 use iced::{touch, window};
@@ -53,6 +54,18 @@ pub struct Strip<'a, Message> {
     growing: Option<f32>,
     words: Box<dyn Words + 'a>,
     on_choose: Box<dyn Fn(usize) -> Message + 'a>,
+    on_ask: Option<Message>,
+    /// Sent when a day is pressed and the pointer has not moved to another one, or by
+    /// Enter, in the place of `on_ask`.
+    on_press: Option<Box<dyn Fn(usize) -> Message + 'a>>,
+    /// The days whose copies are to go, drawn as an outline.
+    hollow: Vec<bool>,
+    /// The days that never go, with a mark over them.
+    kept: Vec<bool>,
+    /// The days that count, the others are pale. `None` when all of them do.
+    lit: Option<Vec<bool>>,
+    /// The names of the days give their place to something else.
+    has_labels: bool,
     /// Beyond the height of the design.
     extra: f32,
     /// How far the date on the handle may go beyond the ends.
@@ -61,6 +74,8 @@ pub struct Strip<'a, Message> {
 
 /// The height the design gives to the timeline.
 pub const HEIGHT: f32 = 230.0;
+/// The room above the tallest bar.
+pub const ABOVE: f32 = 82.0;
 const BAR: f32 = 10.0;
 const PITCH: f32 = 16.4;
 const SLIDE: Duration = Duration::from_millis(220);
@@ -81,6 +96,12 @@ impl<'a, Message> Strip<'a, Message> {
             growing: None,
             words: Box::new(words),
             on_choose: Box::new(on_choose),
+            on_ask: None,
+            on_press: None,
+            hollow: Vec::new(),
+            kept: Vec::new(),
+            lit: None,
+            has_labels: true,
             extra: 0.0,
             margin: 0.0,
         }
@@ -89,6 +110,62 @@ impl<'a, Message> Strip<'a, Message> {
     pub fn growing(mut self, part: Option<f32>) -> Self {
         self.growing = part;
         self
+    }
+
+    /// Sent when a day was chosen with the pointer and the button is up again, and
+    /// by Enter: the user wants to know more about it.
+    pub fn on_ask(mut self, message: Message) -> Self {
+        self.on_ask = Some(message);
+        self
+    }
+
+    pub fn on_press_maybe(mut self, message: Option<impl Fn(usize) -> Message + 'a>) -> Self {
+        self.on_press = message.map(|message| Box::new(message) as Box<dyn Fn(usize) -> Message>);
+        self
+    }
+
+    pub fn hollow(mut self, days: Vec<bool>) -> Self {
+        self.hollow = days;
+        self
+    }
+
+    pub fn kept(mut self, days: Vec<bool>) -> Self {
+        self.kept = days;
+        self
+    }
+
+    /// The user wants to know more about the chosen day, or to change it. `pressed` is a
+    /// day that was pressed, and not only passed on the way.
+    fn ask(&self, pressed: Option<usize>, shell: &mut Shell<'_, Message>)
+    where
+        Message: Clone,
+    {
+        match (&self.on_press, &self.on_ask) {
+            (Some(press), _) => {
+                if let Some(day) = pressed {
+                    shell.publish(press(day));
+                }
+            }
+            (None, Some(ask)) => shell.publish(ask.clone()),
+            (None, None) => {}
+        }
+    }
+
+    pub fn lit(mut self, lit: Option<Vec<bool>>) -> Self {
+        self.lit = lit;
+        self
+    }
+
+    pub fn labels(mut self, has_labels: bool) -> Self {
+        self.has_labels = has_labels;
+        self
+    }
+
+    /// How far below its top the names of the days are, and how far they reach.
+    pub fn labels_at(&self) -> (f32, f32) {
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(1000.0, HEIGHT));
+        let top = self.places(bounds, 0).labels;
+        (top, top + self.look.typo.sz(13) * 1.3)
     }
 
     /// Room beyond the height of the design. Taller bars take most of it.
@@ -102,6 +179,38 @@ impl<'a, Message> Strip<'a, Message> {
         self
     }
 
+    /// The larger empty space beside the date on the handle, over the bars: where
+    /// it starts and how wide it is, in a timeline of this `width` that shows its
+    /// last days. The bars begin [`ABOVE`] lower than the timeline.
+    pub fn beside_handle(&self, width: f32) -> (f32, f32) {
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(width, HEIGHT));
+        let places = self.places(bounds, 0);
+        let Some(day) = self.chosen else {
+            return (0.0, width);
+        };
+        let (left, pill) = self.pill(&places, places.center(day as f32));
+        let gap = self.look.gap(16.0);
+        let (before, after) = (left - gap, width - left - pill - gap);
+        if before >= after {
+            (0.0, before)
+        } else {
+            (width - after, after)
+        }
+    }
+
+    /// Where the date on the handle starts, and how wide it is.
+    fn pill(&self, places: &Places, center: f32) -> (f32, f32) {
+        let look = &self.look;
+        let size = look.typo.sz(13);
+        let text = measure(&self.words.chosen(), look.typo.bold, size, f32::INFINITY);
+        let width = text.width + look.px(38.0);
+        let left = (center - width / 2.0).clamp(
+            places.left - self.margin,
+            (places.right + self.margin - width).max(places.left - self.margin),
+        );
+        (left, width)
+    }
+
     fn places(&self, bounds: Rectangle, scroll: usize) -> Places {
         let look = &self.look;
         let (bar, pitch) = (BAR * look.zoom(), PITCH * look.zoom());
@@ -109,7 +218,7 @@ impl<'a, Message> Strip<'a, Message> {
         let hidden = self.days.len().saturating_sub(shown);
         let pill = 30.0;
         let top = bounds.y + look.gap(14.0) + self.extra * 0.1;
-        let bars_top = top + look.px(pill) + look.gap(38.0);
+        let bars_top = top + look.px(pill) + look.gap(ABOVE - 44.0);
         let bars_bottom = bars_top + look.gap(58.0) + self.extra * 0.7;
         Places {
             left: bounds.x,
@@ -126,7 +235,7 @@ impl<'a, Message> Strip<'a, Message> {
             bars_bottom,
             axis: bars_bottom + look.gap(6.0),
             knob: bars_bottom + look.gap(22.0),
-            labels: bars_bottom + look.gap(41.0),
+            labels: bars_bottom + look.gap(39.0),
         }
     }
 
@@ -207,6 +316,8 @@ struct State {
     /// Where the pointer drags the handle.
     drag: Option<f32>,
     sent: Option<usize>,
+    /// The day whose bar was pressed, until the pointer goes to another one.
+    pressed: Option<usize>,
     /// The day the handle rests on or goes to, and where it started.
     target: Option<usize>,
     from: f32,
@@ -241,7 +352,7 @@ impl State {
     }
 }
 
-impl<Message> Widget<Message, Theme, Renderer> for Strip<'_, Message> {
+impl<Message: Clone> Widget<Message, Theme, Renderer> for Strip<'_, Message> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<State>()
     }
@@ -323,6 +434,8 @@ impl<Message> Widget<Message, Theme, Renderer> for Strip<'_, Message> {
                 if let Some(position) = over.filter(|position| position.y < places.labels)
                     && let Some(day) = self.nearest(&places, position.x)
                 {
+                    let is_on = (places.day_at(position.x) - day as f32).abs() <= 0.5;
+                    state.pressed = is_on.then_some(day);
                     state.drag = Some(position.x);
                     state.sent = Some(day);
                     shell.publish((self.on_choose)(day));
@@ -337,6 +450,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Strip<'_, Message> {
                     let day = self.nearest(&places, position.x);
                     if let Some(day) = day.filter(|_| day != state.sent) {
                         state.sent = Some(day);
+                        state.pressed = None;
                         shell.publish((self.on_choose)(day));
                     }
                     shell.capture_event();
@@ -366,8 +480,18 @@ impl<Message> Widget<Message, Theme, Renderer> for Strip<'_, Message> {
                 state.from = state.handle(&places).unwrap_or(0.0);
                 state.drag = None;
                 state.left_at = state.now.map(|_| Instant::now());
+                self.ask(state.pressed.take(), shell);
                 shell.capture_event();
                 shell.request_redraw();
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: Key::Named(Named::Enter),
+                modifiers,
+                repeat: false,
+                ..
+            }) if state.focus.is_on() && modifiers.is_empty() && !shell.is_event_captured() => {
+                self.ask(self.chosen, shell);
+                shell.capture_event();
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
                 let hidden = self.days.len().saturating_sub(places.shown);
@@ -427,7 +551,9 @@ impl<Message> Widget<Message, Theme, Renderer> for Strip<'_, Message> {
             0.0,
         );
         self.draw_arrows(&mut pen, &places);
-        self.draw_labels(&mut pen, &places);
+        if self.has_labels {
+            self.draw_labels(&mut pen, &places);
+        }
         if let Some(day) = state
             .hovered
             .filter(|day| state.drag.is_none() && self.chosen != Some(*day) && places.shows(*day))
@@ -477,8 +603,19 @@ impl<Message> Strip<'_, Message> {
             }
             let x = places.x(index as f32);
             let color = self.color(day.tone);
+            let is_lit = self
+                .lit
+                .as_ref()
+                .is_none_or(|lit| lit.get(index) == Some(&true));
             let color = match self.chosen {
                 Some(chosen) if has_handle && index == chosen => self.look.ink,
+                // With a selection, only the days that have it stand out.
+                _ if self.lit.is_some() && is_lit => color,
+                _ if !is_lit => mix(
+                    self.look.surface,
+                    self.look.muted,
+                    if self.look.strong { 0.5 } else { 0.25 },
+                ),
                 Some(chosen) if has_handle && index > chosen => mix(
                     self.look.surface,
                     color,
@@ -502,14 +639,25 @@ impl<Message> Strip<'_, Message> {
             // The shortest bar of the design is 16 for 58.
             let part = day.height.map_or(0.16, |height| 0.28 + 0.72 * height);
             let height = tallest * part * rise;
-            pen.quad(
-                Rectangle::new(
-                    Point::new(x, places.bars_bottom - height),
-                    Size::new(places.bar, height),
-                ),
-                color,
-                radius,
+            let bar = Rectangle::new(
+                Point::new(x, places.bars_bottom - height),
+                Size::new(places.bar, height),
             );
+            pen.quad(bar, color, radius);
+            let is = |days: &[bool]| days.get(index) == Some(&true);
+            if is(&self.hollow) {
+                let line = 1.7 * self.look.zoom();
+                let inside = bar.shrink(line);
+                pen.quad(inside, self.look.surface, (radius - line).max(0.0));
+            }
+            if is(&self.kept) {
+                let size = 5.0 * self.look.zoom();
+                let mark = Rectangle::new(
+                    Point::new(x + (places.bar - size) / 2.0, bar.y - 1.8 * size),
+                    Size::new(size, size),
+                );
+                pen.quad(mark, self.look.ink, size / 2.0);
+            }
         }
 
         if let (Some(part), Some(today)) = (self.growing, self.days.len().checked_sub(1))
@@ -653,11 +801,7 @@ impl<Message> Strip<'_, Message> {
         let size = look.typo.sz(13);
         let words = self.words.chosen();
         let text = measure(&words, look.typo.bold, size, f32::INFINITY);
-        let width = text.width + look.px(38.0);
-        let left = (center - width / 2.0).clamp(
-            places.left - self.margin,
-            (places.right + self.margin - width).max(places.left - self.margin),
-        );
+        let (left, width) = self.pill(places, center);
         let stem = 2.0 * look.zoom();
         let radius = 11.0 * look.zoom();
         let disc = |radius: f32| {
@@ -703,7 +847,7 @@ impl<Message> Strip<'_, Message> {
     }
 }
 
-impl<'a, Message: 'a> From<Strip<'a, Message>> for Element<'a, Message> {
+impl<'a, Message: Clone + 'a> From<Strip<'a, Message>> for Element<'a, Message> {
     fn from(strip: Strip<'a, Message>) -> Self {
         Self::new(strip)
     }

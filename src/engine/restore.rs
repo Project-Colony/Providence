@@ -67,16 +67,17 @@ pub fn measure(
 ) -> Result<(u64, u64), Failure> {
     let (mut files, mut bytes) = (0, 0);
     let mut found = HashSet::new();
+    let wanted: HashSet<&str> = items.iter().map(String::as_str).collect();
     repository.walk(snapshot, items, cancel, |node: Node| {
         if node.kind == NodeKind::File {
             files += 1;
             bytes += node.size;
         }
-        if items.contains(&node.path) {
+        if wanted.contains(node.path.as_str()) {
             found.insert(node.path);
         }
     })?;
-    if found.len() < items.len() {
+    if found.len() < wanted.len() {
         return Err(Failure::Incomplete {
             expected: items.len() as u64,
             found: found.len() as u64,
@@ -132,7 +133,10 @@ pub fn restore(
             ),
             Err(error) => (error.into(), Vec::new()),
         },
-        Ok(ending) => (ending.failure(), ending.errors.files),
+        Ok(ending) => {
+            let files = ending.errors.files.iter().map(|one| one.path.clone());
+            (ending.failure(), files.collect())
+        }
         Err(failure) => (failure, Vec::new()),
     };
 
@@ -151,8 +155,8 @@ pub fn restore(
 }
 
 /// The deepest folder that holds every item. The new folder then starts with
-/// the items themselves and not with `home/lin/Documents`.
-fn common_folder(items: &[String]) -> &str {
+/// the items themselves and not with `home/ada/Documents`.
+pub(super) fn common_folder(items: &[String]) -> &str {
     let mut folder = items.first().and_then(|item| parent(item)).unwrap_or("/");
     while !items
         .iter()
@@ -176,14 +180,14 @@ fn create_folder(into: &Path, name: &str) -> io::Result<PathBuf> {
 /// power cut, a finished name must not cover empty files.
 fn finish(unfinished: &Path, into: &Path, name: &str) -> io::Result<PathBuf> {
     flush(unfinished)?;
-    let folder = first_free(into, name, |path| rename_new(unfinished, path))?;
+    let folder = first_free(into, name, |path| files::rename_new(unfinished, path))?;
     if cfg!(unix) {
         File::open(into)?.sync_all()?;
     }
     Ok(folder)
 }
 
-fn first_free(
+pub(super) fn first_free(
     into: &Path,
     name: &str,
     take: impl Fn(&Path) -> io::Result<()>,
@@ -204,40 +208,21 @@ fn first_free(
     }
 }
 
-/// Renames a folder, only if nothing has the new name.
-fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
-    #[cfg(target_os = "linux")]
-    {
-        use rustix::fs::{CWD, RenameFlags, renameat_with};
-        use rustix::io::Errno;
-        match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
-            Ok(()) => return Ok(()),
-            // Some file systems do not know this flag.
-            Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    if fs::symlink_metadata(to).is_ok() {
-        return Err(io::ErrorKind::AlreadyExists.into());
-    }
-    fs::rename(from, to)
-}
-
 /// Waits until everything written to the disk of `folder` is really there.
 #[cfg(target_os = "linux")]
-fn flush(folder: &Path) -> io::Result<()> {
+pub(super) fn flush(folder: &Path) -> io::Result<()> {
     Ok(rustix::fs::syncfs(File::open(folder)?)?)
 }
 
 /// No call does this for one disk elsewhere. The files were read back and
 /// compared, which a power cut in the next seconds can still undo.
 #[cfg(not(target_os = "linux"))]
-fn flush(_folder: &Path) -> io::Result<()> {
+pub(super) fn flush(_folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
 /// The files of a folder and their size, links left aside.
-fn count(folder: &Path) -> io::Result<(u64, u64)> {
+pub(super) fn count(folder: &Path) -> io::Result<(u64, u64)> {
     let (mut files, mut bytes) = (0, 0);
     let mut folders = vec![folder.to_path_buf()];
     while let Some(folder) = folders.pop() {
@@ -266,13 +251,13 @@ mod tests {
             common_folder(&items).to_string()
         };
 
-        assert_eq!(common(&["/home/lin/Docs"]), "/home/lin");
+        assert_eq!(common(&["/home/ada/Docs"]), "/home/ada");
         assert_eq!(
-            common(&["/home/lin/Docs", "/home/lin/Pictures/a.png"]),
-            "/home/lin"
+            common(&["/home/ada/Docs", "/home/ada/Pictures/a.png"]),
+            "/home/ada"
         );
-        assert_eq!(common(&["/home/lin/Docs", "/mnt/disk/x"]), "/");
-        assert_eq!(common(&["/home/lin", "/home/lin/Docs"]), "/home");
+        assert_eq!(common(&["/home/ada/Docs", "/mnt/disk/x"]), "/");
+        assert_eq!(common(&["/home/ada", "/home/ada/Docs"]), "/home");
         assert_eq!(common(&["/home"]), "/");
         assert_eq!(common(&["/home/ab/x", "/home/a/y"]), "/home");
         assert_eq!(common(&["/home/b\u{fffd}/x"]), "/home");

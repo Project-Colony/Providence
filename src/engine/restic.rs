@@ -1,20 +1,28 @@
 //! Finding restic, starting it, stopping it, and understanding how it ended.
 
+use super::address::Address;
 use super::disk;
 use super::failure::Failure;
 use super::messages::ErrorLine;
 use super::password::Password;
+use super::ssh::Keys;
+use super::unread::{Reason, Unread};
+use std::collections::BTreeMap;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::{Duration, Instant};
 
 /// The first version with the exit codes 10 and 11 and with JSON errors.
 pub const OLDEST: Version = Version(0, 17, 0);
+/// The first version that says in numbers how much room old copies take.
+pub const WEIGHS: Version = Version(0, 20, 0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(u32, u32, u32);
@@ -30,6 +38,16 @@ impl std::fmt::Display for Version {
 pub struct Restic {
     pub program: PathBuf,
     pub version: Version,
+}
+
+/// The copies a command is about, and what opens them.
+#[derive(Debug, Clone, Copy)]
+pub struct Target<'a> {
+    pub address: &'a Address,
+    pub keys: &'a Keys,
+    pub password: &'a Password,
+    /// The cache folder of restic. `None` reads everything from the copies.
+    pub cache: Option<&'a Path>,
 }
 
 impl Restic {
@@ -48,17 +66,63 @@ impl Restic {
         Ok(Self { program, version })
     }
 
-    /// Runs one restic command on the repository at `address` and hands each
-    /// line of its standard output to `on_line`. How it ended is an
+    /// Runs one restic command on a repository and hands each line of its standard output
+    /// to `on_line`. How it ended is an
     /// [`Ending`]; an `Err` means it could not run at all.
     pub fn run<S: AsRef<OsStr>>(
         &self,
-        address: &Path,
-        cache: &Path,
-        password: &Password,
+        target: Target<'_>,
         arguments: impl IntoIterator<Item = S>,
         cancel: &Cancel,
         mut on_line: impl FnMut(&str),
+    ) -> Result<Ending, Failure> {
+        self.start(target, arguments, cancel, |stdout| {
+            for_each_line(stdout, &mut on_line)
+        })
+    }
+
+    /// [`Self::run`] for a command whose standard output is the content of a file.
+    /// It ends early, without an error, when `on_bytes` says that it has seen
+    /// enough.
+    pub fn read<S: AsRef<OsStr>>(
+        &self,
+        target: Target<'_>,
+        arguments: impl IntoIterator<Item = S>,
+        cancel: &Cancel,
+        mut on_bytes: impl FnMut(&[u8]) -> bool,
+    ) -> Result<(), Failure> {
+        let mut is_enough = false;
+        // Without `--quiet`, restic 0.17 writes a word about the password before
+        // the file.
+        let quiet = [OsString::from("--quiet")].into_iter();
+        let arguments = quiet.chain(arguments.into_iter().map(|one| one.as_ref().into()));
+        let ending = self.start(target, arguments, cancel, |mut stdout| {
+            let mut buffer = vec![0; 128 * 1024];
+            loop {
+                match stdout.read(&mut buffer)? {
+                    0 => return Ok(()),
+                    read if on_bytes(&buffer[..read]) => {}
+                    _ => {
+                        is_enough = true;
+                        cancel.interrupt();
+                        return Ok(());
+                    }
+                }
+            }
+        })?;
+        if is_enough {
+            cancel.check()
+        } else {
+            ending.check()
+        }
+    }
+
+    fn start<S: AsRef<OsStr>>(
+        &self,
+        target: Target<'_>,
+        arguments: impl IntoIterator<Item = S>,
+        cancel: &Cancel,
+        read: impl FnOnce(ChildStdout) -> io::Result<()>,
     ) -> Result<Ending, Failure> {
         let mut command = Command::new(&self.program);
         // A RESTIC_ variable meant for the user's own copies would redirect
@@ -72,12 +136,15 @@ impl Restic {
             .env("RESTIC_PROGRESS_FPS", "2")
             .arg("--json")
             .arg("--repo")
-            .arg(address)
-            .args(cache_arguments(cache))
-            .args(arguments)
+            .arg(target.address.for_restic())
+            .args(cache_arguments(target.cache))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if target.address.server().is_some() {
+            command.args(target.keys.of_restic());
+        }
+        command.args(arguments);
         hide_console(&mut command);
 
         let mut child = command.spawn().map_err(|error| match error.kind() {
@@ -91,18 +158,21 @@ impl Restic {
         };
         cancel.watch(child);
 
-        let errors = thread::spawn(move || read_errors(stderr));
+        let errors = thread::spawn({
+            let cancel = cancel.clone();
+            move || read_errors(stderr, &cancel)
+        });
         // An early end, such as an unknown repository, closes this pipe before
         // reading it. The exit code says why.
-        let _ = send_password(stdin, password);
-        let read = for_each_line(stdout, &mut on_line);
+        let _ = send_password(stdin, target.password);
+        let read = read(stdout);
 
         let code = cancel.finish()?;
         let errors = errors.join().unwrap_or_default();
         read?;
 
         Ok(Ending {
-            address: address.to_path_buf(),
+            address: target.address.clone(),
             code,
             errors,
             stopped: cancel.is_stopped(),
@@ -112,8 +182,11 @@ impl Restic {
 
 /// The cache makes reading faster, and a full disk under it makes restic fail.
 /// The copies on another disk must not end there, so restic then does without.
-fn cache_arguments(cache: &Path) -> Vec<OsString> {
+fn cache_arguments(cache: Option<&Path>) -> Vec<OsString> {
     const LEAST: u64 = 100_000_000;
+    let Some(cache) = cache else {
+        return vec!["--no-cache".into()];
+    };
     let place = cache.ancestors().find(|folder| folder.is_dir());
     if place
         .and_then(disk::free_space)
@@ -154,20 +227,42 @@ const KEPT_LINES: usize = 20;
 #[derive(Debug, Default)]
 pub struct Errors {
     /// The files it could not read or write, the first [`NAMED_FILES`].
-    pub files: Vec<String>,
-    /// How many there were in all.
-    pub file_count: u64,
+    pub files: Vec<Unread>,
+    /// How many there were in all, for each reason.
+    pub by_reason: BTreeMap<Reason, u64>,
     /// Everything else, one line each, the last [`KEPT_LINES`].
     lines: Vec<String>,
 }
 
-fn read_errors(stderr: ChildStderr) -> Errors {
+fn read_errors(stderr: ChildStderr, cancel: &Cancel) -> Errors {
     let mut errors = Errors::default();
-    let read = for_each_line(stderr, |line| errors.add(line));
+    let read = for_each_line(stderr, |line| {
+        errors.add(line);
+        if is_hopeless(line) {
+            cancel.interrupt();
+        }
+    });
     if let Err(error) = read {
         tracing::warn!("cannot read the errors of restic: {error}");
     }
     errors
+}
+
+/// A disk without room for a part of the copy. restic 0.18 says so and then
+/// often goes on for a quarter of an hour, although nothing can come of it.
+fn is_hopeless(line: &str) -> bool {
+    line.starts_with("Save(") && is_about_room(line)
+}
+
+fn is_about_room(line: &str) -> bool {
+    let line = line.to_lowercase();
+    [
+        "no space left on device",
+        "disk quota exceeded",
+        "not enough space on the disk",
+    ]
+    .iter()
+    .any(|reason| line.contains(reason))
 }
 
 impl Errors {
@@ -175,9 +270,14 @@ impl Errors {
         let text = match serde_json::from_str(line) {
             Ok(ErrorLine::Error { during, .. }) if during == "scan" => return,
             Ok(ErrorLine::Error { error, item, .. }) if !item.is_empty() => {
-                self.file_count += 1;
+                let reason = Reason::of(&item, &error.message);
+                self.count(reason.clone());
                 if self.files.len() < NAMED_FILES {
-                    self.files.push(item);
+                    self.files.push(Unread {
+                        reason,
+                        path: item,
+                        since: None,
+                    });
                 }
                 error.message
             }
@@ -191,6 +291,19 @@ impl Errors {
         self.lines.push(text.trim().to_string());
     }
 
+    /// The words of an unknown error may hold a number that is never the same.
+    fn count(&mut self, reason: Reason) {
+        const REASONS: usize = 20;
+        let is_new = !self.by_reason.contains_key(&reason);
+        let reason = match reason {
+            Reason::Other(_) if is_new && self.by_reason.len() >= REASONS => {
+                Reason::Other(String::new())
+            }
+            reason => reason,
+        };
+        *self.by_reason.entry(reason).or_default() += 1;
+    }
+
     fn mention(&self, needle: &str) -> bool {
         self.lines
             .iter()
@@ -202,8 +315,27 @@ impl Errors {
     fn end_with_a_denial(&self) -> bool {
         self.lines.last().is_some_and(|line| {
             let line = line.to_lowercase();
-            line.contains("permission denied") || line.contains("access is denied")
+            let words = [
+                "permission denied",
+                "access is denied",
+                // Some servers give no better reason.
+                "ssh_fx_failure",
+            ];
+            words.iter().any(|word| line.contains(word))
         })
+    }
+
+    /// The connection to a server could not be made, or was lost.
+    fn is_about_the_line(&self) -> bool {
+        let words = [
+            "unable to start the sftp session",
+            "ssh command exited",
+            "connection lost",
+            "connection reset",
+            "broken pipe",
+            "file already closed",
+        ];
+        words.iter().any(|word| self.mention(word))
     }
 }
 
@@ -211,7 +343,7 @@ impl Errors {
 #[derive(Debug)]
 pub struct Ending {
     /// The repository it ran on.
-    address: PathBuf,
+    address: Address,
     /// `None` when a signal ended it.
     pub code: Option<i32>,
     pub errors: Errors,
@@ -232,22 +364,25 @@ impl Ending {
         if self.stopped {
             return Failure::Stopped;
         }
+        let is_away = self.address.server().is_some() && self.errors.is_about_the_line();
         match self.code {
+            Some(10) if self.address.server().is_some() => Failure::NotOnServer,
             Some(10) => Failure::DestinationAbsent,
             Some(11) => Failure::RepositoryBusy,
             Some(12) => Failure::WrongPassword,
+            _ if self.errors.lines.iter().any(|line| is_about_room(line)) => Failure::DiskFull,
             Some(130) => Failure::Interrupted,
+            _ if is_away => super::ssh::refusal(&self.detail()),
             // 0.17.0 has no code of its own for this.
             _ if self.errors.mention("wrong password or no key found") => Failure::WrongPassword,
-            _ if self.errors.mention("no space left on device")
-                || self.errors.mention("disk quota exceeded")
-                || self.errors.mention("not enough space on the disk") =>
-            {
-                Failure::DiskFull
-            }
             _ if self.errors.mention("read-only file system") => Failure::ReadOnly,
-            _ if self.errors.end_with_a_denial() => Failure::NotAllowed {
-                folder: self.address.display().to_string(),
+            _ if self.errors.end_with_a_denial() => match self.address.server() {
+                Some(server) => Failure::NotAllowedThere {
+                    folder: server.path.clone(),
+                },
+                None => Failure::NotAllowed {
+                    folder: self.address.to_string(),
+                },
             },
             _ if self.errors.mention("ciphertext verification failed")
                 || self.errors.mention("repository contains errors") =>
@@ -285,6 +420,50 @@ impl Cancel {
         if let Some(child) = self.child().as_mut() {
             interrupt(child);
         }
+    }
+
+    /// Ends the current command and no other. It reports that it was
+    /// interrupted.
+    pub fn interrupt(&self) {
+        if let Some(child) = self.child().as_mut() {
+            interrupt(child);
+        }
+    }
+
+    /// Ends the current command at once, when the disk it writes to is gone: it
+    /// would try again for a quarter of an hour.
+    pub fn abandon(&self) {
+        if let Some(child) = self.child().as_mut()
+            && let Err(error) = child.kill()
+        {
+            tracing::warn!("cannot end restic: {error}");
+        }
+    }
+
+    /// Hands `work` a [`Cancel`] of its own, which stops with this one, and also after
+    /// `patience`.
+    pub fn within<T>(&self, patience: Duration, work: impl FnOnce(&Self) -> T) -> T {
+        const PACE: Duration = Duration::from_millis(200);
+        let limited = Self::default();
+        let start = Instant::now();
+        let (done, wait) = mpsc::channel::<()>();
+        thread::scope(|scope| {
+            let limited = &limited;
+            scope.spawn(move || {
+                loop {
+                    let left = patience.saturating_sub(start.elapsed());
+                    if left.is_zero() || self.is_stopped() {
+                        return limited.stop();
+                    }
+                    if wait.recv_timeout(left.min(PACE)) != Err(RecvTimeoutError::Timeout) {
+                        return;
+                    }
+                }
+            });
+            let result = work(limited);
+            drop(done);
+            result
+        })
     }
 
     pub fn is_stopped(&self) -> bool {
@@ -345,14 +524,14 @@ fn interrupt(child: &mut Child) {
 /// Without this, each command flashes a console window: Providence has none
 /// to share.
 #[cfg(windows)]
-fn hide_console(command: &mut Command) {
+pub(super) fn hide_console(command: &mut Command) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     command.creation_flags(CREATE_NO_WINDOW);
 }
 
 #[cfg(not(windows))]
-fn hide_console(_command: &mut Command) {}
+pub(super) fn hide_console(_command: &mut Command) {}
 
 /// Looks in PATH, then where people put programs by hand: a systemd service
 /// does not get the PATH of the terminal.
@@ -433,6 +612,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn work_ends_when_its_time_is_over() {
+        let whole = Cancel::default();
+        let wait = |limited: &Cancel| {
+            let start = Instant::now();
+            while !limited.is_stopped() && start.elapsed() < Duration::from_secs(20) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            limited.is_stopped()
+        };
+        assert!(whole.within(Duration::from_millis(30), wait));
+        assert!(!whole.is_stopped(), "the rest goes on");
+        assert!(!whole.within(Duration::from_secs(60), Cancel::is_stopped));
+        whole.stop();
+        assert!(whole.within(Duration::from_secs(60), wait));
+    }
+
+    #[test]
     fn versions_are_read_and_compared() {
         let read = |text| parse_version(text);
 
@@ -504,6 +700,16 @@ mod tests {
     fn a_full_disk_is_recognised_in_the_text() {
         let line = r#"{"message_type":"exit_error","code":1,"message":"Fatal: unable to save snapshot: write /mnt/x: no space left on device"}"#;
         assert_eq!(ending(Some(1), &[line]).failure(), Failure::DiskFull);
+
+        let save = "Save(<data/3f2a>) failed: write /mnt/x: no space left on device";
+        assert!(is_hopeless(save));
+        // Interrupted by us, and the reason is the disk.
+        assert_eq!(ending(Some(130), &[save]).failure(), Failure::DiskFull);
+        assert_eq!(ending(Some(130), &[]).failure(), Failure::Interrupted);
+        assert!(!is_hopeless("unable to cache: no space left on device"));
+        assert!(!is_hopeless(
+            "Save(<data/3f2a>) returned error, retrying after 1s: EOF"
+        ));
     }
 
     #[test]
@@ -536,7 +742,8 @@ mod tests {
         errors.add("a truncated {\"line");
 
         assert_eq!(errors.files.len(), NAMED_FILES);
-        assert_eq!(errors.file_count, NAMED_FILES as u64 + 5);
+        let count: u64 = errors.by_reason.values().sum();
+        assert_eq!(count, NAMED_FILES as u64 + 5);
         assert_eq!(errors.lines.len(), KEPT_LINES);
         assert_eq!(errors.lines.last().unwrap(), "a truncated {\"line");
     }

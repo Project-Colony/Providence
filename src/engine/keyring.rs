@@ -80,13 +80,23 @@ fn patiently<T: Send + 'static>(
     }
 }
 
+/// Puts a store in memory in the place of the keyring. The same one for all the tests of
+/// the process: another one would take away the passwords of those under way.
+#[cfg(test)]
+pub(crate) fn in_memory() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        keyring_core::set_default_store(keyring_core::mock::Store::new().unwrap());
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_password_is_stored_read_and_forgotten() {
-        keyring_core::set_default_store(keyring_core::mock::Store::new().unwrap());
+        in_memory();
         let password = Password::generate().unwrap();
         let load = |id| load(id, &Cancel::default());
 

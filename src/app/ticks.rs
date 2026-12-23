@@ -1,7 +1,7 @@
 //! What the user ticked to take back: files and folders of one copy, wherever
 //! they are in it.
 
-use crate::engine::repository::{Node, NodeKind, is_inside};
+use crate::engine::repository::{NodeKind, is_inside};
 use std::collections::BTreeMap;
 
 /// Never a path and one of its parents together: ticking a folder takes
@@ -32,11 +32,11 @@ impl Ticks {
     /// Ticks or unticks a path. Unticking something inside a ticked folder
     /// ticks its neighbours instead of the folder; `inside` gives what a folder
     /// holds, which is known since the user walked through it.
-    pub fn toggle<'a>(
+    pub fn toggle(
         &mut self,
         path: &str,
         kind: NodeKind,
-        inside: impl Fn(&str) -> Option<&'a [Node]>,
+        inside: impl Fn(&str) -> Option<Vec<(String, NodeKind)>>,
     ) {
         let Some(holder) = self.holder(path).map(str::to_string) else {
             self.0.retain(|one, _| !is_inside(one, path));
@@ -45,20 +45,44 @@ impl Ticks {
         };
 
         let mut neighbours = Vec::new();
-        let mut folder = holder.as_str();
+        let mut folder = holder.clone();
         while folder != path {
-            let Some(nodes) = inside(folder) else {
+            let Some(mut nodes) = inside(&folder) else {
                 return;
             };
-            let Some(next) = nodes.iter().find(|node| is_inside(path, &node.path)) else {
+            let Some(next) = nodes.iter().position(|(node, _)| is_inside(path, node)) else {
                 return;
             };
-            neighbours.extend(nodes.iter().filter(|node| node.path != next.path));
-            folder = &next.path;
+            folder = nodes.swap_remove(next).0;
+            neighbours.extend(nodes);
         }
         self.0.remove(&holder);
-        self.0
-            .extend(neighbours.iter().map(|node| (node.path.clone(), node.kind)));
+        self.0.extend(neighbours);
+    }
+
+    /// How a group of folders relates to what is ticked, such as the saves of all
+    /// the games.
+    pub fn of_all<'a>(&self, paths: impl Iterator<Item = &'a str> + Clone) -> Tick {
+        let count = |tick| paths.clone().filter(|path| self.of(path) == tick).count();
+        let all = paths.clone().count();
+        let ticked = count(Tick::On);
+        let partly = all - ticked - count(Tick::Off);
+        match ticked + partly {
+            0 => Tick::Off,
+            _ if ticked == all => Tick::On,
+            some => Tick::Partly(some),
+        }
+    }
+
+    /// Ticks a whole group, or unticks it when all of it was.
+    pub fn toggle_all<'a>(&mut self, paths: impl Iterator<Item = &'a str> + Clone) {
+        let was_on = self.of_all(paths.clone()) == Tick::On;
+        for path in paths {
+            self.0.retain(|one, _| !is_inside(one, path));
+            if !was_on {
+                self.0.insert(path.to_string(), NodeKind::Folder);
+            }
+        }
     }
 
     pub fn clear(&mut self) {
@@ -78,6 +102,10 @@ impl Ticks {
         let mut kinds = self.0.values();
         let first = *kinds.next()?;
         kinds.all(|kind| *kind == first).then_some(first)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, NodeKind)> {
+        self.0.iter().map(|(path, kind)| (path.as_str(), *kind))
     }
 
     pub fn paths(&self) -> Vec<String> {
@@ -104,29 +132,13 @@ impl Ticks {
 mod tests {
     use super::*;
 
-    fn node(path: &str, kind: NodeKind) -> Node {
-        Node {
-            path: path.into(),
-            kind,
-            size: 1,
-            modified: None,
-            changed: None,
-        }
-    }
-
     #[test]
     fn unticking_inside_a_folder_keeps_its_neighbours() {
-        let top = [
-            node("/a/b", NodeKind::Folder),
-            node("/a/c", NodeKind::Folder),
-        ];
-        let deep = [
-            node("/a/b/1", NodeKind::File),
-            node("/a/b/2", NodeKind::File),
-        ];
+        let nodes =
+            |kind, paths: [&str; 2]| Some(paths.map(|path| (path.to_string(), kind)).into());
         let inside = |path: &str| match path {
-            "/a" => Some(&top[..]),
-            "/a/b" => Some(&deep[..]),
+            "/a" => nodes(NodeKind::Folder, ["/a/b", "/a/c"]),
+            "/a/b" => nodes(NodeKind::File, ["/a/b/1", "/a/b/2"]),
             _ => None,
         };
         let mut ticks = Ticks::default();
@@ -146,6 +158,21 @@ mod tests {
         ticks.toggle("/a/c", NodeKind::Folder, inside);
         assert_eq!(ticks.paths(), ["/a/b/1"]);
         assert_eq!(ticks.kind(), Some(NodeKind::File));
+    }
+
+    #[test]
+    fn a_group_is_ticked_whole() {
+        let mut ticks = Ticks::default();
+        let games = ["/g/1", "/g/2"];
+        let all = || games.into_iter();
+        assert_eq!(ticks.of_all(all()), Tick::Off);
+        ticks.toggle("/g/1/save", NodeKind::File, |_| None);
+        assert_eq!(ticks.of_all(all()), Tick::Partly(1));
+        ticks.toggle_all(all());
+        assert_eq!(ticks.paths(), games);
+        assert_eq!(ticks.of_all(all()), Tick::On);
+        ticks.toggle_all(all());
+        assert!(ticks.is_empty());
     }
 
     #[test]

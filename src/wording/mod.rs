@@ -4,13 +4,20 @@ pub mod amount;
 pub mod date;
 pub mod state;
 
+use crate::engine::cleaning::Obstacle;
 use crate::engine::failure::Failure;
 use crate::engine::places::SETTINGS_FILE;
 use crate::engine::restic::OLDEST;
 use crate::engine::schedule::TimerState;
 use crate::engine::setup::Refusal;
 use crate::engine::sheet::quote;
+use crate::engine::ssh::BadAddress;
 use crate::i18n::{t, t_with};
+
+/// `Jeux : à jour`, or `Jeux: up to date`: each language has its own space there.
+pub fn about(name: &str, what: &str) -> String {
+    t_with("about", &[("name", name), ("what", what)])
+}
 
 /// A problem and the way out of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,11 +33,19 @@ pub fn explain(failure: &Failure) -> Explanation {
     let mut detail = None;
     let (what, todo) = match failure {
         Failure::DestinationAbsent => ("failure_absent", "failure_absent_todo"),
+        Failure::Unplugged => ("failure_unplugged", "failure_unplugged_todo"),
+        Failure::NotMounted => ("failure_not_mounted", "failure_not_mounted_todo"),
+        Failure::DiskLocked => ("failure_disk_locked", "failure_disk_locked_todo"),
+        Failure::CannotMount { detail: text } => {
+            detail = Some(text.clone());
+            ("failure_cannot_mount", "failure_cannot_mount_todo")
+        }
         Failure::KeyringLocked => ("failure_keyring_locked", "failure_keyring_locked_todo"),
         Failure::KeyringUnavailable => ("failure_keyring_none", "failure_keyring_none_todo"),
         Failure::RepositoryBusy => ("failure_busy", "failure_busy_todo"),
         Failure::Stopped => ("failure_stopped", "failure_stopped_todo"),
         Failure::Interrupted => ("failure_interrupted", "failure_interrupted_todo"),
+        Failure::FoldersNotBack => ("failure_not_back", "failure_not_back_todo"),
         Failure::ResticMissing => ("failure_restic_missing", "failure_restic_missing_todo"),
         Failure::ResticTooOld { found } => {
             let vars = [("found", found.as_str()), ("version", &oldest)];
@@ -44,11 +59,52 @@ pub fn explain(failure: &Failure) -> Explanation {
         Failure::WrongPassword => ("failure_wrong_password", "failure_wrong_password_todo"),
         Failure::WrongRepository => ("failure_wrong_disk", "failure_wrong_disk_todo"),
         Failure::DiskFull => ("failure_full", "failure_full_todo"),
+        Failure::NoReserve { free, reserve } => {
+            let (free, reserve) = (amount::size(*free), amount::size(*reserve));
+            return Explanation {
+                what: t_with("failure_no_reserve", &[("free", &free)]),
+                todo: t_with("failure_no_reserve_todo", &[("reserve", &reserve)]),
+                detail,
+            };
+        }
         Failure::HomeFull => ("failure_home_full", "failure_home_full_todo"),
         Failure::ReadOnly => ("failure_read_only", "failure_read_only_todo"),
         Failure::NotAllowed { folder } => {
             detail = cfg!(unix).then(|| ownership_command(folder));
             ("failure_not_allowed", "failure_not_allowed_todo")
+        }
+        Failure::ServerAway { detail: text } => {
+            detail = Some(text.clone()).filter(|text| !text.is_empty());
+            ("failure_server_away", "failure_server_away_todo")
+        }
+        Failure::NotOnServer => ("failure_not_on_server", "failure_not_on_server_todo"),
+        Failure::KeyRefused { detail: text } => {
+            detail = Some(text.clone());
+            ("failure_key", "failure_key_todo")
+        }
+        Failure::ServerChanged => ("failure_server_changed", "failure_server_changed_todo"),
+        Failure::NotAllowedThere { folder } => {
+            return Explanation {
+                what: t_with("failure_not_allowed_there", &[("folder", folder)]),
+                todo: t("failure_not_allowed_there_todo").to_string(),
+                detail,
+            };
+        }
+        Failure::Leftovers { folder } => {
+            return Explanation {
+                what: t_with("failure_leftovers", &[("folder", folder)]),
+                todo: t("failure_leftovers_todo").to_string(),
+                detail,
+            };
+        }
+        Failure::SshMissing => ("failure_ssh_missing", "failure_ssh_missing_todo"),
+        Failure::NothingWouldStay => ("failure_would_empty", "failure_would_empty_todo"),
+        Failure::NoneMayGo { why } => {
+            return Explanation {
+                what: t("failure_none_may_go").to_string(),
+                todo: obstacle(*why).to_string(),
+                detail,
+            };
         }
         Failure::NothingToCopy => ("failure_no_folder", "failure_no_folder_todo"),
         Failure::Different { files } => {
@@ -112,9 +168,13 @@ fn ownership_command(folder: &str) -> String {
 pub fn explain_here(failure: &Failure) -> Explanation {
     let explanation = explain(failure);
     let todo = match failure {
-        Failure::DestinationAbsent => "here_absent",
+        Failure::DestinationAbsent | Failure::Unplugged => "here_absent",
+        Failure::DiskLocked => "here_disk_locked",
+        Failure::ServerAway { .. } => "here_server_away",
+        Failure::NotOnServer => "here_not_on_server",
         Failure::KeyringLocked => "here_keyring",
         Failure::RepositoryBusy => "here_busy",
+        Failure::Interrupted => "here_interrupted",
         Failure::DiskFull => "here_full",
         Failure::WrongPassword => "here_password",
         Failure::Restic { .. } => "here_details",
@@ -134,6 +194,16 @@ pub fn sentence(failure: &Failure) -> String {
     format!("{} {}", explanation.what, explanation.todo)
 }
 
+/// Why the address of a server was not accepted.
+pub fn bad_address(bad: BadAddress) -> &'static str {
+    t(match bad {
+        BadAddress::NoUser => "server_no_user",
+        BadAddress::BadName => "server_bad_name",
+        BadAddress::BadPort => "server_bad_port",
+        BadAddress::BadPath => "server_bad_path",
+    })
+}
+
 /// Why a folder was not accepted.
 pub fn refusal(refusal: &Refusal) -> &'static str {
     t(match refusal {
@@ -143,6 +213,22 @@ pub fn refusal(refusal: &Refusal) -> &'static str {
         Refusal::AlreadyCopied => "refusal_copied",
         Refusal::NotARule => "exclusion_refused",
         Refusal::HoldsAChosenFolder => "refusal_chosen_inside",
+    })
+}
+
+/// Why no copy may go from a disk now.
+pub fn obstacle(obstacle: Obstacle) -> &'static str {
+    t(match obstacle {
+        Obstacle::Gone => "obstacle_gone",
+        Obstacle::Drop => "obstacle_drop",
+        Obstacle::Upheaval => "obstacle_upheaval",
+        Obstacle::Different => "obstacle_different",
+        Obstacle::NoCopy => "obstacle_no_copy",
+        Obstacle::CopyFailed => "obstacle_copy",
+        Obstacle::TestFailed => "obstacle_test",
+        Obstacle::CheckFailed => "obstacle_check",
+        Obstacle::CheckIsOld => "obstacle_old_check",
+        Obstacle::Clock => "obstacle_clock",
     })
 }
 
@@ -172,6 +258,7 @@ mod tests {
                 Failure::DestinationAbsent,
                 Failure::KeyringLocked,
                 Failure::RepositoryBusy,
+                Failure::Interrupted,
                 Failure::Restic {
                     code: Some(1),
                     detail: String::new(),

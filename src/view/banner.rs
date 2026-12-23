@@ -1,9 +1,11 @@
 //! The banner: are the files safe, the program's name, and "copy now".
 
 use super::pieces::{self, LINK, Weight, words};
+use super::{cleaning, disks};
 use crate::NAME;
 use crate::app::copies::CopiesMessage;
 use crate::app::home::{HomeMessage, Panel};
+use crate::app::practice::PracticeMessage;
 use crate::app::{App, Message, Page};
 use crate::engine::history::Task as Job;
 use crate::engine::progress::Activity;
@@ -15,6 +17,11 @@ use crate::wording::state::{self, Mood, Sentence};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{column, container, row, space, stack};
 use iced::{Color, Element, Length, Padding, Size, Theme};
+
+/// The colour of the banner, for what grows out of it.
+pub fn fill(app: &App, look: &Look) -> Color {
+    pieces::mood_color(look, sentence(app).mood)
+}
 
 pub fn view<'a>(app: &'a App, look: &Look, size: Size) -> Element<'a, Message> {
     let sentence = sentence(app);
@@ -54,8 +61,14 @@ pub fn view<'a>(app: &'a App, look: &Look, size: Size) -> Element<'a, Message> {
     };
 
     let action = action(app, look, fill, &sentence);
+    let question = question(app, look, fill, sentence.mood);
     let top =
         if narrow {
+            // A window as low as this keeps its room for the folders.
+            let room = size.width - look.gap(30.0);
+            let disks = (size.height >= look.px(360.0))
+                .then(|| disks::view(app, look, fill, room))
+                .flatten();
             column![
                 // Two sizes on one line of writing.
                 row![space().width(Length::Fill), name(app, look, fill)]
@@ -67,21 +80,25 @@ pub fn view<'a>(app: &'a App, look: &Look, size: Size) -> Element<'a, Message> {
                     .spacing(look.gap(14.0) - LINK.left)
                     .align_y(Vertical::Center),
             ]
+            .push(disks)
             .spacing(look.gap(4.0))
             .padding(Padding {
                 top: look.gap(8.0),
                 right: look.gap(12.0),
-                bottom: look.gap(14.0),
+                bottom: look.gap(12.0),
                 left: look.gap(18.0),
             })
         } else {
             let corner = column![name(app, look, fill)]
                 .push(action)
+                .push(disks::view(app, look, fill, size.width * 0.42))
                 .spacing(look.gap(1.0))
                 .align_x(Horizontal::Right);
+            // The symbols of the disks stand lower than the shield.
+            let below = LOWER;
             column![
                 row![
-                    shield,
+                    container(shield).padding(Padding::ZERO.bottom(look.gap(below))),
                     container(texts)
                         .padding(Padding::ZERO.top(look.gap(1.7) - LINK.top))
                         .width(Length::Fill),
@@ -92,18 +109,66 @@ pub fn view<'a>(app: &'a App, look: &Look, size: Size) -> Element<'a, Message> {
             .padding(Padding {
                 top: look.gap(30.0),
                 right: look.gap(34.0) - LINK.right,
-                bottom: look.gap(18.0),
+                bottom: look.gap(18.0 - below),
                 left: look.gap(28.0),
             })
         };
 
-    let banner = container(top)
+    let banner = container(column![top].push(question))
         .width(Length::Fill)
         .style(move |_theme: &Theme| container::background(fill));
     match progress(app) {
         Some(progress) => stack![banner, progress_line(app, look, fill, progress)].into(),
         None => banner.into(),
     }
+}
+
+/// How far the corner on the right may reach under the shield.
+const LOWER: f32 = 8.0;
+
+/// A quiet line at the foot of the banner: copies that are about to go, or, from time to
+/// time, the password on the paper. Nothing waits for the answer.
+fn question<'a>(app: &App, look: &Look, fill: Color, mood: Mood) -> Option<Element<'a, Message>> {
+    let is_free = matches!(app.page, Page::Home) && !app.preferences_open && !is_running(app);
+    let shade = mix(fill, look.ink, 0.22);
+    let ink = look.on(shade);
+    let agreed: Vec<_> = app.status().filter(|_| is_free)?.agreed().collect();
+    let line = match agreed.as_slice() {
+        [] => practice(app, look, mood, ink)?,
+        [(destination, agreed)] => {
+            cleaning::agreed(app, look, destination, agreed, &destination.name, ink)
+        }
+        several => cleaning::agreed_in(app, look, several.len(), ink),
+    };
+    Some(
+        container(line)
+            .width(Length::Fill)
+            .padding(Padding {
+                top: look.gap(4.0),
+                right: look.gap(18.0),
+                bottom: look.gap(4.0),
+                left: look.gap(28.0),
+            })
+            .style(move |_theme: &Theme| container::background(shade))
+            .into(),
+    )
+}
+
+fn practice<'a>(app: &App, look: &Look, mood: Mood, ink: Color) -> Option<Element<'a, Message>> {
+    let is_free = matches!(mood, Mood::Safe | Mood::Warning) && app.home.panel == Panel::None;
+    let destination = app.sheet_to_ask().filter(|_| is_free)?;
+    let ask = t_with("practice_ask", &[("name", &destination.name)]);
+    let link = |key: &str, message: PracticeMessage| {
+        pieces::link_with_line(look, t(key), 13, ink, Some(message.into()), 0.6)
+    };
+    let id = &destination.id;
+    let line = row![
+        words(look, ask, 13, Weight::Plain, ink),
+        link("practice_answer", PracticeMessage::Ask(id.clone())),
+        link("later", PracticeMessage::Later(id.clone())),
+    ];
+    let line = line.spacing(look.gap(10.0)).align_y(Vertical::Center);
+    Some(line.wrap().into())
 }
 
 /// The sentence for whatever the window is about.
@@ -126,6 +191,7 @@ fn sentence(app: &App) -> Sentence {
             }
         }
         (Page::Setup(setup), _) if setup.adding => calm("setup_more", "setup_more_what"),
+        (Page::Setup(setup), _) if setup.has_copies => calm("setup_back", "setup_back_what"),
         (Page::Setup(_), _) => calm("setup_first", "setup_first_what"),
         (Page::Home, Some(Ok(_))) if app.home.asked.is_some() && !is_running(app) => Sentence {
             mood: Mood::Working,
@@ -133,7 +199,9 @@ fn sentence(app: &App) -> Sentence {
             second: t("running_starts_what").to_string(),
             repair: false,
         },
-        (Page::Home, Some(Ok(status))) => state::sentence(status, &app.activity, &app.now),
+        (Page::Home, Some(Ok(status))) => {
+            state::sentence(status, &app.activity, &|id| app.is_here(id), &app.now)
+        }
     }
 }
 
@@ -275,7 +343,7 @@ enum Progress {
 
 fn progress(app: &App) -> Option<Progress> {
     match &app.activity {
-        Activity::Running(Some(running)) if running.task == Job::Copy => {
+        Activity::Running(Some(running)) if running.task == Some(Job::Copy) => {
             Some(Progress::Known(running.amount.part))
         }
         Activity::Running(Some(_)) => Some(Progress::Unknown),

@@ -2,25 +2,73 @@
 //! what is ticked.
 
 use super::pieces::{self, LINK, Weight, words};
-use crate::app::home::{HomeMessage, Listing, Panel, Rescue, Root};
+use super::{cleaning, outside, rescue, search, trace};
+use crate::app::cleaning::Cleaning;
+use crate::app::day::{DayMessage, Sifted};
+use crate::app::home::{HomeMessage, Listing, Root};
+use crate::app::search::Search;
 use crate::app::ticks::Tick;
+use crate::app::trace::Trace;
 use crate::app::{App, Message};
 use crate::engine::Failure;
+use crate::engine::difference::Change;
 use crate::engine::history::Task as Job;
 use crate::engine::progress::Activity;
 use crate::engine::repository::{Node, NodeKind};
+use crate::engine::steam;
 use crate::i18n::{t, t_with};
 use crate::ui::fit::{fit, measure};
-use crate::ui::look::mix;
 use crate::ui::shape::{self, Card, Kind};
 use crate::ui::{Look, Press};
-use crate::wording::amount::{count, files_in_short, percent, size as size_of};
-use crate::wording::state::last_name;
+use crate::wording::amount::{count, files_in_short, size as size_of};
+use crate::wording::state::{folder_name, last_name};
 use crate::wording::{date, explain, explain_here};
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{Row, column, container, row, scrollable, space};
+use iced::widget::{Row, column, container, row, scrollable};
 use iced::{Color, Element, Length, Padding, Size, Theme};
 use std::path::Path;
+
+/// What the cards are about.
+enum Shown<'a> {
+    /// What would go from a disk to make room: words, and no cards.
+    Cleaning(&'a Cleaning),
+    /// One file and its versions, which have no cards.
+    Trace(&'a Trace),
+    Search(&'a Search),
+    /// What a day changed.
+    Sifted(&'a [Sifted]),
+    /// The saves of the games, one card each.
+    Games,
+    /// What an open folder holds, once it is read.
+    Folder(Option<&'a Listing>),
+    /// The folders that were chosen.
+    First,
+}
+
+fn shown(app: &App) -> Shown<'_> {
+    if let Some(cleaning) = &app.home.cleaning {
+        return Shown::Cleaning(cleaning);
+    }
+    if let Some(trace) = &app.home.trace {
+        return Shown::Trace(trace);
+    }
+    if let Some(search) = app.search() {
+        return Shown::Search(search);
+    }
+    if let Some(sifted) = app.sifted() {
+        return Shown::Sifted(sifted);
+    }
+    match app.home.folder.as_deref() {
+        Some(steam::ALL) => Shown::Games,
+        Some(_) => Shown::Folder(app.home.listing()),
+        None => Shown::First,
+    }
+}
+
+/// The folders that were chosen are on the screen, and nothing else.
+pub fn is_first_level(app: &App) -> bool {
+    matches!(shown(app), Shown::First)
+}
 
 /// The control the keyboard goes to when a folder opens.
 pub const FIRST_CARD: &str = "first-card";
@@ -28,16 +76,14 @@ pub const FIRST_CARD: &str = "first-card";
 /// The cards, when they scroll on their own.
 pub const CARDS: &str = "cards";
 
-const GAP: f32 = 20.0;
-
 /// The width of the main button, wider for a wider font.
-fn button_width(look: &Look) -> f32 {
+pub fn button_width(look: &Look) -> f32 {
     look.px(270.0) * look.card().width / look.px(120.0)
 }
 
 /// Is there room for the button beside the folders?
 pub fn is_narrow(look: &Look, size: Size) -> bool {
-    let cards = 3.0 * (look.card().width + look.px(GAP));
+    let cards = 3.0 * (look.card().width + look.card_gap());
     let least = look.gap(60.0) + cards + button_width(look);
     size.width < least + look.gap(60.0)
 }
@@ -61,12 +107,18 @@ pub struct Plan {
     spare: f32,
     /// The cards do not scroll, because everything does.
     is_long: bool,
+    /// One card more than fits at its full width.
+    is_tight: bool,
+    /// Where the card of what is not in the copies stands among the others: the
+    /// last place on the screen, and folders that do not fit come after it.
+    outside_at: Option<usize>,
 }
 
 /// The parts of [`Plan`] and the height they need.
 struct Needs {
     cards: usize,
     columns: usize,
+    is_tight: bool,
     /// Everything but the cards.
     around: f32,
     /// A row and the space under it.
@@ -82,32 +134,39 @@ impl Needs {
         } else {
             button_width(look) + look.gap(20.0)
         };
-        let gap = look.px(GAP);
         let room = size.width - 2.0 * side - beside - SCROLLBAR;
-        // The title may take two lines, and the names of the disks one more.
-        let line = look.px(24.7);
-        let title = if app.home.folder.is_some() {
-            line
-        } else {
-            let (text, room) = (plain_heading(app), size.width - 2.0 * side);
-            measure(&text, look.typo.bold, look.typo.sz(19), room).height
+        let cards = count_of_cards(app);
+        let columns = |look: &Look| {
+            let gap = look.card_gap();
+            ((room + gap) / (look.card().width + gap)).max(1.0) as usize
         };
-        let several = app.status().is_some_and(|one| one.destinations.len() > 1);
-        let disks = if narrow && several {
-            look.px(34.0)
+        // The card about what is missing has a place of its own.
+        let is_tight = outside::has_card(app)
+            && cards > columns(look)
+            && columns(&look.tight()) > columns(look);
+        let look = &if is_tight { look.tight() } else { *look };
+        let gap = look.card_gap();
+        // The title may take two lines.
+        let line = look.px(24.7);
+        let title = if is_first_level(app) {
+            let room = size.width - 2.0 * side - search::link_width(look, narrow);
+            measure(&plain_heading(app), look.typo.bold, look.typo.sz(19), room).height
         } else {
-            0.0
+            line
         };
         let below = look.gap(50.0).max(look.px(24.0) + look.gap(16.0));
         let button = if narrow {
-            look.px(92.0) + look.gap(14.0)
+            look.px(58.0)
+                + rescue::below_when_narrow(app, look, size.width - 2.0 * side)
+                + look.gap(14.0)
         } else {
             0.0
         };
         Self {
-            cards: count_of_cards(app),
-            columns: ((room + gap) / (look.card().width + gap)).max(1.0) as usize,
-            around: look.gap(28.8) + title + disks + look.gap(22.5) - gap + below + button,
+            cards,
+            columns: columns(look),
+            is_tight,
+            around: look.gap(28.8) + title + look.gap(22.5) - gap + below + button,
             row: look.card().height + gap,
         }
     }
@@ -135,52 +194,90 @@ pub fn plan(app: &App, look: &Look, size: Size, height: Option<f32>) -> (Plan, f
         None => app.home.rows,
     };
     let rows = rows.min(needs.rows());
+    let places = rows * needs.columns;
     let plan = Plan {
         narrow: is_narrow(look, size),
         side: side(look, size),
         rows,
-        hidden: needs.cards.saturating_sub(rows * needs.columns),
+        hidden: needs.cards.saturating_sub(places),
         spare: 0.0,
         is_long: height.is_none(),
+        is_tight: needs.is_tight,
+        // Alone, it would hide that there are folders.
+        outside_at: (outside::has_card(app) && places > 1)
+            .then(|| places.min(needs.cards).saturating_sub(1)),
     };
     (plan, needs.height(rows))
 }
 
 fn count_of_cards(app: &App) -> usize {
-    if app.home.folder.is_some() {
-        return match app.home.listing() {
-            Some(Listing::Ready(nodes)) if nodes.len() > app.home.limit => app.home.limit + 1,
-            Some(Listing::Ready(nodes)) => nodes.len(),
-            _ => 1,
-        };
+    let in_pages = |all: usize| {
+        if all > app.home.limit {
+            app.home.limit + 1
+        } else {
+            all
+        }
+    };
+    match shown(app) {
+        Shown::Trace(_) | Shown::Cleaning(_) => 1,
+        Shown::Search(_) => in_pages(app.results().len()).max(1),
+        Shown::Sifted(cards) => in_pages(cards.len()).max(1),
+        Shown::Games => app.games().len(),
+        Shown::Folder(Some(Listing::Ready(nodes))) => in_pages(nodes.len()),
+        Shown::Folder(_) => 1,
+        Shown::First => {
+            let folders = match app.settings() {
+                _ if app.home.past.copy().is_some() => app.roots().len(),
+                Some(settings) => settings.folders.len() + usize::from(settings.game_saves),
+                None => 1,
+            };
+            folders + usize::from(outside::has_card(app))
+        }
     }
-    match app.settings() {
-        _ if app.home.past.copy().is_some() => app.roots().len(),
-        Some(settings) => settings.folders.len(),
-        None => 1,
+}
+
+/// Are there cards, or words in their place?
+fn has_cards(app: &App) -> bool {
+    match shown(app) {
+        Shown::Trace(_) | Shown::Cleaning(_) => false,
+        Shown::Search(_) => !app.results().is_empty(),
+        Shown::Sifted(cards) => !cards.is_empty(),
+        Shown::Games => true,
+        Shown::Folder(Some(Listing::Ready(nodes))) => !nodes.is_empty(),
+        Shown::Folder(_) => false,
+        Shown::First => !matches!(app.status, Some(Err(_))),
     }
 }
 
 /// How many of the cards that do not fit have something ticked.
-fn hidden_ticks(app: &App, hidden: usize) -> usize {
-    let shown = count_of_cards(app) - hidden;
-    let is_ticked = |path: &str| app.home.ticks.of(path) != Tick::Off;
-    match app.home.listing() {
-        Some(Listing::Ready(nodes)) => {
-            let below = nodes.iter().skip(shown);
-            below.filter(|node| is_ticked(&node.path)).count()
+fn hidden_ticks(app: &App, plan: &Plan) -> usize {
+    let shown_cards = count_of_cards(app) - plan.hidden - usize::from(plan.outside_at.is_some());
+    let below = |paths: &mut dyn Iterator<Item = &str>| {
+        let is_ticked = |path: &&str| app.home.ticks.of(path) != Tick::Off;
+        paths.skip(shown_cards).filter(is_ticked).count()
+    };
+    match shown(app) {
+        Shown::Cleaning(_)
+        | Shown::Trace(_)
+        | Shown::Folder(None | Some(Listing::Loading | Listing::Failed(_))) => 0,
+        Shown::Search(_) => below(&mut app.results().iter().map(|one| one.path.as_str())),
+        Shown::Sifted(cards) => below(&mut cards.iter().map(|one| one.path.as_str())),
+        Shown::Games => below(&mut app.games().iter().map(|one| one.path.as_str())),
+        Shown::Folder(Some(Listing::Ready(nodes))) => {
+            below(&mut nodes.iter().map(|one| one.path.as_str()))
         }
-        Some(_) => 0,
-        None => {
+        Shown::First => {
             let roots = app.roots();
-            let below = roots.iter().skip(shown);
-            below.filter(|root| is_ticked(&root.path)).count()
+            let below = roots.iter().skip(shown_cards);
+            below
+                .filter(|root| root.tick(&app.home.ticks) != Tick::Off)
+                .count()
         }
     }
 }
 
 /// The space around a link whose first letter stands under something.
-const FLUSH: Padding = Padding { left: 0.0, ..LINK };
+pub const FLUSH: Padding = Padding { left: 0.0, ..LINK };
 
 /// The room the cards leave on their right for the bar that scrolls them.
 const SCROLLBAR: f32 = 14.0;
@@ -198,27 +295,32 @@ impl Plan {
 pub fn view<'a>(app: &'a App, look: &Look, size: Size, plan: Plan) -> Element<'a, Message> {
     let Plan { narrow, side, .. } = plan;
     let room = size.width - 2.0 * side;
+    let of_cards = &if plan.is_tight { look.tight() } else { *look };
 
-    let button = rescue(app, look, narrow);
+    let button = rescue::button(app, look, narrow.then_some(room));
     // Words instead of cards keep the height they need.
-    let has_cards = match app.home.listing() {
-        Some(Listing::Ready(nodes)) => !nodes.is_empty(),
-        Some(_) => false,
-        None => app.home.folder.is_none() && !matches!(app.status, Some(Err(_))),
-    };
-    let row = look.card().height + look.px(GAP);
-    let shown = plan.rows as f32 * row - look.px(GAP);
-    let grid = container(cards(app, look))
+    let has_cards = has_cards(app);
+    let row = look.card().height + of_cards.card_gap();
+    let tall = plan.rows as f32 * row - of_cards.card_gap();
+    let grid = container(cards(app, of_cards, plan.outside_at))
         .width(Length::Fill)
         .padding(Padding::ZERO.right(SCROLLBAR));
-    let grid: Element<'a, Message> = if plan.is_long {
+    let is_trace = matches!(shown(app), Shown::Trace(_));
+    let grid: Element<'a, Message> = if is_trace && !plan.is_long {
+        // It scrolls inside its own frame.
+        grid.height(Length::Fill).into()
+    } else if plan.is_long {
         container(grid)
-            .max_height(if has_cards { shown } else { f32::INFINITY })
+            .max_height(match has_cards {
+                true => tall,
+                false if is_trace => look.px(260.0),
+                false => f32::INFINITY,
+            })
             .clip(true)
             .into()
     } else {
         let height = if has_cards {
-            Length::Fixed(shown)
+            Length::Fixed(tall)
         } else {
             Length::Fill
         };
@@ -230,15 +332,18 @@ pub fn view<'a>(app: &'a App, look: &Look, size: Size, plan: Plan) -> Element<'a
             .style(pieces::scroll_style(look))
             .into()
     };
-    let more = (plan.hidden > 0 && !app.home.at_end).then(|| {
-        let key = if app.home.folder.is_some() {
-            "items_more"
-        } else {
+    // It has a line of its own when it is out of sight.
+    let is_outside_below = outside::has_card(app) && plan.outside_at.is_none() && !app.home.at_end;
+    let hidden = plan.hidden - usize::from(is_outside_below);
+    let more = (hidden > 0 && !app.home.at_end).then(|| {
+        let key = if is_first_level(app) {
             "folders_more"
+        } else {
+            "items_more"
         };
-        let mut label = count(key, plan.hidden as u64);
+        let mut label = count(key, hidden as u64);
         // The button counts them, so they must not be a surprise.
-        let ticked = hidden_ticks(app, plan.hidden);
+        let ticked = hidden_ticks(app, &plan);
         if ticked > 0 {
             label = format!("{label}, {}", count("ticked", ticked as u64));
         }
@@ -247,9 +352,11 @@ pub fn view<'a>(app: &'a App, look: &Look, size: Size, plan: Plan) -> Element<'a
         // The first letter stands under the cards.
         pieces::link(look, label, 12, color, Some(message.into())).padding(FLUSH)
     });
+    let about = (app.home.folder.as_deref() == Some(steam::ALL)).then(|| about_games(app, look));
     let below = row![]
         .push(more)
-        .push(left_out(app, look))
+        .push(about)
+        .push(is_outside_below.then(|| outside::link(app, look)))
         .spacing(look.gap(10.0));
     let cards = column![grid, below].spacing(look.gap(8.0));
 
@@ -265,7 +372,7 @@ pub fn view<'a>(app: &'a App, look: &Look, size: Size, plan: Plan) -> Element<'a
     };
     let ground = look.ground;
     container(
-        column![title(app, look, room, narrow), content].spacing(look.gap(22.5) - LINK.bottom),
+        column![heading(app, look, room, narrow), content].spacing(look.gap(22.5) - LINK.bottom),
     )
     .width(Length::Fill)
     .height(if plan.is_long {
@@ -283,50 +390,23 @@ pub fn view<'a>(app: &'a App, look: &Look, size: Size, plan: Plan) -> Element<'a
     .into()
 }
 
-/// The title, and the disks to choose from when there are several: the window
-/// shows the past of one at a time.
-fn title<'a>(app: &'a App, look: &Look, room: f32, narrow: bool) -> Element<'a, Message> {
-    let disks = app
-        .status()
-        .filter(|status| status.destinations.len() > 1)
-        .map(|status| {
-            let count = status.destinations.len() as f32;
-            let share = room * if narrow { 1.0 } else { 0.4 } / count - look.px(24.0 + 8.0);
-            row(status.destinations.iter().map(|one| {
-                let one = &one.destination;
-                let name = fit(
-                    &one.name,
-                    look.typo.regular,
-                    look.typo.sz(13),
-                    share.max(look.px(20.0)),
-                    1,
-                );
-                let chosen = app.home.destination.as_ref() == Some(&one.id);
-                let message = HomeMessage::Show(one.id.clone()).into();
-                pieces::choice(look, &name, chosen, message, look.ground).into()
-            }))
-            .spacing(look.gap(8.0))
-        });
-    let words = heading(app, look, room);
-    if narrow {
-        return column![words].push(disks).into();
-    }
-    row![container(words).width(Length::Fill)]
-        .push(disks)
-        .align_y(Vertical::Center)
-        .into()
-}
-
 /// `le 12 décembre`, for the copy the handle is on.
 fn when(app: &App) -> Option<String> {
     let date = app.home.past.date()?;
     Some(date::on_day(date, app.now.date()))
 }
 
+/// There is no copy to show, and there were some.
+pub(super) fn has_lost_all(app: &App) -> bool {
+    let all = app.status().map(|status| &status.destinations);
+    all.into_iter().flatten().any(|one| one.had_copies)
+}
+
 /// The title of the first level.
 fn plain_heading(app: &App) -> String {
     let key = match (when(app), app.status()) {
         (Some(when), _) => return t_with("folders_title", &[("when", &when)]),
+        (None, Some(_)) if has_lost_all(app) => "folders_none_left",
         (None, Some(_)) if is_copying(app) => "folders_copying",
         (None, Some(_)) => "folders_first",
         (None, None) => "folders_reading",
@@ -334,8 +414,23 @@ fn plain_heading(app: &App) -> String {
     t(key).to_string()
 }
 
-/// "Your folders, as they were on 12 December", or the way to the open folder.
-fn heading<'a>(app: &'a App, look: &Look, room: f32) -> Element<'a, Message> {
+/// What is on the screen, and the way to a search.
+fn heading<'a>(app: &'a App, look: &Look, room: f32, narrow: bool) -> Element<'a, Message> {
+    if let Shown::Search(search) = shown(app) {
+        return search::heading(app, look, search, room);
+    }
+    let link = search::link(app, look, narrow);
+    let title = title(app, look, room - search::link_width(look, narrow));
+    // On the line of the title, which is larger.
+    let link = link.map(|link| container(link).padding(Padding::ZERO.top(look.px(4.0))));
+    row![container(title).width(Length::Fill)]
+        .push(link)
+        .align_y(Vertical::Top)
+        .into()
+}
+
+/// "Your folders, as they were on 12 December", or the way to what is open.
+fn title<'a>(app: &'a App, look: &Look, room: f32) -> Element<'a, Message> {
     let color = look.text_in(look.heading, look.ground);
     // The links of a path have a margin of their own. Plain titles get the
     // same height, so opening a folder moves nothing.
@@ -344,9 +439,27 @@ fn heading<'a>(app: &'a App, look: &Look, room: f32) -> Element<'a, Message> {
             .padding(Padding::ZERO.top(LINK.top).bottom(LINK.bottom))
             .into()
     };
-    let trail = app.trail();
+    if let Shown::Cleaning(cleaning) = shown(app) {
+        return plain(cleaning::title(app, cleaning));
+    }
+    let mut trail = app.trail();
+    let trace = app.home.trace.as_ref();
+    if let Some(trace) = trace {
+        // The file, in the folder it is in.
+        trail = trace::trail(app, trace);
+    }
+    let sieve = app.home.day.filter.filter(|_| trace.is_none());
     let (Some(when), Some(((name, _), parents))) = (when(app), trail.split_last()) else {
-        return plain(plain_heading(app));
+        return match (sieve, when(app)) {
+            (Some(change), Some(when)) => row![
+                all_folders(look, DayMessage::Filter(change).into()),
+                container(plain(sifted_title(change, &when)))
+                    .padding(Padding::ZERO.left(LINK.left)),
+            ]
+            .align_y(Vertical::Center)
+            .into(),
+            _ => plain(plain_heading(app)),
+        };
     };
 
     let size = look.typo.sz(19);
@@ -370,35 +483,67 @@ fn heading<'a>(app: &'a App, look: &Look, room: f32) -> Element<'a, Message> {
             look.text_in(look.muted, look.ground),
         )
     };
-    // The first letter stands where the title was.
-    let all = link(t("folders_all"), None).padding(FLUSH);
-    line = line.push(all).push(slash());
+    line = match sieve {
+        Some(change) => line
+            .push(all_folders(look, DayMessage::Filter(change).into()))
+            .push(link(&sifted_title(change, &when), None))
+            .push(slash()),
+        None => line.push(all_folders(look, HomeMessage::GoTo(None).into())),
+    };
     // A deep path keeps its end, which is where the user is.
-    let hidden = parents.len().saturating_sub(2);
+    let is_short = trace.is_some() && room < look.px(620.0);
+    let hidden = parents.len().saturating_sub(if is_short { 0 } else { 2 });
     if let Some((_, path)) = parents[..hidden].last() {
         line = line.push(link("…", Some(path.clone()))).push(slash());
     }
     for (name, path) in &parents[hidden..] {
-        let name = fit(name, look.typo.regular, size, room * 0.18, 1);
+        let name = fit(name, look.typo.regular, size, room * 0.22, 1);
         line = line.push(link(&name, Some(path.clone()))).push(slash());
     }
-    let name = fit(name, bold, size, room * 0.3, 1);
-    line = line.push(
-        container(words(
-            look,
-            t_with("folders_inside", &[("name", &name), ("when", &when)]),
-            19,
-            Weight::Bold,
-            color,
-        ))
-        .padding(LINK),
+    let name = fit(
+        name,
+        bold,
+        size,
+        room * if is_short { 0.34 } else { 0.3 },
+        1,
     );
+    let text = match trace {
+        Some(trace) => trace::title(trace, &name),
+        // The date is in the name of what is shown.
+        None if sieve.is_some() => name,
+        None => t_with("folders_inside", &[("name", &name), ("when", &when)]),
+    };
+    line = line.push(container(words(look, text, 19, Weight::Bold, color)).padding(LINK));
     container(line).width(Length::Fill).clip(true).into()
 }
 
-fn cards<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
-    if app.home.folder.is_some() {
-        return inside(app, look);
+/// The way back to all the folders. Its first letter stands where the title was.
+fn all_folders<'a>(look: &Look, message: Message) -> Element<'a, Message> {
+    let muted = look.text_in(look.muted, look.ground);
+    let all = pieces::link(look, t("folders_all"), 19, muted, Some(message)).padding(FLUSH);
+    row![all, words(look, "/", 19, Weight::Plain, muted)]
+        .align_y(Vertical::Center)
+        .into()
+}
+
+fn sifted_title(change: Change, when: &str) -> String {
+    let key = match change {
+        Change::Added => "sifted_added",
+        Change::Changed => "sifted_changed",
+        Change::Removed => "sifted_removed",
+    };
+    t_with(key, &[("when", when)])
+}
+
+fn cards<'a>(app: &'a App, look: &Look, outside_at: Option<usize>) -> Element<'a, Message> {
+    match shown(app) {
+        Shown::Cleaning(cleaning) => return cleaning::text(app, look, cleaning),
+        Shown::Trace(trace) => return trace::view(app, look, trace),
+        Shown::Search(search) => return search::results(app, look, search),
+        Shown::Sifted(cards) => return sifted(app, look, cards),
+        Shown::Games => return games(app, look),
+        Shown::Folder(listing) => return inside(app, look, listing),
+        Shown::First => {}
     }
     let mut cards: Vec<Element<'a, Message>> = Vec::new();
     let roots = app.roots();
@@ -440,12 +585,26 @@ fn cards<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
             };
             card.show(look, None, |press| press)
         }));
+        if settings.game_saves {
+            let card = CardFace {
+                kind: Kind::Folder,
+                card: Card::Plain,
+                name: t("games").to_string(),
+                below: t("card_not_yet").to_string(),
+                below_color: None,
+            };
+            cards.push(card.show(look, None, |press| press));
+        }
+    }
+    if outside::has_card(app) {
+        let at = outside_at.unwrap_or(cards.len()).min(cards.len());
+        cards.insert(at, outside::card(app, look));
     }
     grid(look, cards)
 }
 
 fn is_copying(app: &App) -> bool {
-    matches!(&app.activity, Activity::Running(Some(running)) if running.task == Job::Copy)
+    matches!(&app.activity, Activity::Running(Some(running)) if running.task == Some(Job::Copy))
 }
 
 /// The settings or the history cannot be read: what the system says, for
@@ -490,14 +649,14 @@ fn unreadable<'a>(look: &Look, failure: &Failure) -> Element<'a, Message> {
 
 pub(super) fn grid<'a>(look: &Look, cards: Vec<Element<'a, Message>>) -> Element<'a, Message> {
     row(cards)
-        .spacing(look.px(GAP))
+        .spacing(look.card_gap())
         .wrap()
-        .vertical_spacing(look.px(GAP))
+        .vertical_spacing(look.card_gap())
         .into()
 }
 
 fn root_card<'a>(app: &App, look: &Look, root: &Root, first: bool) -> Element<'a, Message> {
-    let name = last_name(&root.path).to_string();
+    let name = folder_name(&root.path).to_string();
     if root.missing {
         let card = CardFace {
             kind: Kind::Folder,
@@ -515,35 +674,30 @@ fn root_card<'a>(app: &App, look: &Look, root: &Root, first: bool) -> Element<'a
         None if root.counting => "…".to_string(),
         None => t("card_unknown").to_string(),
     };
-    folder_card(app, look, &root.path, name, below, first)
+    let tick = root.tick(&app.home.ticks);
+    folder_card(look, tick, &root.path, name, below, first)
 }
 
 /// `2 104 fichiers`, or `3,4 M fichiers` when there is no room for that.
 pub(super) fn files_on_card(look: &Look, files: u64) -> String {
     let words = count("files", files);
     let (font, size) = (look.typo.regular, look.typo.sz(11));
-    if measure(&words, font, size, f32::INFINITY).width <= card_room(look) {
+    if measure(&words, font, size, f32::INFINITY).width <= look.card_room() {
         words
     } else {
         files_in_short(files)
     }
 }
 
-/// The width of the words of a card.
-fn card_room(look: &Look) -> f32 {
-    look.card().width - look.px(24.0)
-}
-
 /// A folder: a click ticks it, a double click or Enter opens it.
 fn folder_card<'a>(
-    app: &App,
     look: &Look,
+    tick: Tick,
     path: &str,
     name: String,
     below: String,
     first: bool,
 ) -> Element<'a, Message> {
-    let tick = app.home.ticks.of(path);
     let below = match tick {
         Tick::Partly(ticked) => count("ticked_inside", ticked as u64),
         _ => below,
@@ -570,9 +724,9 @@ fn folder_card<'a>(
 }
 
 /// What an open folder holds.
-fn inside<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
+fn inside<'a>(app: &'a App, look: &Look, listing: Option<&'a Listing>) -> Element<'a, Message> {
     let muted = look.text_in(look.muted, look.ground);
-    match app.home.listing() {
+    match listing {
         None | Some(Listing::Loading) => row![
             pieces::dots(look, look.safe, app.now.second()),
             words(look, t("listing_reads"), 13, Weight::Plain, muted),
@@ -590,6 +744,12 @@ fn inside<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
                     look.ground,
                 )
             });
+            let mount = app.shown().filter(|_| *failure == Failure::NotMounted);
+            let mount = mount.map(|one| {
+                let message = HomeMessage::Mount(one.id.clone()).into();
+                let free = app.home.mounting.is_none();
+                pieces::button_on(look, t("mount"), free.then_some(message), look.ground)
+            });
             column![
                 words(
                     look,
@@ -600,7 +760,7 @@ fn inside<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
                 ),
                 words(look, explanation.todo, 13, Weight::Plain, muted),
             ]
-            .push(again)
+            .push(row![].push(mount).push(again).spacing(look.gap(8.0)))
             .spacing(look.gap(10.0))
             .into()
         }
@@ -613,20 +773,73 @@ fn inside<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
                 .enumerate()
                 .map(|(index, node)| node_card(app, look, node, index == 0))
                 .collect();
-            let more = nodes.len().saturating_sub(app.home.limit);
-            if more > 0 {
-                let card = CardFace {
-                    kind: Kind::File,
-                    card: Card::Apart,
-                    name: t("card_more").to_string(),
-                    below: count("files_more", more as u64),
-                    below_color: None,
-                };
-                cards.push(card.show(look, None, |press| press.on_press(HomeMessage::More.into())));
-            }
+            cards.extend(more_card(app, look, nodes.len()));
             grid(look, cards)
         }
     }
+}
+
+/// The card that shows the rest of a long list.
+pub(super) fn more_card<'a>(app: &App, look: &Look, all: usize) -> Option<Element<'a, Message>> {
+    let more = all.checked_sub(app.home.limit).filter(|more| *more > 0)?;
+    let card = CardFace {
+        kind: Kind::File,
+        card: Card::Apart,
+        name: t("card_more").to_string(),
+        below: count("files_more", more as u64),
+        below_color: None,
+    };
+    Some(card.show(look, None, |press| press.on_press(HomeMessage::More.into())))
+}
+
+/// The files that came, changed or went, and the folders that hold them.
+fn sifted<'a>(app: &App, look: &Look, cards: &[Sifted]) -> Element<'a, Message> {
+    if cards.is_empty() {
+        let muted = look.text_in(look.muted, look.ground);
+        return words(look, t("sifted_none"), 13, Weight::Plain, muted).into();
+    }
+    let size = |one: &Sifted| one.bytes.map_or_else(|| "…".to_string(), size_of);
+    let all = cards.iter().take(app.home.limit).enumerate();
+    let mut shown: Vec<_> = all
+        .map(|(index, one)| {
+            let name = app.name_of_card(&one.path);
+            if one.kind == NodeKind::Folder {
+                let below = format!("{}\n{}", files_on_card(look, one.files), size(one));
+                let tick = app.home.ticks.of(&one.path);
+                return folder_card(look, tick, &one.path, name, below, index == 0);
+            }
+            let below = match one.kind {
+                NodeKind::Other => t("card_link").to_string(),
+                _ => size(one),
+            };
+            file_card(app, look, &one.path, one.kind, below, None, index == 0)
+        })
+        .collect();
+    shown.extend(more_card(app, look, cards.len()));
+    grid(look, shown)
+}
+
+/// What the saves do not protect from.
+fn about_games<'a>(app: &App, look: &Look) -> Element<'a, Message> {
+    let (what, color) = match &app.around.games_beside {
+        Some(name) => (t_with("why_games_beside", &[("name", name)]), look.warning),
+        None => (t("games_files_what").to_string(), look.muted),
+    };
+    let color = look.text_in(color, look.ground);
+    words(look, what, 12, Weight::Plain, color).into()
+}
+
+/// The saves, a card for each game.
+fn games<'a>(app: &App, look: &Look) -> Element<'a, Message> {
+    let cards = app.games().into_iter().enumerate().map(|(index, game)| {
+        let below = match game.files {
+            Some(files) => files_on_card(look, files),
+            None => t("card_unknown").to_string(),
+        };
+        let tick = app.home.ticks.of(&game.path);
+        folder_card(look, tick, &game.path, game.name, below, index == 0)
+    });
+    grid(look, cards.collect())
 }
 
 fn node_card<'a>(app: &App, look: &Look, node: &Node, first: bool) -> Element<'a, Message> {
@@ -637,58 +850,42 @@ fn node_card<'a>(app: &App, look: &Look, node: &Node, first: bool) -> Element<'a
         .map(|modified| date::short(modified, app.now.date()));
     if node.kind == NodeKind::Folder {
         let below = day.unwrap_or_else(|| t("card_folder").to_string());
-        return folder_card(app, look, &node.path, name, below, first);
+        let tick = app.home.ticks.of(&node.path);
+        return folder_card(look, tick, &node.path, name, below, first);
     }
     let below = match node.kind {
         NodeKind::File => size_of(node.size),
         _ => t("card_link").to_string(),
     };
+    let hint = day.map(|day| t_with("card_modified", &[("day", &day)]));
+    file_card(app, look, &node.path, node.kind, below, hint, first)
+}
+
+/// A file or a link, which a click ticks.
+fn file_card<'a>(
+    app: &App,
+    look: &Look,
+    path: &str,
+    kind: NodeKind,
+    below: String,
+    hint: Option<String>,
+    first: bool,
+) -> Element<'a, Message> {
     let card = CardFace {
         kind: Kind::File,
-        card: match app.home.ticks.of(&node.path) {
+        card: match app.home.ticks.of(path) {
             Tick::On => Card::Chosen,
             _ => Card::Plain,
         },
-        name,
+        name: last_name(path).to_string(),
         below,
         below_color: None,
     };
-    let hint = day.map(|day| t_with("card_modified", &[("day", &day)]));
-    let message = HomeMessage::Tick(node.path.clone(), node.kind);
+    let message = HomeMessage::Tick(path.to_string(), kind);
     card.show(look, hint, |press| {
         let press = press.on_press(message.into());
         if first { press.id(FIRST_CARD) } else { press }
     })
-}
-
-/// The caches that are not in the copies: never left out in silence.
-fn left_out<'a>(app: &App, look: &Look) -> Option<Element<'a, Message>> {
-    let settings = app.settings()?;
-    let scan = &app.around.scan;
-    if app.home.folder.is_some() || !settings.skip_caches || scan.caches.is_empty() {
-        return None;
-    }
-    let new = scan.unseen(settings).count() as u64;
-    let bytes = scan.caches.iter().map(|cache| cache.bytes).sum();
-    let (label, color) = if new > 0 {
-        (count("left_out_link_new", new), look.warning)
-    } else {
-        let size = size_of(bytes);
-        (t_with("left_out_link", &[("size", &size)]), look.muted)
-    };
-    let link = pieces::link(
-        look,
-        label,
-        12,
-        look.text_in(color, look.ground),
-        Some(HomeMessage::Panel(Panel::LeftOut).into()),
-    )
-    .padding(FLUSH);
-    Some(pieces::with_tip(
-        look,
-        link,
-        t("card_left_out_what").to_string(),
-    ))
 }
 
 /// The height of a line in a name of two lines, so that it stays clear of the
@@ -703,9 +900,10 @@ struct NameOnCard {
 }
 
 /// The largest size at which no word is cut: `Téléchargements` is one of the
-/// most common names there are. A name of two lines is smaller.
-fn name_on_card(look: &Look, name: &str) -> NameOnCard {
-    let room = card_room(look);
+/// most common names there are. A name of two lines is smaller, and so is one over
+/// two other lines (`is_high`): it stands beside the tick.
+fn name_on_card(look: &Look, name: &str, is_high: bool) -> NameOnCard {
+    let room = look.card_room();
     let bold = look.typo.bold;
     let width =
         |word: &str, size: u16| measure(word, bold, look.typo.sz(size), f32::INFINITY).width;
@@ -713,7 +911,9 @@ fn name_on_card(look: &Look, name: &str) -> NameOnCard {
         name.split_whitespace()
             .all(|word| width(word, *size) <= room)
     };
-    let size = [13, 12, 11, 10].into_iter().find(whole).unwrap_or(11);
+    let sizes = [13, 12, 11, 10].into_iter();
+    let mut sizes = sizes.filter(|size| !is_high || *size <= 11);
+    let size = sizes.find(whole).unwrap_or(11);
     if width(name, size) <= room {
         return NameOnCard {
             name: name.to_string(),
@@ -750,7 +950,7 @@ impl CardFace {
         let fill = match self.card {
             Card::Chosen => look.safe,
             Card::Plain => look.surface,
-            Card::Apart | Card::Missing => look.ground,
+            Card::Apart | Card::Missing | Card::ChosenAway => look.ground,
         };
         let (name_color, below_color) = if self.card == Card::Chosen {
             (look.on(fill), look.quiet_on(fill))
@@ -760,10 +960,13 @@ impl CardFace {
                 look.text_in(self.below_color.unwrap_or(look.muted), fill),
             )
         };
-        let room = card_room(&look);
-        let text = name_on_card(&look, &self.name);
-        let crowded = text.lines > 1;
-        let below = fit(&self.below, look.typo.regular, look.typo.sz(11), room, 1);
+        let room = look.card_room();
+        let is_high = self.below.lines().count() > 1;
+        let text = name_on_card(&look, &self.name, is_high);
+        let crowded = text.lines > 1 || is_high;
+        let lines = self.below.lines();
+        let fitted = lines.map(|line| fit(line, look.typo.regular, look.typo.sz(11), room, 1));
+        let below = fitted.collect::<Vec<_>>().join("\n");
         let whole = (text.name != self.name).then_some(self.name);
 
         let texts = column![
@@ -784,7 +987,7 @@ impl CardFace {
             top: 0.0,
             right: look.px(8.0),
             bottom: look.px(7.8),
-            left: look.px(14.0),
+            left: look.card_margin(),
         })
         .align(Horizontal::Left, Vertical::Bottom);
 
@@ -794,145 +997,4 @@ impl CardFace {
         }
         pieces::with_tip(&look, control(press), bubble.join("\n"))
     }
-}
-
-/// The button on the right, which is also the progress of the restore and the
-/// way to its result, and the words under it.
-fn rescue<'a>(app: &App, look: &Look, narrow: bool) -> Element<'a, Message> {
-    let muted = look.text_in(look.muted, look.ground);
-    let width = if narrow {
-        Length::Fill
-    } else {
-        Length::Fixed(button_width(look))
-    };
-    let link =
-        |label: String, message: Option<Message>| pieces::link(look, label, 12, muted, message);
-
-    let (button, below): (Element<'a, Message>, Element<'a, Message>) = match &app.home.rescue {
-        Rescue::Counting(_) => (
-            gauge(look, t("rescue_counts").to_string(), 0.0, width),
-            link(t("stop").to_string(), Some(HomeMessage::StopRescue.into())).into(),
-        ),
-        Rescue::Running(amount, _) => {
-            // restic reaches the end before it reads the files again.
-            let label = if amount.part >= 1.0 {
-                t("rescue_checks").to_string()
-            } else {
-                t_with("rescue_runs", &[("part", &percent(amount.part))])
-            };
-            (
-                gauge(look, label, amount.part, width),
-                link(t("stop").to_string(), Some(HomeMessage::StopRescue.into())).into(),
-            )
-        }
-        Rescue::Done(done) => (
-            pieces::main_button(
-                look,
-                t("rescue_show"),
-                Some(HomeMessage::ShowRescued.into()),
-            )
-            .width(width)
-            .into(),
-            words(
-                look,
-                count("rescue_done", done.files),
-                12,
-                Weight::Plain,
-                look.text_in(look.safe, look.ground),
-            )
-            .into(),
-        ),
-        Rescue::Idle | Rescue::Failed(_) => {
-            let ticks = &app.home.ticks;
-            let message = (!ticks.is_empty()).then(|| HomeMessage::Rescue.into());
-            let number = ticks.len() as u64;
-            let label = match ticks.kind() {
-                None if number == 0 => t("rescue").to_string(),
-                Some(NodeKind::Folder) => count("rescue_folders", number),
-                Some(NodeKind::File) => count("rescue_files", number),
-                _ => count("rescue_items", number),
-            };
-            let below = if ticks.is_empty() {
-                let word = match app.status() {
-                    None => "",
-                    Some(_) if app.home.past.copy().is_some() => t("rescue_choose"),
-                    Some(_) => t("rescue_nothing_yet"),
-                };
-                words(look, word, 12, Weight::Plain, muted)
-                    .align_x(Horizontal::Center)
-                    .into()
-            } else {
-                place(app, look, link)
-            };
-            (
-                pieces::with_tip(
-                    look,
-                    pieces::main_button(look, label, message).width(width),
-                    "Ctrl+R".to_string(),
-                ),
-                below,
-            )
-        }
-    };
-    // The word under the button stands at the same height, link or not.
-    column![
-        button,
-        container(below)
-            .center_x(width)
-            .height(look.px(34.0))
-            .align_y(Vertical::Top),
-    ]
-    .spacing(look.gap(6.5))
-    .into()
-}
-
-/// "Into a new folder", which opens the choice of where.
-fn place<'a>(
-    app: &App,
-    look: &Look,
-    link: impl Fn(String, Option<Message>) -> Press<'a, Message>,
-) -> Element<'a, Message> {
-    let folder = app.rescue_place();
-    let name = app
-        .home
-        .into
-        .as_ref()
-        .and_then(|path| path.file_name())
-        .map(|name| name.to_string_lossy().into_owned());
-    let label = match name {
-        Some(name) => {
-            let room = look.px(110.0);
-            let name = fit(&name, look.typo.regular, look.typo.sz(12), room, 1);
-            t_with("rescue_into", &[("name", &name)])
-        }
-        None => t("rescue_into_new").to_string(),
-    };
-    let link = link(label, Some(HomeMessage::PickInto.into()));
-    match folder {
-        Some(folder) => {
-            let folder = folder.display().to_string();
-            pieces::with_tip(
-                look,
-                link,
-                t_with("rescue_into_what", &[("folder", &folder)]),
-            )
-        }
-        None => link.into(),
-    }
-}
-
-/// The button while it works: it fills from left to right.
-fn gauge<'a>(look: &Look, label: String, part: f32, width: Length) -> Element<'a, Message> {
-    let look = *look;
-    let empty = mix(look.ground, look.ink, 0.72);
-    Press::new(
-        row![words(&look, label, 16, Weight::Bold, look.on(look.ink))].push(space()),
-        move |frame, _| {
-            shape::rounded(frame, frame.height() / 2.0, empty);
-            shape::pill_part(frame, part, look.ink);
-        },
-    )
-    .width(width)
-    .height(look.px(52.0))
-    .into()
 }

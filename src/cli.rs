@@ -1,18 +1,21 @@
 //! The command line: `providence run`, `providence status` and the options.
 
 use crate::engine::due::State;
-use crate::engine::run::{self, Pass};
+use crate::engine::run::{self, Pass, Session};
 use crate::engine::status::Status;
-use crate::engine::{Failure, Places, keyring, notice};
+use crate::engine::{Failure, Places, keyring, notice, playing};
 use crate::i18n::{self, t_with};
 use crate::{NAME, logging, preferences, wording};
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq)]
 enum Command {
     Window,
+    /// The window, on the versions of a file or on a folder.
+    Show(PathBuf),
     Run,
     Status,
     Version,
@@ -24,6 +27,14 @@ fn parse(mut arguments: impl Iterator<Item = OsString>) -> Command {
     let Some(first) = arguments.next() else {
         return Command::Window;
     };
+    if first == "show" {
+        // The path may be any bytes, and may begin with a dash.
+        return match (arguments.next(), arguments.next()) {
+            (Some(path), None) if !path.is_empty() => Command::Show(path.into()),
+            (Some(_), Some(extra)) => Command::Unknown(extra.to_string_lossy().into_owned()),
+            _ => Command::Unknown("show".to_string()),
+        };
+    }
     let command = match first.to_str() {
         Some("run") => Command::Run,
         Some("status") => Command::Status,
@@ -44,15 +55,27 @@ fn usage() -> String {
     t_with("usage", &[("bin", env!("CARGO_PKG_NAME")), ("name", NAME)])
 }
 
-/// Does what the arguments ask. `None` when they ask for the window.
-pub fn answer(arguments: impl Iterator<Item = OsString>) -> Option<ExitCode> {
+/// What is left to do once the arguments were read.
+pub enum Answer {
+    Done(ExitCode),
+    /// Open the window, and show this file in it.
+    Window(Option<PathBuf>),
+}
+
+/// Does what the arguments ask, except for the window.
+pub fn answer(arguments: impl Iterator<Item = OsString>) -> Answer {
     let command = parse(arguments);
     #[cfg(windows)]
-    if command != Command::Window {
+    if !matches!(command, Command::Window | Command::Show(_)) {
         attach_parent_console();
     }
-    Some(match command {
-        Command::Window => return None,
+    Answer::Done(match command {
+        Command::Window => return Answer::Window(None),
+        Command::Show(path) => {
+            // The window may belong to another process, in another folder.
+            let path = std::path::absolute(&path).unwrap_or(path);
+            return Answer::Window(Some(path));
+        }
         Command::Run => {
             speak_the_chosen_language();
             logging::init(logging::Log::Run);
@@ -93,7 +116,11 @@ fn speak_the_chosen_language() {
 
 fn run() -> Result<Pass, Failure> {
     keyring::connect();
-    run::run(&Places::of_user()?, &notice::show)
+    let session = Session {
+        notify: &notice::show,
+        is_playing: &playing::is_playing,
+    };
+    run::run(&Places::of_user()?, session)
 }
 
 fn exit_code_of_run(result: Result<Pass, Failure>) -> ExitCode {
@@ -196,5 +223,9 @@ mod tests {
             Command::Unknown("file.txt".into())
         );
         assert_eq!(read(&[""]), Command::Unknown(String::new()));
+        assert_eq!(read(&["show", "-n"]), Command::Show("-n".into()));
+        for wrong in [&["show"][..], &["show", ""], &["show", "a", "b"]] {
+            assert!(matches!(read(wrong), Command::Unknown(_)), "{wrong:?}");
+        }
     }
 }
