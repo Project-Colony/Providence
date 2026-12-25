@@ -19,7 +19,7 @@ colony-ui = "0.1.6"
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
 # The usual folders of the user, under the names the system gives them.
 # Already in the tree through colony-ui.
-dirs = "6.0.0"
+dirs = "7.0.0"
 # The generated password and the random files of a restore test.
 getrandom = "0.4.4"
 # Decodes the pictures of a preview, with limits on their size. Already in the
