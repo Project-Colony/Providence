@@ -173,14 +173,13 @@ fn buttons<'a>(look: &Look, view: &SheetView) -> Element<'a, Message> {
         (Print::Sent, _) => Some(said(t("sheet_printed").to_string(), look.safe)),
         _ => None,
     };
-    let line = row![
-        button(t(show), Some(SheetMessage::Show)),
-        button(t(print.0), print.1),
-        button(t(copy.0), copy.1),
-    ]
-    .spacing(look.gap(8.0))
-    .wrap()
-    .vertical_spacing(look.gap(8.0));
+    let line = row![button(t(show), Some(SheetMessage::Show))]
+        // It goes through `lp`, which Windows lacks.
+        .push((!cfg!(windows)).then(|| button(t(print.0), print.1)))
+        .push(button(t(copy.0), copy.1))
+        .spacing(look.gap(8.0))
+        .wrap()
+        .vertical_spacing(look.gap(8.0));
     column![line].push(result).spacing(look.gap(8.0)).into()
 }
 

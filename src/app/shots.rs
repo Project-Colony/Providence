@@ -394,6 +394,20 @@ fn states(shots: &Shots) {
     app.home.rescue = Rescue::Running(amount, Default::default());
     shots.of("57-taking-back", app);
     let mut app = of_the_design();
+    let amount = Amount {
+        part: 0.97,
+        ..Amount::default()
+    };
+    app.home.rescue = Rescue::Running(amount, Default::default());
+    shots.of("57b-almost-back", app);
+    let mut app = of_the_design();
+    let amount = Amount {
+        part: 1.0,
+        ..Amount::default()
+    };
+    app.home.rescue = Rescue::Running(amount, Default::default());
+    shots.of("57c-reading-again", app);
+    let mut app = of_the_design();
     app.home.ticks.clear();
     app.home.rescue = Rescue::Done(Restored {
         folder: "/home/ada/Téléchargements/Fichiers du 12 décembre".into(),

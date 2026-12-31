@@ -20,6 +20,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
          \x20 -V, --version  Afficher la version et quitter",
     ),
     ("unknown_argument", "Argument inconnu\u{a0}: {arg}"),
+    (
+        "no_display",
+        "{name} ouvre une fenêtre, mais il n’y a pas d’écran ici. Lancez-le depuis votre bureau.",
+    ),
     // Numbers, dates and sizes
     (
         "small_numbers",
@@ -354,7 +358,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("card_not_chosen", "pas choisi"),
     ("card_add_folder", "Un autre dossier"),
     ("card_add_folder_what", "parcourir"),
-    ("type_folder", "ou tapez son adresse, comme ~/Projets"),
+    ("type_folder", "ou son adresse, comme ~/Projets"),
     ("type_folder_here", "une adresse, comme ~/Projets"),
     ("use_address", "Utiliser"),
     ("ask_disk", "Où vont les copies\u{a0}?"),

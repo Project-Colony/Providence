@@ -200,6 +200,29 @@ pub fn of(_folder: &Path) -> Option<Disk> {
     None
 }
 
+/// Would these two folders be lost with the same disk? Where the system does not name its
+/// disks, being on the same volume is enough to say so.
+pub fn is_shared(one: &Path, other: &Path) -> bool {
+    match (of(one), of(other)) {
+        (Some(one), Some(other)) => one.name == other.name,
+        _ => volume(one).is_some_and(|one| volume(other) == Some(one)),
+    }
+}
+
+#[cfg(unix)]
+fn volume(folder: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Some(folder.metadata().ok()?.dev())
+}
+
+/// The start of the real address, such as `\\?\C:`.
+#[cfg(not(unix))]
+fn volume(folder: &Path) -> Option<std::ffi::OsString> {
+    let folder = folder.canonicalize().ok()?;
+    let start = folder.components().next()?;
+    Some(start.as_os_str().to_ascii_uppercase())
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;

@@ -61,6 +61,9 @@ zbus = "6.6.0"
 # The tests draw the window without a display, press its keys and save it as a
 # picture. Both are in the tree through iced and its drawing.
 iced_runtime = "0.14.0"
+# What the processor draws again between two views. The versions iced uses.
+iced_tiny_skia = "0.14.1"
+tiny-skia = { version = "0.11.4", default-features = false }
 png = "0.18.1"
 tempfile = "3.27.0"
 

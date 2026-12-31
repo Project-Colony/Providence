@@ -1,18 +1,19 @@
 //! The window used as a person would: with the mouse, and with the keyboard
 //! alone.
 
-use super::driver::{Driver, with_globals};
+use super::driver::{Driver, key_pressed, with_globals};
 use super::home::{Listing, Panel};
 use super::sample::{self, date, of_the_design};
 use super::*;
 use crate::engine::history::Task as Job;
 use crate::engine::history::{Copy, Outcome};
+use crate::engine::progress::Amount;
 use crate::engine::repository::{NodeKind, path_on_disk};
 use crate::engine::request::Request;
 use crate::engine::steam;
 use colony_ui::{FontSize, TextSize};
 use iced::keyboard::Modifiers;
-use iced::{Point, Size};
+use iced::{Point, Size, mouse};
 
 const DESIGN: Size = Size::new(1160.0, 560.0);
 
@@ -900,6 +901,53 @@ fn the_setup_answers_next_to_its_button() {
     });
 }
 
+/// Windows, macOS and a Linux without systemd: the setup must not promise it. Nor that
+/// copies on the disk of the files survive it.
+#[test]
+fn the_setup_promises_no_copies_on_their_own_where_nothing_starts_them() {
+    use crate::engine::schedule::TimerState;
+    use crate::engine::settings::DiskKind;
+    use crate::engine::setup::Spot;
+    with_globals(|| {
+        let place = |same_disk| setup::Place {
+            spot: Spot {
+                address: "/mnt/Jeux/Providence".into(),
+                existing: false,
+                disk: DiskKind::AlwaysPlugged,
+                same_disk,
+                space: None,
+            },
+            name: "Jeux".into(),
+            disk: DiskKind::AlwaysPlugged,
+            password: String::new(),
+        };
+        let promises = |timer: TimerState, same_disk| {
+            let mut app = of_the_design();
+            app.status = app.status.map(|status| {
+                status.map(|mut status| {
+                    status.timer = timer;
+                    status
+                })
+            });
+            let mut setup = setup::Setup::new(Settings::default());
+            setup.restic = Some(Ok(()));
+            setup.step = setup::Step::Disk;
+            setup.place = Some(place(same_disk));
+            app.page = Page::Setup(Box::new(setup));
+            let mut driver = Driver::new(app, DESIGN);
+            [
+                "Three steps, then the copies are made without you",
+                "A copy every day. It protects from a disk that fails",
+            ]
+            .map(|words| driver.find(words).is_some())
+        };
+        assert_eq!(promises(TimerState::Active, false), [true, true]);
+        assert_eq!(promises(TimerState::Unsupported, false), [false, false]);
+        // A disk that fails takes these copies with it.
+        assert_eq!(promises(TimerState::Active, true), [true, false]);
+    });
+}
+
 /// Pasting the password would confirm a sheet nobody wrote down.
 #[test]
 fn the_password_of_the_sheet_is_typed_and_not_pasted() {
@@ -1010,9 +1058,68 @@ fn closing_the_window_stops_a_restore_first() {
         app.home.rescue = rescue::Rescue::Counting(cancel.clone());
         let mut driver = Driver::new(app, DESIGN);
 
-        driver.send(Message::Close(window::Id::unique()));
+        // As behind a fast mouse, see below.
+        let mut events = thousands_of_moves();
+        events.push(Event::Window(window::Event::CloseRequested));
+        driver.events(&events);
         assert!(cancel.is_stopped());
         assert!(driver.app.home.is_rescuing(), "it waits for the cleaning");
+    });
+}
+
+/// The button of a restore fills from the left, up to its round end.
+#[test]
+fn the_button_of_a_restore_is_full_at_the_end() {
+    with_globals(|| {
+        let filled = |part: f32| {
+            let mut app = of_the_design();
+            let amount = Amount {
+                part,
+                ..Amount::default()
+            };
+            app.home.rescue = rescue::Rescue::Running(amount, Default::default());
+            let mut driver = Driver::new(app, DESIGN);
+            let words = driver.find("Stop").unwrap().center();
+            let (size, pixels) = driver.picture(1.0);
+            // Above "Stop", near the four corners of the button.
+            let corners = [(-95.0, -58.0), (-95.0, -22.0), (95.0, -58.0), (95.0, -22.0)];
+            corners.map(|(x, y)| {
+                let at = words + iced::Vector::new(x, y);
+                let start = (at.y as u32 * size.width + at.x as u32) as usize * 4;
+                <[u8; 4]>::try_from(&pixels[start..start + 4]).unwrap()
+            })
+        };
+        let [full, empty] = [filled(1.0)[0], filled(0.1)[2]];
+        assert_ne!(full, empty);
+        assert_eq!(filled(0.5), [full, full, empty, empty]);
+        assert_eq!(filled(0.97), [full; 4]);
+        assert_eq!(filled(1.0), [full; 4]);
+    });
+}
+
+/// What a fast mouse, which moves a thousand times a second, sends during three seconds
+/// without an answer.
+fn thousands_of_moves() -> Vec<Event> {
+    let moved = |step: u16| {
+        let position = Point::new(f32::from(step % 600), 300.0);
+        Event::Mouse(mouse::Event::CursorMoved { position })
+    };
+    (0..3000).map(moved).collect()
+}
+
+/// All of it comes at once then. The key behind it was lost.
+#[test]
+fn a_key_behind_thousands_of_moves_is_heard() {
+    with_globals(|| {
+        let mut driver = Driver::new(of_the_design(), DESIGN);
+        let mut events = thousands_of_moves();
+        events.push(key_pressed(
+            Key::Named(Named::Home),
+            Modifiers::empty(),
+            None,
+        ));
+        driver.events(&events);
+        assert_eq!(chosen(&driver), "2026-10-20", "the first copy");
     });
 }
 

@@ -18,6 +18,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
          \x20 -V, --version  Print the version and exit",
     ),
     ("unknown_argument", "Unknown argument: {arg}"),
+    (
+        "no_display",
+        "{name} opens a window, but there is no display here. Start it from your desktop.",
+    ),
     // Numbers, dates and sizes
     (
         "small_numbers",

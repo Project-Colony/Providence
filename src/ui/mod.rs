@@ -4,6 +4,7 @@
 
 pub mod fit;
 pub mod focus;
+pub mod hear;
 pub mod look;
 mod pen;
 pub mod press;

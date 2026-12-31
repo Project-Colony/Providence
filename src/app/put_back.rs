@@ -199,7 +199,7 @@ impl App {
         match event {
             Event::Progress(amount) => self.home.rescue = Rescue::Running(amount, cancel),
             // The window is about to close, and nobody is there to answer.
-            Event::Done(Ok(prepared)) if self.home.closing.is_some() => {
+            Event::Done(Ok(prepared)) if self.home.closing => {
                 self.home.rescue = Rescue::Asking(prepared);
                 return self.update_put_back(PutBackMessage::GiveUp);
             }
@@ -250,7 +250,7 @@ impl App {
             Ok(Step::Ask(prepared)) => {
                 self.notice = Some(Notice::warning(t("put_changed_meanwhile")));
                 self.home.rescue = Rescue::Asking(prepared);
-                if self.home.closing.is_some() {
+                if self.home.closing {
                     return self.update_put_back(PutBackMessage::GiveUp);
                 }
             }
