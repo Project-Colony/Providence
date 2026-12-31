@@ -92,6 +92,11 @@ impl Places {
         Keys::new(self.data.join("ssh"))
     }
 
+    /// The icon, for the notifications.
+    pub fn icon(&self) -> PathBuf {
+        self.data.join("icon.png")
+    }
+
     /// Its date is the last time the user heard that a pass cannot work.
     pub fn trouble(&self) -> PathBuf {
         self.data.join("trouble")
