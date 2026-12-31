@@ -416,10 +416,19 @@ pub fn pill_part(frame: &mut Frame, part: f32, color: Color) {
                 path.line_to(Point::new(end, 0.0));
                 path.line_to(Point::new(end, 2.0 * radius));
             } else {
+                // By short lines: a second arc would begin a shape of its own.
+                const STEPS: u8 = 32;
                 let cut = (past / radius).min(1.0).acos();
-                path.line_to(Point::new(width - radius, 0.0));
-                path.arc(arc(width - radius, -FRAC_PI_2, -cut));
-                path.arc(arc(width - radius, cut, FRAC_PI_2));
+                let mut follow = |from: f32, to: f32| {
+                    for step in 0..=STEPS {
+                        let angle = from + (to - from) * f32::from(step) / f32::from(STEPS);
+                        let (sin, cos) = angle.sin_cos();
+                        let x = width - radius + radius * cos;
+                        path.line_to(Point::new(x, radius + radius * sin));
+                    }
+                };
+                follow(-FRAC_PI_2, -cut);
+                follow(cut, FRAC_PI_2);
             }
         }
         path.close();

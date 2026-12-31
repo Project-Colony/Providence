@@ -7,6 +7,7 @@ use super::sample::{self, date, of_the_design};
 use super::*;
 use crate::engine::history::Task as Job;
 use crate::engine::history::{Copy, Outcome};
+use crate::engine::progress::Amount;
 use crate::engine::repository::{NodeKind, path_on_disk};
 use crate::engine::request::Request;
 use crate::engine::steam;
@@ -1041,6 +1042,36 @@ fn closing_the_window_stops_a_restore_first() {
         driver.events(&events);
         assert!(cancel.is_stopped());
         assert!(driver.app.home.is_rescuing(), "it waits for the cleaning");
+    });
+}
+
+/// The button of a restore fills from the left, up to its round end.
+#[test]
+fn the_button_of_a_restore_is_full_at_the_end() {
+    with_globals(|| {
+        let filled = |part: f32| {
+            let mut app = of_the_design();
+            let amount = Amount {
+                part,
+                ..Amount::default()
+            };
+            app.home.rescue = rescue::Rescue::Running(amount, Default::default());
+            let mut driver = Driver::new(app, DESIGN);
+            let words = driver.find("Stop").unwrap().center();
+            let (size, pixels) = driver.picture(1.0);
+            // Above "Stop", near the four corners of the button.
+            let corners = [(-95.0, -58.0), (-95.0, -22.0), (95.0, -58.0), (95.0, -22.0)];
+            corners.map(|(x, y)| {
+                let at = words + iced::Vector::new(x, y);
+                let start = (at.y as u32 * size.width + at.x as u32) as usize * 4;
+                <[u8; 4]>::try_from(&pixels[start..start + 4]).unwrap()
+            })
+        };
+        let [full, empty] = [filled(1.0)[0], filled(0.1)[2]];
+        assert_ne!(full, empty);
+        assert_eq!(filled(0.5), [full, full, empty, empty]);
+        assert_eq!(filled(0.97), [full; 4]);
+        assert_eq!(filled(1.0), [full; 4]);
     });
 }
 
