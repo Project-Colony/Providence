@@ -1808,7 +1808,7 @@ fn the_rest_of_a_cleaning_can_be_cancelled_until_all_is_gone() {
             let says = |driver: &mut Driver, words: &str| driver.find(words).is_some();
             let cancel = says(&mut driver, "Cancel");
             let some = says(&mut driver, "Jeux: 3 copies are gone, ");
-            let over = says(&mut driver, "Jeux: the old copies are gone, ");
+            let over = says(&mut driver, "Jeux: the old copies are gone; ");
             (hollow, cancel, some, over)
         };
         assert_eq!(with_gone(0), (all, true, false, false));

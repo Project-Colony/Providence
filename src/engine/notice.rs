@@ -216,7 +216,11 @@ pub fn show(notice: &Notice) -> Result<(), String> {
 #[cfg(target_os = "linux")]
 fn send(notice: &Notice) -> Result<(), String> {
     use notify_rust::{Notification, Urgency};
-    Notification::new()
+    let mut notification = Notification::new();
+    if let Some(icon) = icon_file() {
+        notification.icon(&icon);
+    }
+    notification
         .appname(crate::NAME)
         .summary(&notice.title)
         .body(&notice.body)
@@ -228,6 +232,15 @@ fn send(notice: &Notice) -> Result<(), String> {
         .show()
         .map(drop)
         .map_err(|error| error.to_string())
+}
+
+/// The icon, which the service reads from a file. A notification comes without one when
+/// it cannot be written, on a full disk for instance.
+#[cfg(target_os = "linux")]
+fn icon_file() -> Option<String> {
+    let file = super::Places::of_user().ok()?.icon();
+    super::files::write(&file, crate::icon::PNG, false).ok()?;
+    file.into_os_string().into_string().ok()
 }
 
 /// Scheduled passes exist on Linux only, and the window shows the rest.

@@ -64,6 +64,12 @@ iced_runtime = "0.14.0"
 png = "0.18.1"
 tempfile = "3.27.0"
 
+# The icon and the version of providence.exe, written by build.rs. Not only for
+# Windows: a build dependency runs on the computer that builds. No default
+# features: they read a table of this file that build.rs does not use.
+[build-dependencies]
+winresource = { version = "0.1.34", default-features = false }
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

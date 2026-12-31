@@ -48,6 +48,12 @@ fn main() -> ExitCode {
         .window(iced::window::Settings {
             size: iced::Size::new(1160.0, 560.0),
             min_size: Some(iced::Size::new(380.0, 320.0)),
+            icon: providence::icon::of_the_window(),
+            #[cfg(target_os = "linux")]
+            platform_specific: iced::window::settings::PlatformSpecific {
+                application_id: providence::icon::DESKTOP_ENTRY.to_string(),
+                ..Default::default()
+            },
             ..iced::window::Settings::default()
         })
         .theme(app::App::theme)

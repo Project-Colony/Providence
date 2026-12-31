@@ -10,6 +10,7 @@ pub mod background;
 pub mod cli;
 pub mod engine;
 pub mod i18n;
+pub mod icon;
 pub mod logging;
 pub mod preferences;
 pub mod single_instance;
