@@ -1,6 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
-use providence::engine::Places;
+use providence::engine::{Places, secret_clipboard};
 use providence::{NAME, app, cli, i18n, logging, single_instance};
 use std::process::ExitCode;
 
@@ -60,6 +60,7 @@ fn main() -> ExitCode {
         .subscription(app::App::subscription)
         .default_font(colony_ui::ui_font())
         .run();
+    secret_clipboard::take_out_now();
 
     match result {
         Ok(()) => ExitCode::SUCCESS,
