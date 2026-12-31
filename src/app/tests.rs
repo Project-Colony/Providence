@@ -901,12 +901,27 @@ fn the_setup_answers_next_to_its_button() {
     });
 }
 
-/// Windows, macOS and a Linux without systemd: the first words must not promise it.
+/// Windows, macOS and a Linux without systemd: the setup must not promise it. Nor that
+/// copies on the disk of the files survive it.
 #[test]
 fn the_setup_promises_no_copies_on_their_own_where_nothing_starts_them() {
     use crate::engine::schedule::TimerState;
+    use crate::engine::settings::DiskKind;
+    use crate::engine::setup::Spot;
     with_globals(|| {
-        let promises = |timer: TimerState| {
+        let place = |same_disk| setup::Place {
+            spot: Spot {
+                address: "/mnt/Jeux/Providence".into(),
+                existing: false,
+                disk: DiskKind::AlwaysPlugged,
+                same_disk,
+                space: None,
+            },
+            name: "Jeux".into(),
+            disk: DiskKind::AlwaysPlugged,
+            password: String::new(),
+        };
+        let promises = |timer: TimerState, same_disk| {
             let mut app = of_the_design();
             app.status = app.status.map(|status| {
                 status.map(|mut status| {
@@ -914,15 +929,22 @@ fn the_setup_promises_no_copies_on_their_own_where_nothing_starts_them() {
                     status
                 })
             });
-            let setup = setup::Setup::new(Settings::default());
+            let mut setup = setup::Setup::new(Settings::default());
+            setup.restic = Some(Ok(()));
+            setup.step = setup::Step::Disk;
+            setup.place = Some(place(same_disk));
             app.page = Page::Setup(Box::new(setup));
             let mut driver = Driver::new(app, DESIGN);
-            driver
-                .find("Three steps, then the copies are made without you")
-                .is_some()
+            [
+                "Three steps, then the copies are made without you",
+                "A copy every day. It protects from a disk that fails",
+            ]
+            .map(|words| driver.find(words).is_some())
         };
-        assert!(promises(TimerState::Active));
-        assert!(!promises(TimerState::Unsupported));
+        assert_eq!(promises(TimerState::Active, false), [true, true]);
+        assert_eq!(promises(TimerState::Unsupported, false), [false, false]);
+        // A disk that fails takes these copies with it.
+        assert_eq!(promises(TimerState::Active, true), [true, false]);
     });
 }
 

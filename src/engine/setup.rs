@@ -82,12 +82,9 @@ pub fn inspect(folder: &Path, settings: &Settings) -> Result<Spot, Refusal> {
 
     let nearest = path.ancestors().find(|folder| folder.is_dir());
     let of_copies = nearest.and_then(disk::of);
-    let same_disk = of_copies.as_ref().is_some_and(|of_copies| {
-        settings
-            .folders
-            .iter()
-            .filter_map(|folder| disk::of(folder))
-            .any(|of_files| of_files.name == of_copies.name)
+    let same_disk = nearest.is_some_and(|nearest| {
+        let mut folders = settings.folders.iter();
+        folders.any(|folder| disk::is_shared(nearest, folder))
     });
     Ok(Spot {
         disk: match &of_copies {
@@ -384,6 +381,22 @@ mod tests {
             inspect(&disk.join("photo.jpg"), &settings),
             Err(Refusal::NotAFolder)
         );
+    }
+
+    /// On every system, also where nothing tells one disk from another.
+    #[test]
+    fn copies_beside_the_files_are_seen() {
+        let root = tempfile::tempdir().unwrap();
+        let root = files::real_path(root.path()).unwrap();
+        let (files, copies) = (root.join("files"), root.join("copies"));
+        fs::create_dir(&files).unwrap();
+        fs::create_dir(&copies).unwrap();
+        let mut settings = Settings::default();
+        assert!(!inspect(&copies, &settings).unwrap().same_disk);
+        settings.folders = vec![root.join("gone")];
+        assert!(!inspect(&copies, &settings).unwrap().same_disk);
+        settings.folders.push(files);
+        assert!(inspect(&copies, &settings).unwrap().same_disk);
     }
 
     #[test]

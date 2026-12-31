@@ -10,6 +10,7 @@ use crate::app::sheet::SheetMessage;
 use crate::app::{App, Message};
 use crate::engine::Failure;
 use crate::engine::restic::{OLDEST, install_command};
+use crate::engine::schedule::TimerState;
 use crate::engine::settings::DiskKind;
 use crate::engine::steam;
 use crate::engine::udisks::Disk;
@@ -50,7 +51,7 @@ pub fn view<'a>(app: &'a App, setup: &'a Setup, look: &Look, size: Size) -> Elem
     } else if ready {
         match setup.step {
             Step::Folders => folders(look, setup),
-            Step::Disk => disk(look, setup),
+            Step::Disk => disk(app, look, setup),
             Step::Sheet => sheet_step(app, look),
         }
     } else {
@@ -331,7 +332,7 @@ fn caches_line<'a>(look: &Look, setup: &Setup) -> Option<Element<'a, Message>> {
 }
 
 /// Where the copies go.
-fn disk<'a>(look: &Look, setup: &'a Setup) -> Element<'a, Message> {
+fn disk<'a>(app: &App, look: &Look, setup: &'a Setup) -> Element<'a, Message> {
     let picked = setup.place.as_ref();
     let server = setup.server.as_ref();
     // Two things to do elsewhere, with nothing around them.
@@ -397,7 +398,7 @@ fn disk<'a>(look: &Look, setup: &'a Setup) -> Element<'a, Message> {
     let title = heading(look, t(title), &what);
     let connected = server.and_then(|form| server::connected(look, form));
     if let (Some(connected), Some(place)) = (connected, picked) {
-        return column![title, connected, questions(look, setup, place)]
+        return column![title, connected, questions(app, look, setup, place)]
             .spacing(look.gap(18.0))
             .into();
     }
@@ -408,7 +409,7 @@ fn disk<'a>(look: &Look, setup: &'a Setup) -> Element<'a, Message> {
                 .filter(|_| picked.is_none())
                 .map(|_| server::risk(look)),
         )
-        .push(picked.map(|place| questions(look, setup, place)))
+        .push(picked.map(|place| questions(app, look, setup, place)))
         .spacing(look.gap(18.0))
         .into()
 }
@@ -469,7 +470,7 @@ fn unmounted_card<'a>(look: &Look, setup: &Setup, disk: &Disk) -> Element<'a, Me
 }
 
 /// What Providence found in the chosen folder, and what it cannot guess.
-fn questions<'a>(look: &Look, setup: &Setup, place: &'a Place) -> Element<'a, Message> {
+fn questions<'a>(app: &App, look: &Look, setup: &Setup, place: &'a Place) -> Element<'a, Message> {
     let color = look.text_in(look.heading, look.ground);
     let muted = look.text_in(look.muted, look.ground);
     let line = |text: String, color: Color| words(look, text, 13, Weight::Plain, color);
@@ -507,11 +508,16 @@ fn questions<'a>(look: &Look, setup: &Setup, place: &'a Place) -> Element<'a, Me
             look.ground,
         )
     };
-    let rhythm = t(match place.disk {
+    let rhythm = match place.disk {
         _ if is_server => "disk_server_what",
         DiskKind::AlwaysPlugged => "disk_fixed_what",
         DiskKind::Removable => "disk_removable_what",
-    });
+    };
+    // Each of them says when copies start and what they protect from.
+    let is_alone = app
+        .status()
+        .is_some_and(|status| status.timer == TimerState::Unsupported);
+    let is_true = !is_alone && !place.spot.same_disk;
     let warning = |key: &str| line(t(key).to_string(), look.text_in(look.warning, look.ground));
     let titled = |title: &str, control: Element<'a, Message>| {
         column![words(look, t(title), 11, Weight::Plain, muted), control].spacing(look.gap(3.0))
@@ -555,7 +561,7 @@ fn questions<'a>(look: &Look, setup: &Setup, place: &'a Place) -> Element<'a, Me
             .wrap()
             .vertical_spacing(look.gap(8.0)),
         )
-        .push(words(look, rhythm, 12, Weight::Plain, muted))
+        .push(is_true.then(|| words(look, t(rhythm), 12, Weight::Plain, muted)))
         .spacing(look.gap(10.0))
         .into()
 }

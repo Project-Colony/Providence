@@ -358,7 +358,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("card_not_chosen", "pas choisi"),
     ("card_add_folder", "Un autre dossier"),
     ("card_add_folder_what", "parcourir"),
-    ("type_folder", "ou tapez son adresse, comme ~/Projets"),
+    ("type_folder", "ou son adresse, comme ~/Projets"),
     ("type_folder_here", "une adresse, comme ~/Projets"),
     ("use_address", "Utiliser"),
     ("ask_disk", "Où vont les copies\u{a0}?"),
