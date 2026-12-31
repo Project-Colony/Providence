@@ -258,7 +258,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "nothing_from_todo",
-        "This folder holds files, and the last copy has none of them. Check that you may read it, and what Preferences leave out.",
+        "This folder holds files, but the last copy has none of them. Check that you may read it. Then look at what Preferences leave out.",
     ),
     (
         "not_copied_todo",
@@ -281,7 +281,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "timer_silent",
-        "The timer runs, and yet no pass was made for more than three hours.",
+        "The timer runs, but no pass was made for more than three hours.",
     ),
     (
         "timer_unsupported",
@@ -360,7 +360,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "disk_small",
-        "Your folders take {files}. This disk has {free} left, and Providence keeps {reserve} of it free.",
+        "Your folders take {files}. This disk has {free} left. Providence keeps {reserve} of it free.",
     ),
     ("disk_fixed", "Always plugged in"),
     ("disk_removable", "Plugged in now and then"),
@@ -376,7 +376,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("ask_sheet", "Your recovery sheet"),
     (
         "ask_sheet_what",
-        "The day this computer is gone, this sheet and the disk or the server are enough. Print it or copy it by hand, and keep it somewhere else.",
+        "The day this computer is gone, this sheet and the disk or the server are enough. Print it or copy it by hand. Keep it somewhere else.",
     ),
     ("sheet_type_back", "Now type the password from your sheet"),
     ("sheet_typed", "Password of the copies"),
@@ -400,7 +400,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("restic_missing", "One program is missing: restic"),
     (
         "restic_what",
-        "restic makes the copies and encrypts them. It is free, and it opens your copies without Providence too.",
+        "restic makes the copies and encrypts them. It is free. It opens your copies without Providence too.",
     ),
     ("restic_install", "Type this in a terminal:"),
     (
@@ -438,10 +438,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("sheet_give_back", "Open the copies"),
     // Preferences: the copies
     ("preferences_cat_copies", "Copies"),
-    (
-        "preferences_copies_desc",
-        "What is copied, where, and when.",
-    ),
+    ("preferences_copies_desc", "What is copied, where and when."),
     (
         "preferences_copies_unread",
         "The settings of the copies cannot be read. The banner says why.",
@@ -482,7 +479,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("remove", "Remove"),
     (
         "remove_sure",
-        "Providence will no longer copy there. The copies that are there stay, and the recovery sheet still opens them.",
+        "Providence will no longer copy there. The copies that are there stay. The recovery sheet still opens them.",
     ),
     ("remove_yes", "Remove this place"),
     ("keep", "Keep it"),
@@ -494,7 +491,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("automatic", "Copy without being asked"),
     (
         "automatic_what",
-        "Off, only “Copy now” makes a copy, and nobody warns you when one is late.",
+        "Off, only “Copy now” makes a copy. Nobody warns you when one is late.",
     ),
     ("section_restic", "The restic program"),
     (
@@ -598,7 +595,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("failure_stopped", "You stopped it."),
     (
         "failure_stopped_todo",
-        "What was already copied is kept, and the next copy goes on from there.",
+        "What was already copied is kept. The next copy goes on from there.",
     ),
     (
         "failure_interrupted",
@@ -681,7 +678,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "failure_no_folder_todo",
-        "Check the list of folders, and that their disk is mounted.",
+        "Check the list of folders. Check that their disk is mounted.",
     ),
     (
         "failure_different",
@@ -798,7 +795,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("gone_accept", "That was on purpose"),
     (
         "different_todo",
-        "The copy has the older content. A failing disk does this, and sometimes a program that kept the file open. If you do not know where the change comes from, get the old version back and put it in place of this one.",
+        "The copy has the older content. A failing disk does this. A program that kept the file open can do it too. If you do not know where the change comes from, get the old version back and put it in place of this one.",
     ),
     ("different_take", "Get the old version back"),
     ("copy_gone", "This copy is no longer there."),
@@ -916,7 +913,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "setup_back_what",
         "Their disk, their password, then the folders to copy from here.",
     ),
-    ("repaired", "The timer is started again, and a pass begins."),
+    ("repaired", "The timer is started again. A pass begins."),
     ("state_none_up_to_date", "No place is up to date"),
     ("state_not_back", "Your folders are not back yet"),
     ("last_copy_everywhere", "Last copy {when} in each place."),
@@ -1008,7 +1005,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "failure_disk_locked",
-        "The disk is encrypted, and it is still locked.",
+        "The disk is encrypted. It is still locked.",
     ),
     (
         "failure_disk_locked_todo",
@@ -1067,11 +1064,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("outside_new_many", "{n} new caches"),
     (
         "outside_card_what",
-        "Folders nobody chose, your rules and the caches. Links, game saves and other disks are listed too, and their size is not in this number.",
+        "Folders nobody chose, your rules and the caches. Links, game saves and other disks are listed too. Their size is not in this number.",
     ),
     (
         "outside_choose",
-        "click a card to see why, and what can be done",
+        "click a card to see why and what can be done",
     ),
     (
         "outside_counts",
@@ -1079,11 +1076,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("outside_all_in", "Everything is in the copies."),
     ("outside_never", "Never copied"),
-    ("outside_never_what", "In your home folder, and in no copy."),
+    ("outside_never_what", "In your home folder, but in no copy."),
     ("outside_elsewhere", "Elsewhere"),
     (
         "outside_elsewhere_what",
-        "Other disks, and what the links of your folders lead to.",
+        "Other disks and what the links of your folders lead to.",
     ),
     ("outside_rules", "Your rules"),
     ("outside_rules_what", "You asked to leave these out."),
@@ -1092,7 +1089,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "outside_caches_what",
         "A program can make them again. Some say so by mistake, so have a look.",
     ),
-    ("outside_rebuildable", "Copied, and easy to make again"),
+    ("outside_rebuildable", "Copied, but easy to make again"),
     (
         "outside_rebuildable_what",
         "Leaving them out makes the copies smaller. Nothing is chosen for you.",
@@ -1100,21 +1097,18 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("outside_hidden", "Hidden folders"),
     ("outside_loose", "Loose files"),
     ("outside_game_caches", "Game caches"),
-    (
-        "why_never",
-        "You never chose this folder, and no copy has it.",
-    ),
+    ("why_never", "You never chose this folder. No copy has it."),
     (
         "why_partly",
-        "A folder inside it is copied, and the rest is not. This is the size of the rest.",
+        "A folder inside it is copied, but the rest is not. This is the size of the rest.",
     ),
     (
         "why_partly_disk",
-        "A folder on this disk is copied, and the rest is not.",
+        "A folder on this disk is copied, but the rest is not.",
     ),
     (
         "why_games",
-        "The saves of the Windows games that Steam runs, game by game, and what Steam keeps itself. A new game is taken without asking you. A game that saves anywhere else is not covered.",
+        "The saves of the Windows games that Steam runs, game by game. What Steam keeps itself is there too. A new game is taken without asking you. A game that saves anywhere else is not covered.",
     ),
     (
         "why_games_beside",
@@ -1130,7 +1124,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "why_link",
-        "The link {link} leads here. The copies hold the link, and not what it shows.",
+        "The link {link} leads here. The copies hold the link, not what it shows.",
     ),
     (
         "why_link_file",
@@ -1179,11 +1173,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "now_left_out_one",
-        "Done. It stays in the copies that exist, and the next ones leave it out.",
+        "Done. It stays in the copies that exist. The next ones leave it out.",
     ),
     (
         "now_left_out_many",
-        "Done. They stay in the copies that exist, and the next ones leave them out.",
+        "Done. They stay in the copies that exist. The next ones leave them out.",
     ),
     ("size_counted", "counted {when}"),
     ("size_unknown", "size not counted yet"),
@@ -1218,7 +1212,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("unread_in_use_todo", "Close that program, then try again."),
     (
         "unread_damaged_todo",
-        "That disk may be failing. Copy elsewhere what can still be read, and look for the rest in an older copy.",
+        "That disk may be failing. Copy elsewhere what can still be read. Look for the rest in an older copy.",
     ),
     ("unread_other_todo", "The next copy tries again."),
     ("exclude", "Leave out"),
@@ -1249,7 +1243,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("show_names", "Show more names"),
     (
         "card_games_what",
-        "The saves of the Windows games that Steam runs, and what Steam keeps itself. A new game is taken without asking you.",
+        "The saves of the Windows games that Steam runs. What Steam keeps itself is there too. A new game is taken without asking you.",
     ),
     ("card_mount", "plugged in, to mount"),
     (
@@ -1286,7 +1280,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "why_partly_removed",
-        "A folder inside it was removed from the list. The copies made until {day} still have that folder, and nothing else from here.",
+        "A folder inside it was removed from the list. The copies made until {day} still have that folder, but nothing else from here.",
     ),
     ("outside_more_one", "Show the last one"),
     ("outside_more_many", "Show more ({n} left)"),
@@ -1561,7 +1555,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("put_keep_both", "Keep both"),
     (
         "put_keep_both_what",
-        "The file of today stays where it is, and the old version is put beside it.",
+        "The file of today stays where it is. The old version is put beside it.",
     ),
     ("put_replace", "Replace"),
     (
@@ -1631,7 +1625,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "cleaning_rule_keeps",
-        "The oldest copy always stays, and so do the last one with no file missing, the last one of a folder you no longer copy, and the days you keep.",
+        "Some copies always stay: the oldest one, the last one with no file missing, the last one of a folder you no longer copy, the days you keep.",
     ),
     ("cleaning_go_one", "Remove {n} copy"),
     ("cleaning_go_many", "Remove {n} copies"),
@@ -1665,7 +1659,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "cleaning_goes_on",
-        "the old copies are gone, and the next pass finishes making room",
+        "the old copies are gone; the next pass finishes making room",
     ),
     ("cleaning_hurry", "Do it now"),
     ("copies_one", "{n} copy"),
@@ -1688,19 +1682,19 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("day_kept", "kept for ever"),
     (
         "obstacle_gone",
-        "Copies have disappeared. Open the dates and checks, and answer that first.",
+        "Copies have disappeared. Open the dates and checks. Answer that first.",
     ),
     (
         "obstacle_drop",
-        "A folder has lost most of its files, and the old copies may be all that is left of them. Answer that first.",
+        "A folder has lost most of its files. The old copies may be all that is left of them. Answer that first.",
     ),
     (
         "obstacle_upheaval",
-        "The files of a folder were changed all at once, and the good ones may be in the old copies. Answer that first.",
+        "The files of a folder were changed all at once. The good ones may be in the old copies. Answer that first.",
     ),
     (
         "obstacle_different",
-        "A file has changed without its date changing, and the good one may be in the old copies. Answer that first.",
+        "A file has changed without its date changing. The good one may be in the old copies. Answer that first.",
     ),
     ("obstacle_no_copy", "There is no copy there yet."),
     (
@@ -1738,7 +1732,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("make_room_mount", "Mount this disk first."),
     (
         "cleaning_later_what",
-        "Until then the banner says so, and you can change your mind.",
+        "Until then the banner says so. You can change your mind.",
     ),
     (
         "cleaning_at_once_what",
@@ -1771,7 +1765,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("server_give_key", "2. Let this computer in"),
     (
         "server_give_key_how",
-        "Add this line to the file ~/.ssh/authorized_keys of that user on the server. It lets files in and out, and opens no terminal.",
+        "Add this line to the file ~/.ssh/authorized_keys of that user on the server. It lets files in and out but opens no terminal.",
     ),
     ("server_connect", "Connect"),
     (
@@ -1780,7 +1774,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "server_bad_name",
-        "The names of the user and of the server have no space, no quote and no slash, and do not begin with a dash.",
+        "The names of the user and of the server have no space, no quote and no slash. They do not begin with a dash.",
     ),
     (
         "server_bad_port",
@@ -1820,11 +1814,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "here_server_away",
-        "Check that it is on, and its address and port. Then try again.",
+        "Check that it is on. Check its address and port. Then try again.",
     ),
     (
         "failure_not_on_server",
-        "The server answers, and there are no copies in this folder.",
+        "The server answers, but there are no copies in this folder.",
     ),
     (
         "failure_not_on_server_todo",
@@ -1941,7 +1935,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "show_away",
-        "The copies of {disk} could not be read, and may have it. Plug the disk in or check the connection, then try again.",
+        "The copies of {disk} could not be read. They may have it. Plug the disk in or check the connection, then try again.",
     ),
     ("day_added_short_one", "{n} added"),
     ("day_added_short_many", "{n} added"),
