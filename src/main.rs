@@ -15,6 +15,12 @@ fn main() -> ExitCode {
         cli::Answer::Window(file) => file,
     };
 
+    // The window library would stop with a stack trace.
+    #[cfg(target_os = "linux")]
+    if !has_display() {
+        eprintln!("{}", i18n::t_with("no_display", &[("name", NAME)]));
+        return ExitCode::FAILURE;
+    }
     without_opengl();
 
     // Before the log, which belongs to the window that is open.
@@ -62,6 +68,14 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Whether a Wayland or X11 session is there, by the names its programs read.
+#[cfg(target_os = "linux")]
+fn has_display() -> bool {
+    ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
 }
 
 /// Through OpenGL, iced shows only the last shape of a layer: the folders are
