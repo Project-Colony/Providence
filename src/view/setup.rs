@@ -388,7 +388,8 @@ fn disk<'a>(look: &Look, setup: &'a Setup) -> Element<'a, Message> {
         ("ask_disk", "ask_disk_what")
     };
     let has_none = setup.disks.is_empty() && setup.unmounted.is_empty();
-    let what = if has_none && server.is_none() {
+    // Windows does not list its disks: none would appear.
+    let what = if has_none && server.is_none() && !cfg!(windows) {
         format!("{} {}", t(what), t("no_disk"))
     } else {
         t(what).to_string()

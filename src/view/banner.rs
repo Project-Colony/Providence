@@ -9,6 +9,7 @@ use crate::app::practice::PracticeMessage;
 use crate::app::{App, Message, Page};
 use crate::engine::history::Task as Job;
 use crate::engine::progress::Activity;
+use crate::engine::schedule::TimerState;
 use crate::i18n::{t, t_with};
 use crate::ui::look::mix;
 use crate::ui::shape::{self, SHIELD, Sign};
@@ -192,6 +193,9 @@ fn sentence(app: &App) -> Sentence {
         }
         (Page::Setup(setup), _) if setup.adding => calm("setup_more", "setup_more_what"),
         (Page::Setup(setup), _) if setup.has_copies => calm("setup_back", "setup_back_what"),
+        (Page::Setup(_), Some(Ok(status))) if status.timer == TimerState::Unsupported => {
+            calm("setup_first", "state_timer_none")
+        }
         (Page::Setup(_), _) => calm("setup_first", "setup_first_what"),
         (Page::Home, Some(Ok(_))) if app.home.asked.is_some() && !is_running(app) => Sentence {
             mood: Mood::Working,

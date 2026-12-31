@@ -900,6 +900,31 @@ fn the_setup_answers_next_to_its_button() {
     });
 }
 
+/// Windows, macOS and a Linux without systemd: the first words must not promise it.
+#[test]
+fn the_setup_promises_no_copies_on_their_own_where_nothing_starts_them() {
+    use crate::engine::schedule::TimerState;
+    with_globals(|| {
+        let promises = |timer: TimerState| {
+            let mut app = of_the_design();
+            app.status = app.status.map(|status| {
+                status.map(|mut status| {
+                    status.timer = timer;
+                    status
+                })
+            });
+            let setup = setup::Setup::new(Settings::default());
+            app.page = Page::Setup(Box::new(setup));
+            let mut driver = Driver::new(app, DESIGN);
+            driver
+                .find("Three steps, then the copies are made without you")
+                .is_some()
+        };
+        assert!(promises(TimerState::Active));
+        assert!(!promises(TimerState::Unsupported));
+    });
+}
+
 /// Pasting the password would confirm a sheet nobody wrote down.
 #[test]
 fn the_password_of_the_sheet_is_typed_and_not_pasted() {
