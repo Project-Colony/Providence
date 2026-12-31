@@ -416,7 +416,7 @@ fn a_real_server_gets_copies_once_it_knows_this_computer() {
 
     // Old copies go there as they do on a disk.
     let mut old = Vec::new();
-    for age in [300, 299, 298] {
+    for age in cleaning::OLD {
         world.write("day.txt", format!("{age} days ago"));
         old.push(cleaning::copy_made(&world, age, &["--tag", "providence"]));
     }

@@ -8,6 +8,10 @@ use providence::engine::messages::Snapshot;
 use providence::engine::restic::{Target, WEIGHS};
 use providence::engine::settings::KeptDay;
 
+/// The ages of old copies, in days. The rule keeps the oldest one and the last one of
+/// each week and month. Five days in a row leave at least one to remove, on any date.
+pub const OLD: [i64; 5] = [300, 299, 298, 297, 296];
+
 /// What the folder of the user held at each copy.
 pub type Trees = BTreeMap<String, BTreeMap<PathBuf, Vec<u8>>>;
 
@@ -222,7 +226,7 @@ fn old_copies_go_and_every_copy_that_stays_comes_back_whole() {
 
 #[test]
 fn nothing_goes_when_the_user_changed_their_mind_or_must_answer_first() {
-    let (mut world, _) = past(&[300, 299, 298, 200, 199]);
+    let (mut world, _) = past(&OLD);
     let before = listed(&world).len();
     let id = world.destination().id.clone();
 
@@ -275,7 +279,7 @@ fn a_cleaning_that_is_killed_goes_on_at_the_next_pass() {
         ("prune", r#""$RESTIC" "$@"; kill -9 $PPID"#),
     ];
     let try_step = |(command, script): (&str, &str)| {
-        let (mut world, trees) = past(&[300, 299, 298, 200, 199]);
+        let (mut world, trees) = past(&OLD);
         let gone = agree(&world);
         assert!(!gone.is_empty());
         world.wrap_restic(&format!(
