@@ -15,7 +15,7 @@ use crate::engine::restore::{self, Order, Restored, Unfinished};
 use crate::i18n::{t, t_with};
 use crate::wording::date;
 use crate::wording::state::{last_name, timer_is_dead};
-use iced::{Task, window};
+use iced::Task;
 use jiff::civil::Date;
 use std::path::PathBuf;
 
@@ -230,9 +230,10 @@ impl App {
 
     /// Closes a window that waited for the end of a restore.
     pub(super) fn close_at_last(&mut self) -> Task<Message> {
-        match self.home.closing {
-            Some(id) if !self.home.is_rescuing() => window::close(id),
-            _ => Task::none(),
+        if self.home.closing && !self.home.is_rescuing() {
+            super::close_window()
+        } else {
+            Task::none()
         }
     }
 }

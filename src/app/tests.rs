@@ -1,7 +1,7 @@
 //! The window used as a person would: with the mouse, and with the keyboard
 //! alone.
 
-use super::driver::{Driver, with_globals};
+use super::driver::{Driver, key_pressed, with_globals};
 use super::home::{Listing, Panel};
 use super::sample::{self, date, of_the_design};
 use super::*;
@@ -12,7 +12,7 @@ use crate::engine::request::Request;
 use crate::engine::steam;
 use colony_ui::{FontSize, TextSize};
 use iced::keyboard::Modifiers;
-use iced::{Point, Size};
+use iced::{Point, Size, mouse};
 
 const DESIGN: Size = Size::new(1160.0, 560.0);
 
@@ -1010,9 +1010,38 @@ fn closing_the_window_stops_a_restore_first() {
         app.home.rescue = rescue::Rescue::Counting(cancel.clone());
         let mut driver = Driver::new(app, DESIGN);
 
-        driver.send(Message::Close(window::Id::unique()));
+        // As behind a fast mouse, see below.
+        let mut events = thousands_of_moves();
+        events.push(Event::Window(window::Event::CloseRequested));
+        driver.events(&events);
         assert!(cancel.is_stopped());
         assert!(driver.app.home.is_rescuing(), "it waits for the cleaning");
+    });
+}
+
+/// What a fast mouse, which moves a thousand times a second, sends during three seconds
+/// without an answer.
+fn thousands_of_moves() -> Vec<Event> {
+    let moved = |step: u16| {
+        let position = Point::new(f32::from(step % 600), 300.0);
+        Event::Mouse(mouse::Event::CursorMoved { position })
+    };
+    (0..3000).map(moved).collect()
+}
+
+/// All of it comes at once then. The key behind it was lost.
+#[test]
+fn a_key_behind_thousands_of_moves_is_heard() {
+    with_globals(|| {
+        let mut driver = Driver::new(of_the_design(), DESIGN);
+        let mut events = thousands_of_moves();
+        events.push(key_pressed(
+            Key::Named(Named::Home),
+            Modifiers::empty(),
+            None,
+        ));
+        driver.events(&events);
+        assert_eq!(chosen(&driver), "2026-10-20", "the first copy");
     });
 }
 

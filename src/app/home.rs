@@ -32,10 +32,10 @@ use crate::ui::focus;
 use crate::wording::about;
 use crate::wording::amount::cleaned;
 use crate::wording::state::{Mood, folder_name, last_name, lower_first};
+use iced::Task;
 use iced::advanced::widget::operation::scrollable::AbsoluteOffset;
 use iced::time::Instant;
 use iced::widget::operation;
-use iced::{Task, window};
 use jiff::Timestamp;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -94,8 +94,8 @@ pub struct Home {
     pub(super) held_letter: Option<(Instant, String)>,
     /// The search for a file someone asked to see.
     pub(super) showing: Option<Cancel>,
-    /// The window to close when the restore has stopped.
-    pub(super) closing: Option<window::Id>,
+    /// The window closes when the restore has stopped.
+    pub(super) closing: bool,
     /// The repositories changed, or may have.
     pub stale: bool,
     /// How many cards of a large folder are drawn.
@@ -171,7 +171,7 @@ impl Default for Home {
             cleaning: None,
             held_letter: None,
             showing: None,
-            closing: None,
+            closing: false,
             stale: false,
             limit: PAGE,
             at_end: false,

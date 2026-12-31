@@ -12,6 +12,8 @@ pub mod past;
 mod pick;
 pub mod practice;
 pub mod put_back;
+#[cfg(test)]
+mod redraw_tests;
 pub mod rescue;
 #[cfg(test)]
 pub(crate) mod sample;
@@ -46,6 +48,7 @@ use crate::engine::{Failure, Places, catalogue, disk, files, keyring, request, s
 use crate::i18n::{self, t, t_with};
 use crate::preferences::{self, Language, Prefs};
 use crate::ui::focus;
+use crate::ui::hear::Hear;
 use crate::wording::state::Mood;
 use crate::{single_instance, view, wording};
 use cleaning::CleaningMessage;
@@ -323,7 +326,7 @@ pub enum Message {
     /// Reads everything again, the repository too.
     Again,
     /// The window is asked to close.
-    Close(window::Id),
+    Close,
     /// Looks at the work under way.
     Look,
     Home(HomeMessage),
@@ -470,7 +473,7 @@ impl App {
                 self.home.stale = true;
                 return self.read_status();
             }
-            Message::Close(id) => return self.close(id),
+            Message::Close => return self.close(),
             Message::Look => return self.look(),
             Message::Home(message) => return self.update_home(message),
             Message::Outside(message) => return self.update_outside(message),
@@ -736,12 +739,12 @@ impl App {
     /// Closes the window, once a restore under way has stopped and removed what
     /// it had started: a folder half full would look like files that are back.
     /// A copy goes on, it is not the work of the window.
-    fn close(&mut self, id: window::Id) -> Task<Message> {
+    fn close(&mut self) -> Task<Message> {
         if self.home.is_rescuing() {
-            self.home.closing = Some(id);
+            self.home.closing = true;
             return self.update_home(HomeMessage::StopRescue);
         }
-        window::close(id)
+        close_window()
     }
 
     fn look(&mut self) -> Task<Message> {
@@ -814,13 +817,6 @@ impl App {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let keys = event::listen_with(|event, status, _| match event {
-            Event::Keyboard(event) => match status {
-                event::Status::Ignored => key_message(&event),
-                event::Status::Captured => key_in_field(&event),
-            },
-            _ => None,
-        });
         // The open proof asks for the disks that are away. Their buttons must
         // follow when one is plugged in.
         let is_watched = self.home.panel == Panel::Proof
@@ -830,10 +826,8 @@ impl App {
             });
         let pace = if is_watched { 3 } else { 60 };
         Subscription::batch([
-            keys,
             time::every(Duration::from_millis(500)).map(|_| Message::Look),
             time::every(Duration::from_secs(pace)).map(|_| Message::Minute),
-            window::close_requests().map(Message::Close),
         ])
     }
 
@@ -855,7 +849,17 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        view::window(self)
+        Hear::new(view::window(self), heard).into()
+    }
+}
+
+/// What the window is told by an event, which a control may have captured.
+fn heard(event: &Event, status: event::Status) -> Option<Message> {
+    match (event, status) {
+        (Event::Keyboard(event), event::Status::Ignored) => key_message(event),
+        (Event::Keyboard(event), event::Status::Captured) => key_in_field(event),
+        (Event::Window(window::Event::CloseRequested), _) => Some(Message::Close),
+        _ => None,
     }
 }
 
@@ -869,6 +873,11 @@ fn come_forward() -> Task<Message> {
             window::request_user_attention(id, Some(window::UserAttention::Informational)),
         ])
     })
+}
+
+/// There is only one.
+fn close_window() -> Task<Message> {
+    window::latest().and_then(window::close)
 }
 
 /// The keys a text field took for itself.

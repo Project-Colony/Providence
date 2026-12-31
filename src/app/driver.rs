@@ -1,7 +1,7 @@
 //! Runs the window without a display, for the tests: it draws, moves the
 //! pointer, presses keys, and carries out the tasks as iced would.
 
-use super::{App, Message, key_in_field, key_message};
+use super::{App, Message};
 use crate::i18n::{Locale, set_locale};
 use crate::preferences::Prefs;
 use iced::advanced::clipboard;
@@ -9,7 +9,6 @@ use iced::advanced::graphics::text::font_system;
 use iced::advanced::renderer::{Headless, Style};
 use iced::advanced::widget::Id;
 use iced::advanced::widget::operation::{Focusable, Operation, Outcome};
-use iced::event::Status;
 use iced::futures::StreamExt;
 use iced::futures::executor::block_on;
 use iced::keyboard::{self, Key, Location, Modifiers, key};
@@ -79,6 +78,21 @@ impl Drop for Drawer {
     }
 }
 
+/// These tests are about what a key means, wherever it is.
+const NO_POSITION: key::Physical = key::Physical::Unidentified(key::NativeCode::Unidentified);
+
+pub(crate) fn key_pressed(key: Key, modifiers: Modifiers, text: Option<&str>) -> Event {
+    Event::Keyboard(keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: NO_POSITION,
+        location: Location::Standard,
+        modifiers,
+        text: text.map(Into::into),
+        repeat: false,
+    })
+}
+
 impl Driver {
     pub fn new(app: App, size: Size) -> Self {
         let mut driver = Self {
@@ -111,24 +125,23 @@ impl Driver {
 
     /// Hands one event to the controls, and does what follows from it.
     fn event(&mut self, event: Event) {
+        self.events(&[event]);
+    }
+
+    /// The same for events that came together, as they do after a moment without an
+    /// answer.
+    pub fn events(&mut self, events: &[Event]) {
         let cursor = self.cursor;
         let mut messages = Vec::new();
-        let status = self.with_window(|window, renderer| {
-            let (_, statuses) = window.update(
-                std::slice::from_ref(&event),
+        self.with_window(|window, renderer| {
+            window.update(
+                events,
                 cursor,
                 renderer,
                 &mut clipboard::Null,
                 &mut messages,
             );
-            statuses[0]
         });
-        if let Event::Keyboard(event) = &event {
-            messages.extend(match status {
-                Status::Ignored => key_message(event),
-                Status::Captured => key_in_field(event),
-            });
-        }
         for message in messages {
             self.send(message);
         }
@@ -247,24 +260,15 @@ impl Driver {
     }
 
     pub fn key_with(&mut self, key: Key, modifiers: Modifiers, text: Option<&str>) {
-        let physical_key = key::Physical::Unidentified(key::NativeCode::Unidentified);
         // Text fields learn of Ctrl from this event only.
         self.event(Event::Keyboard(keyboard::Event::ModifiersChanged(
             modifiers,
         )));
-        self.event(Event::Keyboard(keyboard::Event::KeyPressed {
-            key: key.clone(),
-            modified_key: key.clone(),
-            physical_key,
-            location: Location::Standard,
-            modifiers,
-            text: text.map(Into::into),
-            repeat: false,
-        }));
+        self.event(key_pressed(key.clone(), modifiers, text));
         self.event(Event::Keyboard(keyboard::Event::KeyReleased {
             key: key.clone(),
             modified_key: key,
-            physical_key,
+            physical_key: NO_POSITION,
             location: Location::Standard,
             modifiers,
         }));
@@ -272,6 +276,21 @@ impl Driver {
             Modifiers::empty(),
         )));
         self.redraw();
+    }
+
+    /// The list of what to draw, for the processor.
+    pub fn on_the_processor(&mut self) -> &mut iced_tiny_skia::Renderer {
+        self.redraw();
+        let theme = self.app.theme();
+        let text_color = iced::theme::Base::base(&theme).text_color;
+        let cursor = self.cursor;
+        self.with_window(|window, renderer| {
+            window.draw(renderer, &theme, &Style { text_color }, cursor);
+        });
+        match &mut self.renderer.0 {
+            Some(Renderer::Secondary(renderer)) => renderer,
+            _ => panic!("the tests draw with the processor"),
+        }
     }
 
     /// The window as RGBA pixels, `scale` for each point.
