@@ -6,7 +6,8 @@ use super::*;
 use providence::engine::cleaning::{Agreed, Obstacle};
 use providence::engine::messages::Snapshot;
 
-const AGES: [i64; 7] = [300, 299, 298, 200, 199, 60, 20];
+/// The five of [`super::cleaning::OLD`], and two that stay.
+const AGES: [i64; 7] = [300, 299, 298, 297, 296, 60, 20];
 
 fn tries(world: &World, task: Task) -> u32 {
     let history = world.history();
